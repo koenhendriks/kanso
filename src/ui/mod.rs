@@ -1,21 +1,37 @@
 mod board;
 mod detail;
 pub mod input;
+mod merge_requests;
 mod modal;
 mod statusbar;
 pub mod theme;
+mod titlebar;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 
-use crate::app::state::{Mode, State};
+use crate::app::state::{Mode, State, View};
 
 pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
 pub fn view(frame: &mut Frame, state: &State) {
-    let [main, status] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+    let [title, main, status] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(frame.area());
 
+    titlebar::render(frame, title, state);
+    match state.view {
+        View::Board => board_view(frame, main, state),
+        View::MergeRequests => merge_requests::render(frame, main),
+    }
+    statusbar::render(frame, status, state);
+    modal::render(frame, state);
+}
+
+fn board_view(frame: &mut Frame, main: ratatui::layout::Rect, state: &State) {
     match (state.mode, state.selected_issue()) {
         (Mode::Detail, Some(issue)) => {
             detail::render(frame, main, issue, state.detail_scroll, true)
@@ -32,9 +48,6 @@ pub fn view(frame: &mut Frame, state: &State) {
         }
         _ => board::render(frame, main, state),
     }
-
-    statusbar::render(frame, status, state);
-    modal::render(frame, state);
 }
 
 #[cfg(test)]
@@ -141,6 +154,13 @@ mod tests {
         state.lane_prefs.unassigned_collapsed = true;
         state.rebuild_board();
         assert_snapshot!(render(&state, 90, 16));
+    }
+
+    #[test]
+    fn merge_requests_view() {
+        let mut state = state();
+        state.view = View::MergeRequests;
+        assert_snapshot!(render(&state, 90, 12));
     }
 
     #[test]

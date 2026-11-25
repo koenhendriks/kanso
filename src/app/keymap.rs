@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::state::Mode;
+use super::state::{Mode, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -24,6 +24,8 @@ pub enum Action {
     Claude,
     Worktree,
     OpenInBrowser,
+    /// Alt+number: the view at that position in `View::ALL`.
+    SwitchView(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +54,15 @@ pub fn modal_action(key: KeyEvent) -> Option<ModalAction> {
     }
 }
 
-pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
+pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
     use Action::*;
+
+    if key.modifiers.contains(KeyModifiers::ALT)
+        && let KeyCode::Char(c) = key.code
+        && let Some(number) = c.to_digit(10).filter(|n| *n > 0)
+    {
+        return Some(SwitchView(number as usize));
+    }
 
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     if ctrl {
@@ -61,6 +70,14 @@ pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('c') => Some(Quit),
             KeyCode::Char('d') => Some(HalfPageDown),
             KeyCode::Char('u') => Some(HalfPageUp),
+            _ => None,
+        };
+    }
+
+    if view != View::Board {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('r') => Some(Refresh),
             _ => None,
         };
     }

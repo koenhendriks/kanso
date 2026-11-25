@@ -59,6 +59,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 
 | Key | Action |
 |---|---|
+| `Alt+1` / `Alt+2` | switch view: Board / Merge requests (shown as tabs in the title bar) |
 | `h j k l` / arrows | move between columns and cards |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | open ticket detail (`Esc` / `q` to go back) |

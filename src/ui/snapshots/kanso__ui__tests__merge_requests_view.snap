@@ -1,0 +1,16 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 90, 12)"
+---
+" kanso   1 Board   2 Merge requests                                                    Me "
+"                                                                                          "
+"                                                                                          "
+"                                                                                          "
+"                                      Merge requests                                      "
+"                                                                                          "
+"      Your GitLab merge requests will show up here once the GitLab integration is in.     "
+"                           Press Alt+1 to go back to the board.                           "
+"                                                                                          "
+"                                                                                          "
+"                                                                                          "
+"  alt+1 board  r refresh  q quit                                      synced 14 Nov 22:13 "

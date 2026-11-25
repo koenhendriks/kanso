@@ -2,7 +2,7 @@ use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
 use super::msg::{Msg, SyncEvent};
-use super::state::{LaneKind, Modal, Mode, Notice, State};
+use super::state::{LaneKind, Modal, Mode, Notice, State, View};
 use crate::claude::Intent;
 use crate::domain::Scope;
 
@@ -24,7 +24,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     .map(|action| launch::modal_key(state, action))
                     .unwrap_or_default();
             }
-            match keymap::action(state.mode, key) {
+            match keymap::action(state.view, state.mode, key) {
                 Some(action) => act(state, action),
                 None => vec![],
             }
@@ -80,6 +80,12 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
 }
 
 fn act(state: &mut State, action: Action) -> Vec<Cmd> {
+    if let Action::SwitchView(number) = action {
+        if let Some(view) = View::from_number(number) {
+            state.view = view;
+        }
+        return vec![];
+    }
     match (state.mode, action) {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
@@ -611,5 +617,44 @@ mod tests {
         let backlog = &state.board.lanes[2];
         assert_eq!(backlog.title, "otter backlog");
         assert!(backlog.warning.is_some());
+    }
+
+    fn alt(c: char) -> Msg {
+        Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT))
+    }
+
+    #[test]
+    fn alt_number_switches_views_and_board_keys_stay_on_the_board() {
+        let mut state = board_state();
+        update(&mut state, alt('2'));
+        assert_eq!(state.view, View::MergeRequests);
+
+        update(&mut state, key('j'));
+        assert_eq!(
+            selected(&state),
+            Some("A-1"),
+            "board keys do nothing in other views"
+        );
+        assert!(update(&mut state, key('c')).is_empty());
+
+        update(&mut state, alt('9'));
+        assert_eq!(
+            state.view,
+            View::MergeRequests,
+            "unknown view numbers are ignored"
+        );
+        update(&mut state, alt('1'));
+        assert_eq!(state.view, View::Board);
+        update(&mut state, key('j'));
+        assert_eq!(selected(&state), Some("A-2"));
+    }
+
+    #[test]
+    fn views_are_numbered_in_tab_order() {
+        for (i, view) in View::ALL.iter().enumerate() {
+            assert_eq!(view.number(), i + 1);
+            assert_eq!(View::from_number(i + 1), Some(*view));
+        }
+        assert_eq!(View::from_number(0), None);
     }
 }

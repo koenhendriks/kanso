@@ -2,6 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 16)"
 ---
+" kanso   1 Board   2 Merge requests                                                    Me "
 "To Do 2                       Doing 1                        Done 1                       "
 "┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓                                ╭ KAN-4 ───────────── Story ╮"
 "┃Allow exporting invoices as┃                                │Summary of KAN-4           │"
@@ -16,5 +17,4 @@ expression: "render(&state, 90, 16)"
 "                              │Summary of KAN-3            │                              "
 "                              │                            │                              "
 "                              ╰──────────────────────── -- ╯                              "
-"                                                                                          "
-" Board  Mine + unassigned · 4 issues                                  synced 14 Nov 22:13 "
+" Board · Mine + unassigned · 4 issues                                 synced 14 Nov 22:13 "

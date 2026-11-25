@@ -667,6 +667,8 @@ Every milestone ends with: `cargo fmt --check`, `cargo clippy -- -D warnings`, `
 
 ### M3: GitLab merge requests
 
+The app has a title bar with numbered views (Alt+number). A placeholder "Merge requests" view (Alt+2) already exists; M3 fills it with the MRs I authored or review, next to the board badges below.
+
 1. GitLab client: `/user`, GraphQL MR list per project, review-requested query.
 2. Linking rules + tests (branch/title/description, false-positive guard).
 3. Card badges; adaptive polling interval while pipelines run.

@@ -83,6 +83,38 @@ impl Notice {
     }
 }
 
+/// A top-level screen, picked with Alt+number from the tabs in the title bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    Board,
+    MergeRequests,
+}
+
+impl View {
+    /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
+    /// means adding it here and giving it a renderer in `ui::view`.
+    pub const ALL: [Self; 2] = [Self::Board, Self::MergeRequests];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Board => "Board",
+            Self::MergeRequests => "Merge requests",
+        }
+    }
+
+    pub fn number(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|v| *v == self)
+            .map_or(0, |i| i + 1)
+    }
+
+    pub fn from_number(number: usize) -> Option<Self> {
+        Self::ALL.get(number.checked_sub(1)?).copied()
+    }
+}
+
+/// What the Board view is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Board,
@@ -157,6 +189,7 @@ impl BoardView {
 
 #[derive(Debug)]
 pub struct State {
+    pub view: View,
     pub mode: Mode,
     pub me: Option<Me>,
     pub layout: Option<BoardLayout>,
@@ -189,6 +222,7 @@ pub struct State {
 impl State {
     pub fn new(scope: Scope) -> Self {
         Self {
+            view: View::Board,
             mode: Mode::Board,
             me: None,
             layout: None,

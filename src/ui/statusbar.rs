@@ -6,33 +6,13 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::{SPINNER, theme};
-use crate::app::state::{Mode, State};
+use crate::app::state::{Mode, State, View};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let board_name = state.layout.as_ref().map_or("kanso", |l| l.name.as_str());
-    let mut left = vec![
-        Span::styled(
-            format!(" {board_name} "),
-            Style::new().fg(theme::on_accent()).bg(theme::accent()),
-        ),
-        Span::raw(" "),
-    ];
-    if let Some((sprint, warning)) = state.sprint_label() {
-        let style = if warning {
-            Style::new().fg(theme::error())
-        } else {
-            theme::bold()
-        };
-        left.push(Span::styled(sprint, style));
-        left.push(Span::styled(" · ", theme::muted()));
-    }
-    left.extend([
-        Span::styled(state.scope.label(), theme::bold()),
-        Span::styled(
-            format!(" · {} issues", state.visible_issue_count()),
-            theme::muted(),
-        ),
-    ]);
+    let mut left = match state.view {
+        View::Board => board_summary(state),
+        View::MergeRequests => vec![Span::raw(" ")],
+    };
 
     let sync = sync_line(state);
     let sync_width = (sync.width() as u16).min(area.width * 2 / 3);
@@ -48,11 +28,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         };
         left.push(Span::styled(format!("  {}", notice.text), style));
     } else {
-        let hints = match state.mode {
-            Mode::Board => {
+        let hints = match (state.view, state.mode) {
+            (View::Board, Mode::Board) => {
                 "  ⏎ open  c claude  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
             }
-            Mode::Detail => "",
+            (View::Board, Mode::Detail) => "",
+            _ => " alt+1 board  r refresh  q quit",
         };
         if used + hints.chars().count() + 1 < left_area.width as usize {
             left.push(Span::styled(hints, theme::muted()));
@@ -61,6 +42,31 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
 
     frame.render_widget(Line::from(left), left_area);
     frame.render_widget(sync.right_aligned(), right_area);
+}
+
+fn board_summary(state: &State) -> Vec<Span<'static>> {
+    let board_name = state.layout.as_ref().map_or("Board", |l| l.name.as_str());
+    let mut spans = vec![
+        Span::styled(format!(" {board_name}"), theme::bold()),
+        Span::styled(" · ", theme::muted()),
+    ];
+    if let Some((sprint, warning)) = state.sprint_label() {
+        let style = if warning {
+            Style::new().fg(theme::error())
+        } else {
+            theme::bold()
+        };
+        spans.push(Span::styled(sprint, style));
+        spans.push(Span::styled(" · ", theme::muted()));
+    }
+    spans.extend([
+        Span::styled(state.scope.label(), theme::bold()),
+        Span::styled(
+            format!(" · {} issues", state.visible_issue_count()),
+            theme::muted(),
+        ),
+    ]);
+    spans
 }
 
 fn sync_line(state: &State) -> Line<'static> {
