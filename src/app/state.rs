@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use jiff::Timestamp;
 
@@ -7,6 +8,7 @@ use crate::config::RepoConfig;
 use crate::domain::filter::is_mine;
 use crate::domain::{BoardLayout, ClaudeSession, Issue, IssueKey, Me, Scope, Sprint};
 use crate::jira::JiraSnapshot;
+use crate::store::LanePrefs;
 
 const MAX_LAUNCH_LOG_LINES: usize = 200;
 
@@ -99,19 +101,51 @@ pub struct SyncStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnView {
     pub name: String,
-    /// The top lane's keys, then the unassigned lane's when lanes are on.
+    /// Keys of the expanded lanes, lane after lane.
     pub keys: Vec<IssueKey>,
-    /// Index in `keys` where the unassigned lane starts.
-    pub split: usize,
+    /// Where each lane of `BoardView::lanes` starts in `keys`; a collapsed
+    /// lane is an empty range.
+    pub starts: Vec<usize>,
     pub row: usize,
+}
+
+impl ColumnView {
+    pub fn lane_range(&self, lane: usize) -> Range<usize> {
+        let start = self.starts.get(lane).copied().unwrap_or(self.keys.len());
+        let end = self
+            .starts
+            .get(lane + 1)
+            .copied()
+            .unwrap_or(self.keys.len());
+        start..end
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneKind {
+    Main,
+    Unassigned,
+    Backlog,
+}
+
+/// A horizontal band of the board. Every lane after the first is drawn
+/// below a divider carrying its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lane {
+    pub kind: LaneKind,
+    pub title: String,
+    pub collapsed: bool,
+    /// Tickets in the lane across all columns, also when collapsed.
+    pub total: usize,
+    /// Shown on the divider when the lane cannot be filled.
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct BoardView {
     pub columns: Vec<ColumnView>,
     pub col: usize,
-    /// Unassigned tickets are shown in a lane below my own.
-    pub lanes: bool,
+    pub lanes: Vec<Lane>,
 }
 
 impl BoardView {
@@ -132,6 +166,11 @@ pub struct State {
     pub team: Option<String>,
     /// Limit the board to the team's sprints; toggled with `S`.
     pub team_only: bool,
+    /// Configured name of the team's backlog sprint.
+    pub backlog_name: Option<String>,
+    /// That sprint as found on the board by the last sync.
+    pub backlog: Option<Sprint>,
+    pub lane_prefs: LanePrefs,
     pub board: BoardView,
     pub preview: bool,
     pub detail_scroll: u16,
@@ -158,6 +197,9 @@ impl State {
             sprints: Vec::new(),
             team: None,
             team_only: true,
+            backlog_name: None,
+            backlog: None,
+            lane_prefs: LanePrefs::default(),
             board: BoardView::default(),
             preview: false,
             detail_scroll: 0,
@@ -242,6 +284,7 @@ impl State {
         self.me = Some(snapshot.me);
         self.layout = Some(snapshot.layout);
         self.sprints = snapshot.sprints;
+        self.backlog = snapshot.backlog;
         self.issues = snapshot
             .issues
             .into_iter()
@@ -275,43 +318,77 @@ impl State {
                 .as_ref()
                 .is_none_or(|ids| issue.sprint.as_ref().is_some_and(|s| ids.contains(&s.id)))
         };
-        let visible = |issue: &Issue| scope.matches(issue, me) && in_team_sprint(issue);
-        let lanes = scope == Scope::MineAndUnassigned;
-        let grouped: Vec<(Vec<IssueKey>, usize)> = if lanes {
-            let mine = layout.group(
-                self.issues
-                    .values()
-                    .filter(|i| visible(i) && is_mine(i, me)),
-            );
-            let unassigned = layout.group(
-                self.issues
-                    .values()
-                    .filter(|i| visible(i) && i.assignee.is_none()),
-            );
-            mine.into_iter()
-                .zip(unassigned)
-                .map(|(mut keys, rest)| {
-                    let split = keys.len();
-                    keys.extend(rest);
-                    (keys, split)
-                })
-                .collect()
-        } else {
-            layout
-                .group(self.issues.values().filter(|i| visible(i)))
-                .into_iter()
-                .map(|keys| {
-                    let split = keys.len();
-                    (keys, split)
-                })
-                .collect()
+        let backlog_id = self.backlog.as_ref().map(|s| s.id);
+        let in_backlog = |issue: &Issue| {
+            backlog_id.is_some() && issue.sprint.as_ref().map(|s| s.id) == backlog_id
         };
+        let visible =
+            |issue: &Issue| !in_backlog(issue) && scope.matches(issue, me) && in_team_sprint(issue);
+        let group =
+            |keep: &dyn Fn(&Issue) -> bool| layout.group(self.issues.values().filter(|i| keep(i)));
+        let lane = |kind, title: &str, collapsed| Lane {
+            kind,
+            title: title.to_owned(),
+            collapsed,
+            total: 0,
+            warning: None,
+        };
+
+        let mut lanes: Vec<(Lane, Vec<Vec<IssueKey>>)> = Vec::new();
+        if scope == Scope::MineAndUnassigned {
+            lanes.push((
+                lane(LaneKind::Main, "Mine", false),
+                group(&|i| visible(i) && is_mine(i, me)),
+            ));
+            lanes.push((
+                lane(
+                    LaneKind::Unassigned,
+                    "Unassigned",
+                    self.lane_prefs.unassigned_collapsed,
+                ),
+                group(&|i| visible(i) && i.assignee.is_none()),
+            ));
+        } else {
+            lanes.push((lane(LaneKind::Main, scope.label(), false), group(&visible)));
+        }
+        // Not on boards without sprints, where a backlog sprint cannot exist.
+        if let Some(name) = &self.backlog_name
+            && (self.backlog.is_some() || !self.sprints.is_empty())
+        {
+            let title = self
+                .backlog
+                .as_ref()
+                .map_or(name.as_str(), |s| s.name.as_str());
+            let mut backlog = lane(LaneKind::Backlog, title, self.lane_prefs.backlog_collapsed);
+            if self.backlog.is_none() {
+                backlog.warning = Some("no inactive sprint with this name".into());
+            }
+            lanes.push((backlog, group(&in_backlog)));
+        }
+        for (lane, grouped) in &mut lanes {
+            lane.total = grouped.iter().map(Vec::len).sum();
+        }
+
+        let grouped: Vec<(Vec<IssueKey>, Vec<usize>)> = (0..layout.columns.len())
+            .map(|column| {
+                let mut keys = Vec::new();
+                let mut starts = Vec::new();
+                for (lane, grouped) in &lanes {
+                    starts.push(keys.len());
+                    if !lane.collapsed {
+                        keys.extend(grouped[column].iter().cloned());
+                    }
+                }
+                (keys, starts)
+            })
+            .collect();
+        let lanes: Vec<Lane> = lanes.into_iter().map(|(lane, _)| lane).collect();
 
         let columns: Vec<ColumnView> = layout
             .columns
             .iter()
             .zip(grouped)
-            .map(|(def, (keys, split))| {
+            .map(|(def, (keys, starts))| {
                 let row = match previous.get(def.name.as_str()) {
                     Some((row, key)) => key
                         .and_then(|k| keys.iter().position(|x| x == k))
@@ -322,7 +399,7 @@ impl State {
                 ColumnView {
                     name: def.name.clone(),
                     keys,
-                    split,
+                    starts,
                     row,
                 }
             })

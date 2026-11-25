@@ -92,6 +92,26 @@ mod tests {
     }
 
     #[test]
+    fn backlog_sprint_defaults_to_team_backlog() {
+        let mut config: Config = toml::from_str(include_str!("../../config.example.toml")).unwrap();
+        config.jira.team = Some("otter".into());
+        assert_eq!(
+            config.jira.backlog_sprint().as_deref(),
+            Some("otter Backlog")
+        );
+        config.jira.backlog_sprint = Some("Otter Icebox".into());
+        assert_eq!(
+            config.jira.backlog_sprint().as_deref(),
+            Some("Otter Icebox")
+        );
+        config.jira.backlog_sprint = Some(" ".into());
+        assert_eq!(config.jira.backlog_sprint(), None);
+        config.jira.team = None;
+        config.jira.backlog_sprint = None;
+        assert_eq!(config.jira.backlog_sprint(), None);
+    }
+
+    #[test]
     fn expands_tilde_paths() {
         let home = directories::BaseDirs::new().unwrap().home_dir().to_owned();
         assert_eq!(expand_tilde("~/Code/api"), home.join("Code/api"));

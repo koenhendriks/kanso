@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::theme;
-use crate::app::state::{ColumnView, State};
+use crate::app::state::{ColumnView, Lane, LaneKind, State};
 use crate::domain::Issue;
 
 const MIN_COLUMN_WIDTH: u16 = 24;
@@ -24,11 +24,8 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let fit = ((area.width + COLUMN_GAP) / (MIN_COLUMN_WIDTH + COLUMN_GAP)).max(1) as usize;
     let visible = fit.min(columns.len());
     let first = window_start(state.board.col, visible, columns.len());
-    let shown = &columns[first..first + visible];
-    let top_lane = state
-        .board
-        .lanes
-        .then(|| top_lane_height(shown, area.height));
+    let lanes = &state.board.lanes;
+    let heights = lane_heights(lanes, &columns[first..first + visible], area.height);
 
     let areas = Layout::horizontal(vec![Constraint::Fill(1); visible])
         .spacing(COLUMN_GAP)
@@ -43,24 +40,27 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                 slot == 0 && first > 0,
                 slot + 1 == visible && first + visible < columns.len(),
             ),
-            top_lane,
+            &heights,
         );
     }
 
-    if let Some(top) = top_lane {
-        let unassigned: usize = columns.iter().map(|c| c.keys.len() - c.split).sum();
-        let y = area.y + 1 + top;
-        if y < area.bottom() {
-            render_divider(
-                frame,
-                Rect {
-                    y,
-                    height: 1,
-                    ..area
-                },
-                unassigned,
-            );
+    // Lane 0 starts right under the column headers; each later lane has a
+    // divider line above it.
+    let mut y = area.y + 1 + heights.first().copied().unwrap_or(0);
+    for (lane, height) in lanes.iter().zip(&heights).skip(1) {
+        if y >= area.bottom() {
+            break;
         }
+        render_divider(
+            frame,
+            Rect {
+                y,
+                height: 1,
+                ..area
+            },
+            lane,
+        );
+        y += 1 + height;
     }
 }
 
@@ -73,46 +73,77 @@ fn window_start(cursor: usize, visible: usize, total: usize) -> usize {
     }
 }
 
-/// Rows for the top lane, shared by all columns so the divider is one
-/// straight line. It gets what its fullest column needs, but never so much
-/// that a non-empty unassigned lane is pushed below the bottom of the screen.
-fn top_lane_height(columns: &[ColumnView], height: u16) -> u16 {
-    let available = height.saturating_sub(2); // column header + divider
+/// Rows per lane, shared by all columns so every divider is one straight
+/// line. Each lane gets what its fullest column needs when that fits;
+/// otherwise space is handed out a card at a time, round robin, so no
+/// expanded lane is pushed off screen by a long one above it.
+fn lane_heights(lanes: &[Lane], columns: &[ColumnView], height: u16) -> Vec<u16> {
+    let dividers = lanes.len().saturating_sub(1) as u16;
+    let available = height.saturating_sub(1 + dividers); // column header + dividers
+    let needs: Vec<usize> = (0..lanes.len())
+        .map(|lane| {
+            columns
+                .iter()
+                .map(|c| c.lane_range(lane).len())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     let rows = |cards: usize| {
         u16::try_from(cards)
             .unwrap_or(u16::MAX)
             .saturating_mul(CARD_HEIGHT)
     };
-    let top = rows(columns.iter().map(|c| c.split).max().unwrap_or(0));
-    let bottom = rows(
-        columns
-            .iter()
-            .map(|c| c.keys.len() - c.split)
-            .max()
-            .unwrap_or(0),
-    );
-    if top.saturating_add(bottom) <= available {
-        return top;
+    let total: u16 = needs.iter().map(|n| rows(*n)).fold(0, u16::saturating_add);
+    if total <= available {
+        return needs.into_iter().map(rows).collect();
     }
-    let squeezed = top.min(available.saturating_sub(bottom).max(available / 2));
-    // Whole cards only, so the divider sits directly under the last card.
-    squeezed - squeezed % CARD_HEIGHT
+
+    let mut cards = vec![0usize; needs.len()];
+    let mut left = usize::from(available / CARD_HEIGHT);
+    while left > 0 {
+        let mut gave = false;
+        for (lane, need) in needs.iter().enumerate() {
+            if left > 0 && cards[lane] < *need {
+                cards[lane] += 1;
+                left -= 1;
+                gave = true;
+            }
+        }
+        if !gave {
+            break;
+        }
+    }
+    cards.into_iter().map(rows).collect()
 }
 
-fn render_divider(frame: &mut Frame, area: Rect, unassigned: usize) {
-    let label = format!(" Unassigned {unassigned} ");
-    let used = 2 + label.chars().count();
-    frame.render_widget(
-        Line::from(vec![
-            Span::styled("──", theme::border()),
-            Span::styled(label, theme::muted()),
-            Span::styled(
-                "─".repeat(usize::from(area.width).saturating_sub(used)),
-                theme::border(),
-            ),
-        ]),
-        area,
-    );
+fn render_divider(frame: &mut Frame, area: Rect, lane: &Lane) {
+    let (marker, key) = match lane.kind {
+        LaneKind::Unassigned => (if lane.collapsed { "▸" } else { "▾" }, "u"),
+        LaneKind::Backlog => (if lane.collapsed { "▸" } else { "▾" }, "b"),
+        LaneKind::Main => ("", ""),
+    };
+    let mut spans = vec![
+        Span::styled("── ", theme::border()),
+        Span::styled(format!("{marker} "), theme::muted()),
+        Span::styled(lane.title.clone(), theme::bold()),
+        Span::styled(format!(" {} ", lane.total), theme::muted()),
+    ];
+    if let Some(warning) = &lane.warning {
+        spans.push(Span::styled(
+            format!("⚠ {warning} "),
+            Style::new().fg(theme::error()),
+        ));
+    }
+    if !key.is_empty() {
+        spans.push(Span::styled(format!("({key}) "), theme::muted()));
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    spans.push(Span::styled(
+        "─".repeat(usize::from(area.width).saturating_sub(used)),
+        theme::border(),
+    ));
+    frame.render_widget(Line::from(spans), area);
 }
 
 fn render_column(
@@ -121,32 +152,30 @@ fn render_column(
     state: &State,
     index: usize,
     (more_left, more_right): (bool, bool),
-    top_lane: Option<u16>,
+    heights: &[u16],
 ) {
     let column = &state.board.columns[index];
     let active = index == state.board.col;
     let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
 
-    let len = column.keys.len();
-    let (hidden_above, hidden_below) = match top_lane {
-        None => render_cards(frame, body, state, column, 0..len, active),
-        Some(top) => {
-            let top_rect = Rect {
-                height: top.min(body.height),
-                ..body
-            };
-            let bottom_y = (body.y + top + 1).min(body.bottom());
-            let bottom_rect = Rect {
-                y: bottom_y,
-                height: body.bottom() - bottom_y,
-                ..body
-            };
-            let mine = render_cards(frame, top_rect, state, column, 0..column.split, active);
-            let unassigned =
-                render_cards(frame, bottom_rect, state, column, column.split..len, active);
-            (mine.0 || unassigned.0, mine.1 || unassigned.1)
+    let (mut hidden_above, mut hidden_below) = (false, false);
+    let mut y = body.y;
+    for (lane, height) in heights.iter().enumerate() {
+        if lane > 0 {
+            y += 1; // the divider
         }
-    };
+        let top = y.min(body.bottom());
+        let rect = Rect {
+            y: top,
+            height: (*height).min(body.bottom() - top),
+            ..body
+        };
+        let (above, below) =
+            render_cards(frame, rect, state, column, column.lane_range(lane), active);
+        hidden_above |= above;
+        hidden_below |= below;
+        y += height;
+    }
 
     let name_style = if active {
         theme::bold().fg(theme::accent())
@@ -158,7 +187,10 @@ fn render_column(
         spans.push(Span::styled("‹ ", theme::muted()));
     }
     spans.push(Span::styled(column.name.clone(), name_style));
-    spans.push(Span::styled(format!(" {len}"), theme::muted()));
+    spans.push(Span::styled(
+        format!(" {}", column.keys.len()),
+        theme::muted(),
+    ));
     if hidden_above {
         spans.push(Span::styled(" ↑", theme::muted()));
     }
@@ -183,8 +215,11 @@ fn render_cards(
     active: bool,
 ) -> (bool, bool) {
     let keys = &column.keys[range.clone()];
+    if keys.is_empty() {
+        return (false, false);
+    }
     if area.height < 3 {
-        return (false, !keys.is_empty());
+        return (false, true);
     }
     let per_page = (area.height / CARD_HEIGHT).max(1) as usize;
     let cursor = column
@@ -315,31 +350,64 @@ fn render_placeholder(frame: &mut Frame, area: Rect, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::IssueKey;
 
-    fn column(mine: usize, unassigned: usize) -> ColumnView {
+    fn lane(kind: LaneKind) -> Lane {
+        Lane {
+            kind,
+            title: format!("{kind:?}"),
+            collapsed: false,
+            total: 0,
+            warning: None,
+        }
+    }
+
+    fn column(per_lane: &[usize]) -> ColumnView {
+        let mut keys = Vec::new();
+        let mut starts = Vec::new();
+        for (lane, count) in per_lane.iter().enumerate() {
+            starts.push(keys.len());
+            keys.extend((0..*count).map(|i| IssueKey(format!("L{lane}-{i}"))));
+        }
         ColumnView {
             name: "c".into(),
-            keys: (0..mine + unassigned)
-                .map(|i| format!("K-{i}").as_str().into())
-                .collect(),
-            split: mine,
+            keys,
+            starts,
             row: 0,
         }
     }
 
-    #[test]
-    fn top_lane_fits_content_when_there_is_room() {
-        // 30 rows: 28 for cards after header and divider.
-        assert_eq!(top_lane_height(&[column(2, 1), column(1, 3)], 30), 8);
-        assert_eq!(top_lane_height(&[column(0, 2)], 30), 0);
+    fn three_lanes() -> Vec<Lane> {
+        vec![
+            lane(LaneKind::Main),
+            lane(LaneKind::Unassigned),
+            lane(LaneKind::Backlog),
+        ]
     }
 
     #[test]
-    fn crowded_top_lane_leaves_room_for_unassigned() {
-        // 22 rows for cards; 10 of mine need 40, 2 unassigned need 8.
-        assert_eq!(top_lane_height(&[column(10, 2)], 24), 12);
-        // Both lanes overflowing: top gets about half, in whole cards.
-        assert_eq!(top_lane_height(&[column(10, 10)], 24), 8);
+    fn lanes_get_what_they_need_when_it_fits() {
+        // 40 rows: 37 for cards after the header and two dividers.
+        let heights = lane_heights(
+            &three_lanes(),
+            &[column(&[2, 1, 3]), column(&[1, 2, 0])],
+            40,
+        );
+        assert_eq!(heights, [8, 8, 12]);
+    }
+
+    #[test]
+    fn crowded_lanes_share_space_a_card_at_a_time() {
+        // 27 rows: 24 for cards, room for 6. Needs 10, 1 and 10.
+        let heights = lane_heights(&three_lanes(), &[column(&[10, 1, 10])], 27);
+        assert_eq!(heights, [12, 4, 8]);
+    }
+
+    #[test]
+    fn collapsed_lane_takes_no_rows() {
+        // A collapsed lane has an empty range in every column.
+        let heights = lane_heights(&three_lanes(), &[column(&[2, 0, 1])], 40);
+        assert_eq!(heights, [8, 0, 4]);
     }
 
     #[test]

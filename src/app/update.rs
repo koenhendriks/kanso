@@ -2,8 +2,9 @@ use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
 use super::msg::{Msg, SyncEvent};
-use super::state::{Modal, Mode, Notice, State};
+use super::state::{LaneKind, Modal, Mode, Notice, State};
 use crate::claude::Intent;
+use crate::domain::Scope;
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
@@ -118,6 +119,33 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.scope = state.scope.next();
             state.rebuild_board();
         }
+        (Mode::Board, Action::ToggleUnassigned) => {
+            if state.scope != Scope::MineAndUnassigned {
+                state.notice = Some(Notice::info(
+                    "The unassigned lane is part of the Mine + unassigned view (m)",
+                ));
+                return vec![];
+            }
+            state.lane_prefs.unassigned_collapsed = !state.lane_prefs.unassigned_collapsed;
+            state.rebuild_board();
+            return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
+        }
+        (Mode::Board, Action::ToggleBacklog) => {
+            if !state
+                .board
+                .lanes
+                .iter()
+                .any(|l| l.kind == LaneKind::Backlog)
+            {
+                state.notice = Some(Notice::info(
+                    "No backlog lane: set team or backlog_sprint under [jira] in config.toml",
+                ));
+                return vec![];
+            }
+            state.lane_prefs.backlog_collapsed = !state.lane_prefs.backlog_collapsed;
+            state.rebuild_board();
+            return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
+        }
         (Mode::Board, Action::ToggleTeam) => match &state.team {
             Some(team) => {
                 state.team_only = !state.team_only;
@@ -203,6 +231,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::app::state::LaneKind;
     use crate::domain::board::tests::{issue, layout};
     use crate::domain::{Issue, IssueKey, Me, Person, Scope, Sprint};
     use crate::jira::JiraSnapshot;
@@ -221,6 +250,7 @@ mod tests {
                 layout: layout(),
                 issues,
                 sprints: vec![],
+                backlog: None,
             }),
             at: Timestamp::UNIX_EPOCH,
         })
@@ -413,6 +443,7 @@ mod tests {
                             name: "Birch Sprint 42".into(),
                         },
                     ],
+                    backlog: None,
                 }),
                 at: Timestamp::UNIX_EPOCH,
             }),
@@ -467,9 +498,9 @@ mod tests {
             ]),
         );
         let column = &state.board.columns[0];
-        assert!(state.board.lanes);
+        assert_eq!(lane_kinds(&state), [LaneKind::Main, LaneKind::Unassigned]);
         assert_eq!(column.keys, [IssueKey::from("M-1"), "U-1".into()]);
-        assert_eq!(column.split, 1);
+        assert_eq!(column.lane_range(1), 1..2);
 
         assert_eq!(selected(&state), Some("M-1"));
         update(&mut state, key('j'));
@@ -477,7 +508,108 @@ mod tests {
 
         update(&mut state, key('m'));
         assert_eq!(state.scope, Scope::Mine);
-        assert!(!state.board.lanes);
+        assert_eq!(lane_kinds(&state), [LaneKind::Main]);
         assert_eq!(state.visible_issue_count(), 1);
+    }
+
+    fn lane_kinds(state: &State) -> Vec<LaneKind> {
+        state.board.lanes.iter().map(|l| l.kind).collect()
+    }
+
+    /// Mine + unassigned board with an active "Otter Sprint 42" and the
+    /// inactive "Otter Backlog" sprint.
+    fn board_with_backlog() -> State {
+        let mut state = State::new(Scope::MineAndUnassigned);
+        state.team = Some("otter".into());
+        state.backlog_name = Some("otter backlog".into());
+        let backlog = Sprint {
+            id: 9,
+            name: "Otter Backlog".into(),
+        };
+        let mut unassigned = in_sprint(issue("U-1", "1", 1), 1, "Otter Sprint 42");
+        unassigned.assignee = None;
+        let mut idea = in_sprint(issue("B-1", "1", 2), 9, "Otter Backlog");
+        idea.assignee = None;
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(JiraSnapshot {
+                    me: Me {
+                        account_id: "me".into(),
+                        display_name: "Me".into(),
+                    },
+                    layout: layout(),
+                    issues: vec![
+                        in_sprint(issue("M-1", "1", 0), 1, "Otter Sprint 42"),
+                        unassigned,
+                        idea,
+                        in_sprint(issue("B-2", "2", 3), 9, "Otter Backlog"),
+                    ],
+                    sprints: vec![Sprint {
+                        id: 1,
+                        name: "Otter Sprint 42".into(),
+                    }],
+                    backlog: Some(backlog),
+                }),
+                at: Timestamp::UNIX_EPOCH,
+            }),
+        );
+        state
+    }
+
+    #[test]
+    fn backlog_sprint_gets_its_own_lane_below_unassigned() {
+        let mut state = board_with_backlog();
+        assert_eq!(
+            lane_kinds(&state),
+            [LaneKind::Main, LaneKind::Unassigned, LaneKind::Backlog]
+        );
+        let backlog = &state.board.lanes[2];
+        assert_eq!(backlog.title, "Otter Backlog");
+        assert_eq!(backlog.total, 2, "backlog shows tickets of every assignee");
+        assert_eq!(
+            state.board.columns[0].keys,
+            [IssueKey::from("M-1"), "U-1".into(), "B-1".into()]
+        );
+
+        for _ in 0..3 {
+            update(&mut state, key('j'));
+        }
+        assert_eq!(selected(&state), Some("B-1"));
+    }
+
+    #[test]
+    fn lanes_collapse_individually_and_remember_it() {
+        let mut state = board_with_backlog();
+        let cmds = update(&mut state, key('u'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveLanePrefs(p)] if p.unassigned_collapsed && !p.backlog_collapsed
+        ));
+        assert_eq!(
+            state.board.columns[0].keys,
+            [IssueKey::from("M-1"), "B-1".into()]
+        );
+        assert_eq!(state.board.lanes[1].total, 1, "collapsed lanes still count");
+
+        update(&mut state, key('b'));
+        assert_eq!(state.board.columns[0].keys, [IssueKey::from("M-1")]);
+        assert!(state.board.lanes[2].collapsed);
+
+        update(&mut state, key('u'));
+        assert_eq!(
+            state.board.columns[0].keys,
+            [IssueKey::from("M-1"), "U-1".into()]
+        );
+    }
+
+    #[test]
+    fn missing_backlog_sprint_is_flagged_on_the_lane() {
+        let mut state = board_with_backlog();
+        state.backlog = None;
+        state.rebuild_board();
+        let backlog = &state.board.lanes[2];
+        assert_eq!(backlog.title, "otter backlog");
+        assert!(backlog.warning.is_some());
     }
 }

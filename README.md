@@ -35,7 +35,7 @@ The first start walks through everything Kanso needs. Each step is saved as soon
 
 ![Pick your board](docs/images/onboarding-2-board.png)
 
-**3. Your team (optional).** On sprint boards, the active sprints are listed and the ones matching your team are marked as you type. Skipped for kanban boards.
+**3. Your team (optional).** On sprint boards, the active sprints are listed and the ones matching your team are marked as you type. Skipped for kanban boards. A further step then picks the team's backlog sprint, preselecting "<team> Backlog".
 
 ![Your team](docs/images/onboarding-3-team.png)
 
@@ -46,6 +46,10 @@ The first start walks through everything Kanso needs. Each step is saved as soon
 ## Teams and sprints
 
 When several teams share a board, their sprint names usually say which team they belong to ("Otter Sprint 42", "Birch Sprint 42"). Set `team = "otter"` under `[jira]` (the setup asks for it) and Kanso shows the active sprints whose name contains your team. `S` switches to all active sprints and back. If no active sprint matches, the board shows every sprint and the status bar says so.
+
+Each team also keeps an inactive sprint as its backlog ("Otter Backlog"). Its tickets appear in a lane at the bottom of the board, below the unassigned tickets. Kanso looks for "<team> Backlog" by default; set `backlog_sprint` under `[jira]` for a different name, or `""` to hide the lane. The setup offers the board's inactive sprints to pick from.
+
+The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers which ones you folded.
 
 ## Colors
 
@@ -61,6 +65,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |
 | `S` | toggle your team's sprint / all active sprints |
+| `u` / `b` | fold or unfold the Unassigned / Backlog lane |
 | `r` | refresh now |
 | `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
 | `w` | create or reuse the ticket's worktree without starting Claude |

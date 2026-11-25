@@ -117,12 +117,14 @@ impl Store {
                     .collect::<Result<Vec<_>, StoreError>>()?;
                 // Absent in caches written before sprints were tracked.
                 let sprints = kv_get::<Vec<Sprint>>(conn, "jira.sprints")?.unwrap_or_default();
+                let backlog = kv_get::<Option<Sprint>>(conn, "jira.backlog")?.flatten();
                 Ok::<_, StoreError>(Some(CachedBoard {
                     snapshot: JiraSnapshot {
                         me,
                         layout,
                         issues,
                         sprints,
+                        backlog,
                     },
                     fetched_at,
                 }))
@@ -150,6 +152,7 @@ impl Store {
                 kv_set(&tx, "jira.me", &snapshot.me)?;
                 kv_set(&tx, "jira.layout", &snapshot.layout)?;
                 kv_set(&tx, "jira.sprints", &snapshot.sprints)?;
+                kv_set(&tx, "jira.backlog", &snapshot.backlog)?;
                 kv_set(&tx, "jira.fetched_at", &fetched_at)?;
                 tx.commit()?;
                 Ok::<_, StoreError>(())
@@ -199,6 +202,31 @@ impl Store {
     }
 }
 
+/// View preferences that should survive a restart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LanePrefs {
+    pub unassigned_collapsed: bool,
+    pub backlog_collapsed: bool,
+}
+
+impl Store {
+    pub async fn load_lane_prefs(&self) -> Result<LanePrefs, StoreError> {
+        let prefs = self
+            .conn
+            .call(|conn| kv_get::<LanePrefs>(conn, "ui.lanes"))
+            .await?;
+        Ok(prefs.unwrap_or_default())
+    }
+
+    pub async fn save_lane_prefs(&self, prefs: LanePrefs) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| kv_set(conn, "ui.lanes", &prefs))
+            .await?;
+        Ok(())
+    }
+}
+
 fn kv_get<T: DeserializeOwned>(
     conn: &rusqlite::Connection,
     key: &str,
@@ -239,6 +267,7 @@ mod tests {
                 .map(|(i, k)| issue(k, "1", i as u32))
                 .collect(),
             sprints: vec![],
+            backlog: None,
         }
     }
 

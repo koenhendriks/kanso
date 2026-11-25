@@ -15,6 +15,8 @@ pub struct JiraSnapshot {
     pub issues: Vec<Issue>,
     /// The board's active sprints; empty when the board is not sprint based.
     pub sprints: Vec<Sprint>,
+    /// The configured backlog sprint, when it exists on the board.
+    pub backlog: Option<Sprint>,
 }
 
 pub fn board_jql(filter_id: &str, config: &JiraConfig, sprint: Option<u64>) -> String {
@@ -71,6 +73,30 @@ pub async fn fetch_snapshot(
         );
     }
 
+    let mut backlog = None;
+    if let Some(name) = config.backlog_sprint().filter(|_| sprint_based) {
+        let found = client
+            .future_sprints(config.board_id)
+            .await?
+            .into_iter()
+            .find(|s| s.name.trim().eq_ignore_ascii_case(&name));
+        if let Some(found) = found {
+            let sprint = Sprint {
+                id: found.id,
+                name: found.name,
+            };
+            let jql = board_jql(&board.filter.id, config, Some(sprint.id));
+            raw.extend(
+                client
+                    .search(&jql)
+                    .await?
+                    .into_iter()
+                    .map(|issue| (issue, Some(sprint.clone()))),
+            );
+            backlog = Some(sprint);
+        }
+    }
+
     let issues = raw
         .into_iter()
         .enumerate()
@@ -85,6 +111,7 @@ pub async fn fetch_snapshot(
         layout: map::layout(&board, config),
         issues,
         sprints,
+        backlog,
     })
 }
 

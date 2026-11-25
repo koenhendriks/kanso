@@ -42,6 +42,14 @@ impl JiraConfig {
             .map(str::trim)
             .filter(|t| !t.is_empty())
     }
+
+    pub fn backlog_sprint(&self) -> Option<String> {
+        match self.backlog_sprint.as_deref().map(str::trim) {
+            Some("") => None,
+            Some(name) => Some(name.to_owned()),
+            None => self.team().map(|team| format!("{team} Backlog")),
+        }
+    }
 }
 
 impl RepoConfig {
@@ -142,6 +150,11 @@ pub struct JiraConfig {
     /// default. Empty or absent shows every active sprint.
     #[serde(default)]
     pub team: Option<String>,
+    /// Name of the inactive sprint the team uses as its backlog, shown in a
+    /// lane at the bottom of the board. Absent means "<team> Backlog";
+    /// empty turns the lane off.
+    #[serde(default)]
+    pub backlog_sprint: Option<String>,
     /// Done tickets older than this many days are left off the board.
     #[serde(default = "default_done_days")]
     pub done_days: u32,

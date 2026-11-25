@@ -18,6 +18,8 @@ pub enum Action {
     TogglePreview,
     ToggleScope,
     ToggleTeam,
+    ToggleUnassigned,
+    ToggleBacklog,
     Refresh,
     Claude,
     Worktree,
@@ -90,6 +92,8 @@ pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('p') => Some(TogglePreview),
             KeyCode::Char('m') => Some(ToggleScope),
             KeyCode::Char('S') => Some(ToggleTeam),
+            KeyCode::Char('u') => Some(ToggleUnassigned),
+            KeyCode::Char('b') => Some(ToggleBacklog),
             _ => None,
         },
         Mode::Detail => match key.code {

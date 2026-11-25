@@ -77,6 +77,7 @@ mod tests {
                     layout: layout(),
                     issues,
                     sprints: vec![],
+                    backlog: None,
                 }),
                 at: Timestamp::from_second(1_700_000_000).unwrap(),
             }),
@@ -120,6 +121,24 @@ mod tests {
     fn unassigned_lane_below_divider() {
         let mut state = state();
         state.scope = Scope::MineAndUnassigned;
+        state.rebuild_board();
+        assert_snapshot!(render(&state, 90, 16));
+    }
+
+    #[test]
+    fn backlog_lane_and_a_collapsed_unassigned_lane() {
+        let mut state = state();
+        state.scope = Scope::MineAndUnassigned;
+        state.backlog_name = Some("Otter Backlog".into());
+        state.backlog = Some(crate::domain::Sprint {
+            id: 9,
+            name: "Otter Backlog".into(),
+        });
+        let mut idea = crate::domain::board::tests::issue("KAN-9", "1", 9);
+        idea.summary = "Idea for later".into();
+        idea.sprint = state.backlog.clone();
+        state.issues.insert(idea.key.clone(), idea);
+        state.lane_prefs.unassigned_collapsed = true;
         state.rebuild_board();
         assert_snapshot!(render(&state, 90, 16));
     }

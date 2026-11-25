@@ -159,6 +159,15 @@ impl JiraClient {
     }
 
     pub async fn active_sprints(&self, board_id: u64) -> Result<Vec<dto::SprintRef>, JiraError> {
+        self.sprints(board_id, "active").await
+    }
+
+    /// Sprints that have not started; teams keep their backlog sprint here.
+    pub async fn future_sprints(&self, board_id: u64) -> Result<Vec<dto::SprintRef>, JiraError> {
+        self.sprints(board_id, "future").await
+    }
+
+    async fn sprints(&self, board_id: u64, state: &str) -> Result<Vec<dto::SprintRef>, JiraError> {
         let path = format!("/rest/agile/1.0/board/{board_id}/sprint");
         let mut sprints = Vec::new();
         for page in 0..MAX_PAGES {
@@ -167,7 +176,7 @@ impl JiraClient {
                 .get(
                     &path,
                     &[
-                        ("state", "active"),
+                        ("state", state),
                         ("startAt", start.as_str()),
                         ("maxResults", "50"),
                     ],

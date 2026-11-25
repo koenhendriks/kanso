@@ -15,6 +15,9 @@ only_active_sprint = true
 # Your team. Active sprints whose name contains this (e.g. "Otter Sprint 42") are
 # shown by default; press S on the board to switch to all sprints.
 # team = "otter"
+# The inactive sprint your team uses as backlog, shown in a collapsible lane at the
+# bottom of the board. Defaults to "<team> Backlog"; set to "" to hide the lane.
+# backlog_sprint = "Otter Backlog"
 # Done tickets last updated more than this many days ago are left off the board.
 done_days = 14
 # Extra JQL, combined with AND.

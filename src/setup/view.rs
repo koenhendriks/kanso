@@ -26,6 +26,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
         Step::Connect => " tab next · ←/→ option · ⏎ continue · esc quit ",
         Step::Board => " type to filter · ↑/↓ choose · ⏎ select · esc back ",
         Step::Team => " ⏎ continue (empty shows all sprints) · esc back ",
+        Step::Backlog => " ↑/↓ choose · ⏎ select · esc back ",
         Step::Repo => " tab complete path · ⏎ add (empty skips) · esc back ",
     };
     let block = Block::bordered()
@@ -42,6 +43,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
         Step::Connect => connect(frame, inner, wizard),
         Step::Board => board(frame, inner, wizard),
         Step::Team => team(frame, inner, wizard),
+        Step::Backlog => backlog(frame, inner, wizard),
         Step::Repo => repo(frame, inner, wizard),
     }
 }
@@ -334,6 +336,66 @@ fn team(frame: &mut Frame, area: Rect, wizard: &Wizard) {
         Paragraph::new(lines).wrap(Wrap { trim: false }),
         sprints_area,
     );
+}
+
+fn backlog(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let picker = &wizard.backlog;
+    let intro = heading(
+        "Team backlog (optional)",
+        &[
+            "Teams keep their backlog in an inactive sprint. Its tickets are shown in a lane at the bottom of the board, below the unassigned ones; press b on the board to fold it away.",
+        ],
+    );
+    let [intro_area, list_area] = Layout::vertical([
+        Constraint::Length(wrapped_height(&intro, area.width)),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+
+    let mut lines = Vec::new();
+    if picker.loading {
+        lines.push(Line::styled(
+            format!(
+                "{} Loading inactive sprints…",
+                SPINNER[wizard.spinner % SPINNER.len()]
+            ),
+            Style::new().fg(theme::accent()),
+        ));
+    } else {
+        let options =
+            std::iter::once("No backlog lane").chain(picker.sprints.iter().map(String::as_str));
+        let visible_rows = usize::from(list_area.height.saturating_sub(2)).max(1);
+        let offset = picker.cursor.saturating_sub(visible_rows - 1);
+        for (i, option) in options.enumerate().skip(offset).take(visible_rows) {
+            let selected = i == picker.cursor;
+            let style = if selected {
+                theme::bold().fg(theme::accent())
+            } else if i == 0 {
+                theme::muted()
+            } else {
+                Style::new()
+            };
+            lines.push(Line::styled(
+                format!("{}{option}", if selected { "▸ " } else { "  " }),
+                style,
+            ));
+        }
+        if picker.sprints.is_empty() && picker.error.is_none() {
+            lines.push(Line::styled(
+                "This board has no inactive sprints.",
+                theme::muted(),
+            ));
+        }
+        if let Some(error) = &picker.error {
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                format!("⚠ {error}"),
+                Style::new().fg(theme::error()),
+            ));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
 }
 
 fn repo(frame: &mut Frame, area: Rect, wizard: &Wizard) {

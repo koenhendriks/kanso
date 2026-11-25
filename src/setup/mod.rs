@@ -34,6 +34,7 @@ enum Step {
     Connect,
     Board,
     Team,
+    Backlog,
     Repo,
 }
 
@@ -125,6 +126,41 @@ impl TeamForm {
     }
 }
 
+struct BacklogPicker {
+    /// Inactive sprints of the board; the list shows "no backlog" first.
+    sprints: Vec<String>,
+    cursor: usize,
+    loading: bool,
+    error: Option<String>,
+}
+
+impl BacklogPicker {
+    /// Index into the displayed list ("no backlog" + sprints) that best fits
+    /// the team: "<team> Backlog", else any sprint with the team and
+    /// "backlog" in its name, else "no backlog".
+    fn suggestion(&self, team: &str) -> usize {
+        let team = team.trim().to_lowercase();
+        if team.is_empty() {
+            return 0;
+        }
+        let exact = format!("{team} backlog");
+        let lower: Vec<String> = self
+            .sprints
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .collect();
+        lower
+            .iter()
+            .position(|s| *s == exact)
+            .or_else(|| {
+                lower
+                    .iter()
+                    .position(|s| s.contains(&team) && s.contains("backlog"))
+            })
+            .map_or(0, |i| i + 1)
+    }
+}
+
 struct RepoForm {
     path: Input,
     error: Option<String>,
@@ -134,6 +170,7 @@ enum Event {
     Connected(Result<(JiraClient, String), String>),
     Boards(Result<Vec<Board>, String>),
     Sprints(Result<Vec<String>, String>),
+    FutureSprints(Result<Vec<String>, String>),
 }
 
 enum Flow {
@@ -148,6 +185,7 @@ struct Wizard {
     connect: ConnectForm,
     boards: BoardPicker,
     team: TeamForm,
+    backlog: BacklogPicker,
     repo: RepoForm,
     client: Option<JiraClient>,
     signed_in_as: Option<String>,
@@ -237,6 +275,9 @@ impl Wizard {
             if doc.str("jira", "team").is_none() {
                 steps.push(Step::Team);
             }
+            if doc.str("jira", "backlog_sprint").is_none() {
+                steps.push(Step::Backlog);
+            }
         }
         if missing.repos {
             steps.push(Step::Repo);
@@ -260,6 +301,12 @@ impl Wizard {
                 loading: false,
                 error: None,
             },
+            backlog: BacklogPicker {
+                sprints: vec![],
+                cursor: 0,
+                loading: false,
+                error: None,
+            },
             repo: RepoForm {
                 path: Input::default(),
                 error: None,
@@ -274,7 +321,7 @@ impl Wizard {
     }
 
     fn animating(&self) -> bool {
-        self.busy.is_some() || self.boards.loading || self.team.loading
+        self.busy.is_some() || self.boards.loading || self.team.loading || self.backlog.loading
     }
 
     fn step_number(&self) -> (usize, usize) {
@@ -308,6 +355,7 @@ impl Wizard {
             Step::Connect => self.connect_key(key, tx),
             Step::Board => self.board_key(key, doc, tx),
             Step::Team => self.team_key(key, doc, tx),
+            Step::Backlog => self.backlog_key(key, doc, tx),
             Step::Repo => self.repo_key(key, doc),
         }
     }
@@ -328,6 +376,7 @@ impl Wizard {
                 &mut self.boards.filter
             }
             Step::Team => &mut self.team.input,
+            Step::Backlog => return,
             Step::Repo => {
                 self.repo.error = None;
                 &mut self.repo.path
@@ -356,6 +405,9 @@ impl Wizard {
                 }
                 if self.step == Step::Team {
                     self.load_sprints(tx);
+                }
+                if self.step == Step::Backlog {
+                    self.load_future_sprints(tx);
                 }
                 Flow::Continue
             }
@@ -474,6 +526,23 @@ impl Wizard {
         });
     }
 
+    fn load_future_sprints(&mut self, tx: &UnboundedSender<Event>) {
+        let (Some(client), Some(board_id)) = (self.client.clone(), self.team.board_id) else {
+            return;
+        };
+        self.backlog.loading = true;
+        self.backlog.error = None;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .future_sprints(board_id)
+                .await
+                .map(|sprints| sprints.into_iter().map(|s| s.name).collect())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Event::FutureSprints(result));
+        });
+    }
+
     fn event(&mut self, event: Event, doc: &mut ConfigDoc, tx: &UnboundedSender<Event>) -> Flow {
         match event {
             Event::Connected(Err(error)) => {
@@ -501,6 +570,25 @@ impl Wizard {
                 match result {
                     Ok(sprints) => self.team.sprints = sprints,
                     Err(error) => self.team.error = Some(error),
+                }
+                Flow::Continue
+            }
+            Event::FutureSprints(result) => {
+                self.backlog.loading = false;
+                match result {
+                    Ok(mut sprints) => {
+                        // The team's own sprints first; there can be many teams.
+                        let team = self.team.input.value().trim().to_lowercase();
+                        sprints.sort_by_key(|s| {
+                            (
+                                team.is_empty() || !s.to_lowercase().contains(&team),
+                                s.to_lowercase(),
+                            )
+                        });
+                        self.backlog.sprints = sprints;
+                        self.backlog.cursor = self.backlog.suggestion(self.team.input.value());
+                    }
+                    Err(error) => self.backlog.error = Some(error),
                 }
                 Flow::Continue
             }
@@ -560,7 +648,8 @@ impl Wizard {
                 doc.set_bool("jira", "only_active_sprint", board.kind != "kanban");
                 self.team.board_id = Some(board.id);
                 if board.kind == "kanban" {
-                    self.steps.retain(|s| *s != Step::Team);
+                    self.steps
+                        .retain(|s| !matches!(s, Step::Team | Step::Backlog));
                 }
                 if let Err(err) = doc.save() {
                     self.boards.error =
@@ -595,6 +684,38 @@ impl Wizard {
         }
         if let Some(request) = ui::input::request(key) {
             self.team.input.handle(request);
+        }
+        Flow::Continue
+    }
+
+    fn backlog_key(
+        &mut self,
+        key: KeyEvent,
+        doc: &mut ConfigDoc,
+        tx: &UnboundedSender<Event>,
+    ) -> Flow {
+        let options = self.backlog.sprints.len() + 1;
+        match key.code {
+            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
+                self.backlog.cursor = (self.backlog.cursor + 1).min(options - 1);
+            }
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
+                self.backlog.cursor = self.backlog.cursor.saturating_sub(1);
+            }
+            KeyCode::Enter if !self.backlog.loading => {
+                let name = match self.backlog.cursor {
+                    0 => String::new(),
+                    i => self.backlog.sprints[i - 1].clone(),
+                };
+                doc.set_str("jira", "backlog_sprint", &name);
+                if let Err(err) = doc.save() {
+                    self.backlog.error =
+                        Some(format!("could not write {}: {err}", doc.path().display()));
+                    return Flow::Continue;
+                }
+                return self.advance(tx);
+            }
+            _ => {}
         }
         Flow::Continue
     }
@@ -719,7 +840,13 @@ mod tests {
         let wizard = fresh_wizard();
         assert_eq!(
             wizard.steps,
-            [Step::Connect, Step::Board, Step::Team, Step::Repo]
+            [
+                Step::Connect,
+                Step::Board,
+                Step::Team,
+                Step::Backlog,
+                Step::Repo
+            ]
         );
         assert_eq!(wizard.connect.focus, Field::Host);
         assert_eq!(
@@ -775,6 +902,24 @@ mod tests {
         wizard.team.sprints = vec!["Otter Sprint 42".into(), "Birch Sprint 42".into()];
         wizard.team.input = Input::new("OTTER".into());
         assert_eq!(wizard.team.matches(), ["Otter Sprint 42"]);
+        insta::assert_snapshot!(render(&wizard, 80, 22));
+    }
+
+    #[test]
+    fn backlog_step_suggests_the_teams_backlog_sprint() {
+        let mut wizard = fresh_wizard();
+        wizard.step = Step::Backlog;
+        wizard.team.input = Input::new("otter".into());
+        wizard.backlog.sprints = vec![
+            "Otter 177".into(),
+            "Otter Backlog".into(),
+            "Birch Backlog".into(),
+        ];
+        assert_eq!(wizard.backlog.suggestion("otter"), 2);
+        assert_eq!(wizard.backlog.suggestion("OTTER"), 2);
+        assert_eq!(wizard.backlog.suggestion("forest"), 0);
+        assert_eq!(wizard.backlog.suggestion(""), 0);
+        wizard.backlog.cursor = 2;
         insta::assert_snapshot!(render(&wizard, 80, 22));
     }
 

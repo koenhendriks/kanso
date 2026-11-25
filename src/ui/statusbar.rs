@@ -50,7 +50,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     } else {
         let hints = match state.mode {
             Mode::Board => {
-                "  ⏎ open  c claude  w worktree  o browser  p preview  m scope  S team/all  r refresh  q quit"
+                "  ⏎ open  c claude  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
             }
             Mode::Detail => "",
         };

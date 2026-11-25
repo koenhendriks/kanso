@@ -55,7 +55,12 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     let mut state = State::new(scope);
     state.repos = config.repos.clone();
     state.team = config.jira.team().map(str::to_owned);
+    state.backlog_name = config.jira.backlog_sprint();
     if let Some(store) = &store {
+        match store.load_lane_prefs().await {
+            Ok(prefs) => state.lane_prefs = prefs,
+            Err(err) => tracing::warn!(%err, "could not load lane preferences"),
+        }
         match store.load_board().await {
             Ok(Some(cached)) => {
                 state.apply_snapshot(cached.snapshot);

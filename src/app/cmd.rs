@@ -12,7 +12,7 @@ use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig};
 use crate::domain::{ClaudeSession, Issue};
 use crate::jira::JiraSnapshot;
-use crate::store::Store;
+use crate::store::{LanePrefs, Store};
 
 #[derive(Debug)]
 pub enum Cmd {
@@ -37,6 +37,7 @@ pub enum Cmd {
     SaveSession(Box<ClaudeSession>),
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
+    SaveLanePrefs(LanePrefs),
 }
 
 pub struct Executor {
@@ -102,6 +103,16 @@ impl Executor {
                 if let Err(err) = open::that_detached(&url) {
                     tracing::warn!(%err, url, "could not open browser");
                 }
+            }
+            Cmd::SaveLanePrefs(prefs) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_lane_prefs(prefs).await {
+                        tracing::warn!(%err, "could not save lane preferences");
+                    }
+                });
             }
             Cmd::AddRepo(repo) => {
                 let mut config = (*self.config).clone();
