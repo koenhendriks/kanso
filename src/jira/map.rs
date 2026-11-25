@@ -88,6 +88,7 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         updated: parse_timestamp(&fields.updated).unwrap_or(Timestamp::UNIX_EPOCH),
         url,
         rank,
+        sprint: None,
     }
 }
 

@@ -118,6 +118,23 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.scope = state.scope.toggled();
             state.rebuild_board();
         }
+        (Mode::Board, Action::ToggleTeam) => match &state.team {
+            Some(team) => {
+                state.team_only = !state.team_only;
+                let text = if state.team_only {
+                    format!("Showing {team} sprints")
+                } else {
+                    "Showing all active sprints".to_owned()
+                };
+                state.notice = Some(Notice::info(text));
+                state.rebuild_board();
+            }
+            None => {
+                state.notice = Some(Notice::info(
+                    "No team set: add team = \"...\" under [jira] in config.toml",
+                ));
+            }
+        },
 
         (Mode::Detail, Action::Back) => state.mode = Mode::Board,
         (Mode::Detail, Action::Up) => state.detail_scroll = state.detail_scroll.saturating_sub(1),
@@ -187,7 +204,7 @@ mod tests {
 
     use super::*;
     use crate::domain::board::tests::{issue, layout};
-    use crate::domain::{Issue, IssueKey, Me, Person, Scope};
+    use crate::domain::{Issue, IssueKey, Me, Person, Scope, Sprint};
     use crate::jira::JiraSnapshot;
 
     fn key(c: char) -> Msg {
@@ -203,6 +220,7 @@ mod tests {
                 },
                 layout: layout(),
                 issues,
+                sprints: vec![],
             }),
             at: Timestamp::UNIX_EPOCH,
         })
@@ -358,5 +376,80 @@ mod tests {
             update(&mut state, key('r')).as_slice(),
             [Cmd::Refresh]
         ));
+    }
+
+    fn in_sprint(mut issue: Issue, id: u64, name: &str) -> Issue {
+        issue.sprint = Some(Sprint {
+            id,
+            name: name.into(),
+        });
+        issue
+    }
+
+    fn sprint_board(team: Option<&str>) -> State {
+        let mut state = State::new(Scope::All);
+        state.team = team.map(str::to_owned);
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(JiraSnapshot {
+                    me: Me {
+                        account_id: "me".into(),
+                        display_name: "Me".into(),
+                    },
+                    layout: layout(),
+                    issues: vec![
+                        in_sprint(issue("O-1", "1", 0), 1, "Otter Sprint 42"),
+                        in_sprint(issue("O-2", "2", 1), 1, "Otter Sprint 42"),
+                        in_sprint(issue("B-1", "1", 2), 2, "Birch Sprint 42"),
+                    ],
+                    sprints: vec![
+                        Sprint {
+                            id: 1,
+                            name: "Otter Sprint 42".into(),
+                        },
+                        Sprint {
+                            id: 2,
+                            name: "Birch Sprint 42".into(),
+                        },
+                    ],
+                }),
+                at: Timestamp::UNIX_EPOCH,
+            }),
+        );
+        state
+    }
+
+    #[test]
+    fn team_filter_shows_only_the_teams_sprint_and_toggles() {
+        let mut state = sprint_board(Some("otter"));
+        assert_eq!(state.visible_issue_count(), 2);
+        assert_eq!(
+            state.sprint_label(),
+            Some(("Otter Sprint 42".into(), false))
+        );
+
+        update(&mut state, key('S'));
+        assert_eq!(state.visible_issue_count(), 3);
+        assert_eq!(state.sprint_label(), Some(("all sprints".into(), false)));
+    }
+
+    #[test]
+    fn team_without_a_matching_sprint_shows_everything_with_a_warning() {
+        let state = sprint_board(Some("forest"));
+        assert_eq!(state.visible_issue_count(), 3);
+        assert_eq!(
+            state.sprint_label(),
+            Some(("no active forest sprint, showing all sprints".into(), true))
+        );
+    }
+
+    #[test]
+    fn no_team_configured_shows_all_sprints() {
+        let mut state = sprint_board(None);
+        assert_eq!(state.visible_issue_count(), 3);
+        update(&mut state, key('S'));
+        assert_eq!(state.visible_issue_count(), 3);
+        assert!(state.notice.is_some());
     }
 }

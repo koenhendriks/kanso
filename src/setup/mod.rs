@@ -33,6 +33,7 @@ pub enum Outcome {
 enum Step {
     Connect,
     Board,
+    Team,
     Repo,
 }
 
@@ -100,6 +101,30 @@ impl BoardPicker {
     }
 }
 
+struct TeamForm {
+    input: Input,
+    board_id: Option<u64>,
+    /// Names of the chosen board's active sprints, to show what will match.
+    sprints: Vec<String>,
+    loading: bool,
+    error: Option<String>,
+}
+
+impl TeamForm {
+    fn matches(&self) -> Vec<&str> {
+        let team = self.input.value().trim();
+        if team.is_empty() {
+            return vec![];
+        }
+        let team = team.to_lowercase();
+        self.sprints
+            .iter()
+            .filter(|s| s.to_lowercase().contains(&team))
+            .map(String::as_str)
+            .collect()
+    }
+}
+
 struct RepoForm {
     path: Input,
     error: Option<String>,
@@ -108,6 +133,7 @@ struct RepoForm {
 enum Event {
     Connected(Result<(JiraClient, String), String>),
     Boards(Result<Vec<Board>, String>),
+    Sprints(Result<Vec<String>, String>),
 }
 
 enum Flow {
@@ -121,6 +147,7 @@ struct Wizard {
     step: Step,
     connect: ConnectForm,
     boards: BoardPicker,
+    team: TeamForm,
     repo: RepoForm,
     client: Option<JiraClient>,
     signed_in_as: Option<String>,
@@ -205,6 +232,11 @@ impl Wizard {
         }
         if missing.board {
             steps.push(Step::Board);
+            // Asked with the board on a fresh setup; kept out of the way
+            // afterwards, since it is optional (an empty value is a choice).
+            if doc.str("jira", "team").is_none() {
+                steps.push(Step::Team);
+            }
         }
         if missing.repos {
             steps.push(Step::Repo);
@@ -218,6 +250,13 @@ impl Wizard {
                 all: vec![],
                 filter: Input::default(),
                 cursor: 0,
+                loading: false,
+                error: None,
+            },
+            team: TeamForm {
+                input: Input::default(),
+                board_id: None,
+                sprints: vec![],
                 loading: false,
                 error: None,
             },
@@ -235,7 +274,7 @@ impl Wizard {
     }
 
     fn animating(&self) -> bool {
-        self.busy.is_some() || self.boards.loading
+        self.busy.is_some() || self.boards.loading || self.team.loading
     }
 
     fn step_number(&self) -> (usize, usize) {
@@ -268,6 +307,7 @@ impl Wizard {
         match self.step {
             Step::Connect => self.connect_key(key, tx),
             Step::Board => self.board_key(key, doc, tx),
+            Step::Team => self.team_key(key, doc, tx),
             Step::Repo => self.repo_key(key, doc),
         }
     }
@@ -287,6 +327,7 @@ impl Wizard {
                 self.boards.cursor = 0;
                 &mut self.boards.filter
             }
+            Step::Team => &mut self.team.input,
             Step::Repo => {
                 self.repo.error = None;
                 &mut self.repo.path
@@ -312,6 +353,9 @@ impl Wizard {
                 self.step = *next;
                 if self.step == Step::Board && self.boards.all.is_empty() {
                     self.load_boards(tx);
+                }
+                if self.step == Step::Team {
+                    self.load_sprints(tx);
                 }
                 Flow::Continue
             }
@@ -413,6 +457,23 @@ impl Wizard {
         });
     }
 
+    fn load_sprints(&mut self, tx: &UnboundedSender<Event>) {
+        let (Some(client), Some(board_id)) = (self.client.clone(), self.team.board_id) else {
+            return;
+        };
+        self.team.loading = true;
+        self.team.error = None;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = client
+                .active_sprints(board_id)
+                .await
+                .map(|sprints| sprints.into_iter().map(|s| s.name).collect())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(Event::Sprints(result));
+        });
+    }
+
     fn event(&mut self, event: Event, doc: &mut ConfigDoc, tx: &UnboundedSender<Event>) -> Flow {
         match event {
             Event::Connected(Err(error)) => {
@@ -434,6 +495,14 @@ impl Wizard {
                 self.signed_in_as = Some(name);
                 self.boards.all.clear();
                 self.advance(tx)
+            }
+            Event::Sprints(result) => {
+                self.team.loading = false;
+                match result {
+                    Ok(sprints) => self.team.sprints = sprints,
+                    Err(error) => self.team.error = Some(error),
+                }
+                Flow::Continue
             }
             Event::Boards(Err(error)) => {
                 self.boards.loading = false;
@@ -489,6 +558,10 @@ impl Wizard {
                 doc.set_int("jira", "board_id", board.id as i64);
                 // Kanban boards have no sprints; filtering on one would show nothing.
                 doc.set_bool("jira", "only_active_sprint", board.kind != "kanban");
+                self.team.board_id = Some(board.id);
+                if board.kind == "kanban" {
+                    self.steps.retain(|s| *s != Step::Team);
+                }
                 if let Err(err) = doc.save() {
                     self.boards.error =
                         Some(format!("could not write {}: {err}", doc.path().display()));
@@ -502,6 +575,26 @@ impl Wizard {
                     self.boards.cursor = 0;
                 }
             }
+        }
+        Flow::Continue
+    }
+
+    fn team_key(
+        &mut self,
+        key: KeyEvent,
+        doc: &mut ConfigDoc,
+        tx: &UnboundedSender<Event>,
+    ) -> Flow {
+        if key.code == KeyCode::Enter {
+            doc.set_str("jira", "team", self.team.input.value().trim());
+            if let Err(err) = doc.save() {
+                self.team.error = Some(format!("could not write {}: {err}", doc.path().display()));
+                return Flow::Continue;
+            }
+            return self.advance(tx);
+        }
+        if let Some(request) = ui::input::request(key) {
+            self.team.input.handle(request);
         }
         Flow::Continue
     }
@@ -624,7 +717,10 @@ mod tests {
     #[test]
     fn fresh_install_asks_for_everything() {
         let wizard = fresh_wizard();
-        assert_eq!(wizard.steps, [Step::Connect, Step::Board, Step::Repo]);
+        assert_eq!(
+            wizard.steps,
+            [Step::Connect, Step::Board, Step::Team, Step::Repo]
+        );
         assert_eq!(wizard.connect.focus, Field::Host);
         assert_eq!(
             wizard.connect.error, None,
@@ -670,6 +766,16 @@ mod tests {
         wizard.connect.focus = Field::Storage;
         wizard.paste("ignored");
         assert_eq!(wizard.connect.secret.value(), "ATATT3x-token");
+    }
+
+    #[test]
+    fn team_step_shows_matching_sprints() {
+        let mut wizard = fresh_wizard();
+        wizard.step = Step::Team;
+        wizard.team.sprints = vec!["Otter Sprint 42".into(), "Birch Sprint 42".into()];
+        wizard.team.input = Input::new("OTTER".into());
+        assert_eq!(wizard.team.matches(), ["Otter Sprint 42"]);
+        insta::assert_snapshot!(render(&wizard, 80, 22));
     }
 
     #[test]

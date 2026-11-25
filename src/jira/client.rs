@@ -158,6 +158,30 @@ impl JiraClient {
         Ok(boards)
     }
 
+    pub async fn active_sprints(&self, board_id: u64) -> Result<Vec<dto::SprintRef>, JiraError> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/sprint");
+        let mut sprints = Vec::new();
+        for page in 0..MAX_PAGES {
+            let start = (page * 50).to_string();
+            let result: dto::SprintPage = self
+                .get(
+                    &path,
+                    &[
+                        ("state", "active"),
+                        ("startAt", start.as_str()),
+                        ("maxResults", "50"),
+                    ],
+                )
+                .await?;
+            let done = result.is_last || result.values.is_empty();
+            sprints.extend(result.values);
+            if done {
+                break;
+            }
+        }
+        Ok(sprints)
+    }
+
     pub async fn search(&self, jql: &str) -> Result<Vec<dto::Issue>, JiraError> {
         let page_size = PAGE_SIZE.to_string();
         let mut issues = Vec::new();

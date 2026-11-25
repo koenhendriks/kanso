@@ -12,6 +12,9 @@ token = { env = "KANSO_JIRA_TOKEN" }
 board_id = 42
 # Limit to the active sprint. Set to false for kanban boards, which have no sprints.
 only_active_sprint = true
+# Your team. Active sprints whose name contains this (e.g. "Otter Sprint 42") are
+# shown by default; press S on the board to switch to all sprints.
+# team = "otter"
 # Done tickets last updated more than this many days ago are left off the board.
 done_days = 14
 # Extra JQL, combined with AND.

@@ -35,6 +35,15 @@ pub struct RepoConfig {
     pub post_worktree: Vec<String>,
 }
 
+impl JiraConfig {
+    pub fn team(&self) -> Option<&str> {
+        self.team
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    }
+}
+
 impl RepoConfig {
     pub fn path(&self) -> PathBuf {
         expand_tilde(&self.path)
@@ -129,6 +138,10 @@ pub struct JiraConfig {
     pub board_id: u64,
     #[serde(default = "default_true")]
     pub only_active_sprint: bool,
+    /// Active sprints whose name contains this (e.g. "otter") are shown by
+    /// default. Empty or absent shows every active sprint.
+    #[serde(default)]
+    pub team: Option<String>,
     /// Done tickets older than this many days are left off the board.
     #[serde(default = "default_done_days")]
     pub done_days: u32,

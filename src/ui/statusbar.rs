@@ -16,12 +16,23 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             Style::new().fg(theme::on_accent()).bg(theme::accent()),
         ),
         Span::raw(" "),
+    ];
+    if let Some((sprint, warning)) = state.sprint_label() {
+        let style = if warning {
+            Style::new().fg(theme::error())
+        } else {
+            theme::bold()
+        };
+        left.push(Span::styled(sprint, style));
+        left.push(Span::styled(" · ", theme::muted()));
+    }
+    left.extend([
         Span::styled(state.scope.label(), theme::bold()),
         Span::styled(
             format!(" · {} issues", state.visible_issue_count()),
             theme::muted(),
         ),
-    ];
+    ]);
 
     let sync = sync_line(state);
     let sync_width = (sync.width() as u16).min(area.width * 2 / 3);
@@ -39,7 +50,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     } else {
         let hints = match state.mode {
             Mode::Board => {
-                "  ⏎ open  c claude  w worktree  o browser  p preview  m mine/all  r refresh  q quit"
+                "  ⏎ open  c claude  w worktree  o browser  p preview  m mine/all  S team/all  r refresh  q quit"
             }
             Mode::Detail => "",
         };

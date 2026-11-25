@@ -3,7 +3,7 @@ source: src/setup/mod.rs
 expression: "render(&wizard, 80, 22)"
 ---
 "                                                                                "
-"  ╭ Kanso setup ──────────────────────────────────────────────── step 2 of 3 ╮  "
+"  ╭ Kanso setup ──────────────────────────────────────────────── step 2 of 4 ╮  "
 "  │                                                                          │  "
 "  │ Pick your board                                                          │  "
 "  │                                                                          │  "

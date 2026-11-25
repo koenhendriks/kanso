@@ -17,11 +17,15 @@ cargo install --path . --root ~/.local
 kanso
 ```
 
-On first start Kanso asks for what it needs: your Jira site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) (stored in the config file, read from a command such as `pass show jira`, or taken from an environment variable), then lets you pick your board from a list and optionally add a repository. Answers go to `~/.config/kanso/config.toml` (mode 600); later starts skip straight to the board, and the setup only returns for settings that are missing or no longer work. If no repository is configured when you press `c`, Kanso asks for one then.
+On first start Kanso asks for what it needs: your Jira site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) (stored in the config file, read from a command such as `pass show jira`, or taken from an environment variable), then lets you pick your board from a list, asks for your team (on sprint boards) and optionally adds a repository. Answers go to `~/.config/kanso/config.toml` (mode 600); later starts skip straight to the board, and the setup only returns for settings that are missing or no longer work. If no repository is configured when you press `c`, Kanso asks for one then.
 
 `config.example.toml` documents every option for hand editing. `kanso config check` tests the config without starting the TUI.
 
 The board is cached in `~/.cache/kanso/cache.sqlite`, so later starts show it immediately and refresh in the background. Logs go to `~/.local/state/kanso/kanso.log` (`KANSO_LOG=kanso=debug` for more).
+
+## Teams and sprints
+
+When several teams share a board, their sprint names usually say which team they belong to ("Otter Sprint 42", "Birch Sprint 42"). Set `team = "otter"` under `[jira]` (the setup asks for it) and Kanso shows the active sprints whose name contains your team. `S` switches to all active sprints and back. If no active sprint matches, the board shows every sprint and the status bar says so.
 
 ## Colors
 
@@ -36,6 +40,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `Enter` | open ticket detail (`Esc` / `q` to go back) |
 | `p` | toggle preview pane |
 | `m` | toggle Mine / All |
+| `S` | toggle your team's sprint / all active sprints |
 | `r` | refresh now |
 | `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
 | `w` | create or reuse the ticket's worktree without starting Claude |

@@ -76,6 +76,7 @@ mod tests {
                     },
                     layout: layout(),
                     issues,
+                    sprints: vec![],
                 }),
                 at: Timestamp::from_second(1_700_000_000).unwrap(),
             }),

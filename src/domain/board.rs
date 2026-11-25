@@ -71,6 +71,7 @@ pub(crate) mod tests {
             updated: Timestamp::UNIX_EPOCH,
             url: format!("https://example.atlassian.net/browse/{key}"),
             rank,
+            sprint: None,
         }
     }
 

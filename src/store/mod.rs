@@ -5,7 +5,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::domain::{BoardLayout, ClaudeSession, Issue, Me};
+use crate::domain::{BoardLayout, ClaudeSession, Issue, Me, Sprint};
 use crate::jira::JiraSnapshot;
 
 /// Bump when the cached JSON shapes change incompatibly. Cache tables are
@@ -115,8 +115,15 @@ impl Store {
                     .query_map([], |row| row.get::<_, String>(0))?
                     .map(|json| Ok(serde_json::from_str::<Issue>(&json?)?))
                     .collect::<Result<Vec<_>, StoreError>>()?;
+                // Absent in caches written before sprints were tracked.
+                let sprints = kv_get::<Vec<Sprint>>(conn, "jira.sprints")?.unwrap_or_default();
                 Ok::<_, StoreError>(Some(CachedBoard {
-                    snapshot: JiraSnapshot { me, layout, issues },
+                    snapshot: JiraSnapshot {
+                        me,
+                        layout,
+                        issues,
+                        sprints,
+                    },
                     fetched_at,
                 }))
             })
@@ -142,6 +149,7 @@ impl Store {
                 }
                 kv_set(&tx, "jira.me", &snapshot.me)?;
                 kv_set(&tx, "jira.layout", &snapshot.layout)?;
+                kv_set(&tx, "jira.sprints", &snapshot.sprints)?;
                 kv_set(&tx, "jira.fetched_at", &fetched_at)?;
                 tx.commit()?;
                 Ok::<_, StoreError>(())
@@ -230,6 +238,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, k)| issue(k, "1", i as u32))
                 .collect(),
+            sprints: vec![],
         }
     }
 

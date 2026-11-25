@@ -17,6 +17,7 @@ pub enum Action {
     Back,
     TogglePreview,
     ToggleScope,
+    ToggleTeam,
     Refresh,
     Claude,
     Worktree,
@@ -88,6 +89,7 @@ pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(TogglePreview),
             KeyCode::Char('m') => Some(ToggleScope),
+            KeyCode::Char('S') => Some(ToggleTeam),
             _ => None,
         },
         Mode::Detail => match key.code {

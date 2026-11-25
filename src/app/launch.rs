@@ -320,6 +320,7 @@ mod tests {
             },
             layout: layout(),
             issues: vec![issue("KAN-1", "1", 0)],
+            sprints: vec![],
         });
         state
     }

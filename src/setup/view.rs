@@ -25,6 +25,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
     let footer = match wizard.step {
         Step::Connect => " tab next · ←/→ option · ⏎ continue · esc quit ",
         Step::Board => " type to filter · ↑/↓ choose · ⏎ select · esc back ",
+        Step::Team => " ⏎ continue (empty shows all sprints) · esc back ",
         Step::Repo => " tab complete path · ⏎ add (empty skips) · esc back ",
     };
     let block = Block::bordered()
@@ -40,6 +41,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
     match wizard.step {
         Step::Connect => connect(frame, inner, wizard),
         Step::Board => board(frame, inner, wizard),
+        Step::Team => team(frame, inner, wizard),
         Step::Repo => repo(frame, inner, wizard),
     }
 }
@@ -259,6 +261,78 @@ fn board(frame: &mut Frame, area: Rect, wizard: &Wizard) {
     frame.render_widget(
         Paragraph::new(status_line(wizard, picker.error.as_ref())).wrap(Wrap { trim: true }),
         status_area,
+    );
+}
+
+fn team(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let form = &wizard.team;
+    let intro = heading(
+        "Your team (optional)",
+        &[
+            "Sprint names on this board include the team. Kanso shows the active",
+            "sprints whose name contains your team by default; press S on the board",
+            "to switch to all sprints. Leave empty to always show every sprint.",
+        ],
+    );
+    let [intro_area, input_area, _, sprints_area] = Layout::vertical([
+        Constraint::Length(wrapped_height(&intro, area.width)),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+    let [label_area, value_area] =
+        Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)]).areas(input_area);
+    frame.render_widget(
+        Line::styled("▸ Team", theme::bold().fg(theme::accent())),
+        label_area,
+    );
+    input::render(frame, value_area, &form.input, true, false, "e.g. otter");
+
+    let mut lines = Vec::new();
+    if form.loading {
+        lines.push(Line::styled(
+            format!(
+                "{} Loading active sprints…",
+                SPINNER[wizard.spinner % SPINNER.len()]
+            ),
+            Style::new().fg(theme::accent()),
+        ));
+    } else if let Some(error) = &form.error {
+        lines.push(Line::styled(
+            format!("⚠ {error}"),
+            Style::new().fg(theme::error()),
+        ));
+    } else if form.sprints.is_empty() {
+        lines.push(Line::styled(
+            "This board has no active sprint right now.",
+            theme::muted(),
+        ));
+    } else {
+        let matches = form.matches();
+        let typed = !form.input.value().trim().is_empty();
+        lines.push(Line::styled("Active sprints:", theme::muted()));
+        for sprint in &form.sprints {
+            let hit = matches.contains(&sprint.as_str());
+            let (marker, style) = if hit {
+                ("✓ ", theme::bold().fg(theme::accent()))
+            } else {
+                ("  ", theme::muted())
+            };
+            lines.push(Line::styled(format!("{marker}{sprint}"), style));
+        }
+        if typed && matches.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                "No active sprint matches yet; all sprints will be shown until one does.",
+                Style::new().fg(theme::error()),
+            ));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        sprints_area,
     );
 }
 

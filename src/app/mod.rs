@@ -53,6 +53,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     };
     let mut state = State::new(scope);
     state.repos = config.repos.clone();
+    state.team = config.jira.team().map(str::to_owned);
     if let Some(store) = &store {
         match store.load_board().await {
             Ok(Some(cached)) => {

@@ -4,7 +4,7 @@ use jiff::Timestamp;
 
 use crate::claude::Intent;
 use crate::config::RepoConfig;
-use crate::domain::{BoardLayout, ClaudeSession, Issue, IssueKey, Me, Scope};
+use crate::domain::{BoardLayout, ClaudeSession, Issue, IssueKey, Me, Scope, Sprint};
 use crate::jira::JiraSnapshot;
 
 const MAX_LAUNCH_LOG_LINES: usize = 200;
@@ -122,6 +122,10 @@ pub struct State {
     pub layout: Option<BoardLayout>,
     pub issues: HashMap<IssueKey, Issue>,
     pub scope: Scope,
+    pub sprints: Vec<Sprint>,
+    pub team: Option<String>,
+    /// Limit the board to the team's sprints; toggled with `S`.
+    pub team_only: bool,
     pub board: BoardView,
     pub preview: bool,
     pub detail_scroll: u16,
@@ -145,6 +149,9 @@ impl State {
             layout: None,
             issues: HashMap::new(),
             scope,
+            sprints: Vec::new(),
+            team: None,
+            team_only: true,
             board: BoardView::default(),
             preview: false,
             detail_scroll: 0,
@@ -166,6 +173,50 @@ impl State {
             .and_then(|key| self.issues.get(key))
     }
 
+    /// Ids of the team's active sprints while the team filter is on. `None`
+    /// means "do not filter", which includes the case where no active sprint
+    /// matches the team: an empty board would hide that something is off.
+    pub fn team_sprint_ids(&self) -> Option<HashSet<u64>> {
+        let team = self.team.as_deref().filter(|_| self.team_only)?;
+        let ids: HashSet<u64> = self
+            .sprints
+            .iter()
+            .filter(|s| s.belongs_to(team))
+            .map(|s| s.id)
+            .collect();
+        (!ids.is_empty()).then_some(ids)
+    }
+
+    /// What the status bar says about sprints, and whether it is a warning.
+    pub fn sprint_label(&self) -> Option<(String, bool)> {
+        if self.sprints.is_empty() {
+            return None;
+        }
+        let all = || {
+            if self.sprints.len() == 1 {
+                self.sprints[0].name.clone()
+            } else {
+                "all sprints".to_owned()
+            }
+        };
+        match self.team.as_deref() {
+            Some(team) if self.team_only => {
+                let names: Vec<&str> = self
+                    .sprints
+                    .iter()
+                    .filter(|s| s.belongs_to(team))
+                    .map(|s| s.name.as_str())
+                    .collect();
+                if names.is_empty() {
+                    Some((format!("no active {team} sprint, showing {}", all()), true))
+                } else {
+                    Some((names.join(", "), false))
+                }
+            }
+            _ => Some((all(), false)),
+        }
+    }
+
     pub fn animating(&self) -> bool {
         self.sync.in_flight || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
     }
@@ -184,6 +235,7 @@ impl State {
     pub fn apply_snapshot(&mut self, snapshot: JiraSnapshot) {
         self.me = Some(snapshot.me);
         self.layout = Some(snapshot.layout);
+        self.sprints = snapshot.sprints;
         self.issues = snapshot
             .issues
             .into_iter()
@@ -211,7 +263,17 @@ impl State {
 
         let scope = self.scope;
         let me = self.me.as_ref();
-        let grouped = layout.group(self.issues.values().filter(|i| scope.matches(i, me)));
+        let team_sprints = self.team_sprint_ids();
+        let in_team_sprint = |issue: &Issue| {
+            team_sprints
+                .as_ref()
+                .is_none_or(|ids| issue.sprint.as_ref().is_some_and(|s| ids.contains(&s.id)))
+        };
+        let grouped = layout.group(
+            self.issues
+                .values()
+                .filter(|i| scope.matches(i, me) && in_team_sprint(i)),
+        );
 
         let columns: Vec<ColumnView> = layout
             .columns

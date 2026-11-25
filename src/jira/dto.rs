@@ -11,6 +11,8 @@ pub struct User {
 #[serde(rename_all = "camelCase")]
 pub struct BoardConfiguration {
     pub name: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
     pub filter: BoardFilter,
     pub column_config: ColumnConfig,
 }
@@ -59,6 +61,21 @@ pub struct Board {
 #[serde(rename_all = "camelCase")]
 pub struct BoardLocation {
     pub project_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SprintPage {
+    #[serde(default)]
+    pub values: Vec<SprintRef>,
+    #[serde(default)]
+    pub is_last: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SprintRef {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Debug, Deserialize)]

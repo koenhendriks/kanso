@@ -51,6 +51,19 @@ impl Person {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sprint {
+    pub id: u64,
+    pub name: String,
+}
+
+impl Sprint {
+    /// Sprint names carry the team, e.g. "Otter Sprint 42".
+    pub fn belongs_to(&self, team: &str) -> bool {
+        self.name.to_lowercase().contains(&team.to_lowercase())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Issue {
     pub key: IssueKey,
@@ -67,6 +80,9 @@ pub struct Issue {
     pub url: String,
     /// Position in the board's rank order at the time of the last sync.
     pub rank: u32,
+    /// The active sprint the issue is in, when the board is filtered on sprints.
+    #[serde(default)]
+    pub sprint: Option<Sprint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
