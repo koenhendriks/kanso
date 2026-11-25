@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 90, 16)"
+---
+"To Do 2                       Doing 1                        Done 1                       "
+"┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓                                ╭ KAN-4 ───────────── Story ╮"
+"┃Allow exporting invoices as┃                                │Summary of KAN-4           │"
+"┃CSV so finance can         ┃                                │                           │"
+"┗━━━━━━━━━━━━━━━━━━━━━━━ MM ┛                                ╰─────────────────────── MM ╯"
+"╭ KAN-2 ───────────── Story ╮                                                             "
+"│Summary of KAN-2           │                                                             "
+"│                           │                                                             "
+"╰─────────────────────── MM ╯                                                             "
+"── Unassigned 1 ──────────────────────────────────────────────────────────────────────────"
+"                              ╭ KAN-3 ────────────── Story ╮                              "
+"                              │Summary of KAN-3            │                              "
+"                              │                            │                              "
+"                              ╰──────────────────────── -- ╯                              "
+"                                                                                          "
+" Board  Mine + unassigned · 4 issues                                  synced 14 Nov 22:13 "

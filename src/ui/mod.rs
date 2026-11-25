@@ -117,6 +117,14 @@ mod tests {
     }
 
     #[test]
+    fn unassigned_lane_below_divider() {
+        let mut state = state();
+        state.scope = Scope::MineAndUnassigned;
+        state.rebuild_board();
+        assert_snapshot!(render(&state, 90, 16));
+    }
+
+    #[test]
     fn empty_board_before_first_sync() {
         let mut state = State::new(Scope::Mine);
         state.sync.in_flight = true;

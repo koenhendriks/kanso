@@ -48,6 +48,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     };
 
     let scope = match config.ui.default_scope {
+        ScopeConfig::MineUnassigned => Scope::MineAndUnassigned,
         ScopeConfig::Mine => Scope::Mine,
         ScopeConfig::All => Scope::All,
     };

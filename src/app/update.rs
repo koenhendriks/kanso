@@ -115,7 +115,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (Mode::Board, Action::Back) => state.preview = false,
         (Mode::Board, Action::TogglePreview) => state.preview = !state.preview,
         (Mode::Board, Action::ToggleScope) => {
-            state.scope = state.scope.toggled();
+            state.scope = state.scope.next();
             state.rebuild_board();
         }
         (Mode::Board, Action::ToggleTeam) => match &state.team {
@@ -451,5 +451,33 @@ mod tests {
         update(&mut state, key('S'));
         assert_eq!(state.visible_issue_count(), 3);
         assert!(state.notice.is_some());
+    }
+
+    #[test]
+    fn unassigned_lane_sits_below_my_tickets_and_j_crosses_into_it() {
+        let mut state = State::new(Scope::MineAndUnassigned);
+        let mut unassigned = issue("U-1", "1", 0);
+        unassigned.assignee = None;
+        update(
+            &mut state,
+            snapshot(vec![
+                unassigned,
+                assigned_to(issue("M-1", "1", 1), "me"),
+                assigned_to(issue("X-1", "1", 2), "someone-else"),
+            ]),
+        );
+        let column = &state.board.columns[0];
+        assert!(state.board.lanes);
+        assert_eq!(column.keys, [IssueKey::from("M-1"), "U-1".into()]);
+        assert_eq!(column.split, 1);
+
+        assert_eq!(selected(&state), Some("M-1"));
+        update(&mut state, key('j'));
+        assert_eq!(selected(&state), Some("U-1"));
+
+        update(&mut state, key('m'));
+        assert_eq!(state.scope, Scope::Mine);
+        assert!(!state.board.lanes);
+        assert_eq!(state.visible_issue_count(), 1);
     }
 }

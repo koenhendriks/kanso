@@ -112,7 +112,7 @@ mod tests {
         .unwrap();
         assert!(config.jira.only_active_sprint);
         assert_eq!(config.jira.done_days, 14);
-        assert_eq!(config.ui.default_scope, ScopeConfig::Mine);
+        assert_eq!(config.ui.default_scope, ScopeConfig::MineUnassigned);
     }
 
     #[test]

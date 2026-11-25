@@ -4,6 +4,7 @@ use jiff::Timestamp;
 
 use crate::claude::Intent;
 use crate::config::RepoConfig;
+use crate::domain::filter::is_mine;
 use crate::domain::{BoardLayout, ClaudeSession, Issue, IssueKey, Me, Scope, Sprint};
 use crate::jira::JiraSnapshot;
 
@@ -98,7 +99,10 @@ pub struct SyncStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnView {
     pub name: String,
+    /// The top lane's keys, then the unassigned lane's when lanes are on.
     pub keys: Vec<IssueKey>,
+    /// Index in `keys` where the unassigned lane starts.
+    pub split: usize,
     pub row: usize,
 }
 
@@ -106,6 +110,8 @@ pub struct ColumnView {
 pub struct BoardView {
     pub columns: Vec<ColumnView>,
     pub col: usize,
+    /// Unassigned tickets are shown in a lane below my own.
+    pub lanes: bool,
 }
 
 impl BoardView {
@@ -269,17 +275,43 @@ impl State {
                 .as_ref()
                 .is_none_or(|ids| issue.sprint.as_ref().is_some_and(|s| ids.contains(&s.id)))
         };
-        let grouped = layout.group(
-            self.issues
-                .values()
-                .filter(|i| scope.matches(i, me) && in_team_sprint(i)),
-        );
+        let visible = |issue: &Issue| scope.matches(issue, me) && in_team_sprint(issue);
+        let lanes = scope == Scope::MineAndUnassigned;
+        let grouped: Vec<(Vec<IssueKey>, usize)> = if lanes {
+            let mine = layout.group(
+                self.issues
+                    .values()
+                    .filter(|i| visible(i) && is_mine(i, me)),
+            );
+            let unassigned = layout.group(
+                self.issues
+                    .values()
+                    .filter(|i| visible(i) && i.assignee.is_none()),
+            );
+            mine.into_iter()
+                .zip(unassigned)
+                .map(|(mut keys, rest)| {
+                    let split = keys.len();
+                    keys.extend(rest);
+                    (keys, split)
+                })
+                .collect()
+        } else {
+            layout
+                .group(self.issues.values().filter(|i| visible(i)))
+                .into_iter()
+                .map(|keys| {
+                    let split = keys.len();
+                    (keys, split)
+                })
+                .collect()
+        };
 
         let columns: Vec<ColumnView> = layout
             .columns
             .iter()
             .zip(grouped)
-            .map(|(def, keys)| {
+            .map(|(def, (keys, split))| {
                 let row = match previous.get(def.name.as_str()) {
                     Some((row, key)) => key
                         .and_then(|k| keys.iter().position(|x| x == k))
@@ -290,6 +322,7 @@ impl State {
                 ColumnView {
                     name: def.name.clone(),
                     keys,
+                    split,
                     row,
                 }
             })
@@ -307,6 +340,10 @@ impl State {
             }
         }
 
-        self.board = BoardView { columns, col };
+        self.board = BoardView {
+            columns,
+            col,
+            lanes,
+        };
     }
 }

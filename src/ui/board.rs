@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -5,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::theme;
-use crate::app::state::State;
+use crate::app::state::{ColumnView, State};
 use crate::domain::Issue;
 
 const MIN_COLUMN_WIDTH: u16 = 24;
@@ -22,6 +24,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let fit = ((area.width + COLUMN_GAP) / (MIN_COLUMN_WIDTH + COLUMN_GAP)).max(1) as usize;
     let visible = fit.min(columns.len());
     let first = window_start(state.board.col, visible, columns.len());
+    let shown = &columns[first..first + visible];
+    let top_lane = state
+        .board
+        .lanes
+        .then(|| top_lane_height(shown, area.height));
 
     let areas = Layout::horizontal(vec![Constraint::Fill(1); visible])
         .spacing(COLUMN_GAP)
@@ -32,9 +39,28 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             *column_area,
             state,
             first + slot,
-            first + slot == first && first > 0,
-            slot + 1 == visible && first + visible < columns.len(),
+            (
+                slot == 0 && first > 0,
+                slot + 1 == visible && first + visible < columns.len(),
+            ),
+            top_lane,
         );
+    }
+
+    if let Some(top) = top_lane {
+        let unassigned: usize = columns.iter().map(|c| c.keys.len() - c.split).sum();
+        let y = area.y + 1 + top;
+        if y < area.bottom() {
+            render_divider(
+                frame,
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+                unassigned,
+            );
+        }
     }
 }
 
@@ -47,22 +73,80 @@ fn window_start(cursor: usize, visible: usize, total: usize) -> usize {
     }
 }
 
+/// Rows for the top lane, shared by all columns so the divider is one
+/// straight line. It gets what its fullest column needs, but never so much
+/// that a non-empty unassigned lane is pushed below the bottom of the screen.
+fn top_lane_height(columns: &[ColumnView], height: u16) -> u16 {
+    let available = height.saturating_sub(2); // column header + divider
+    let rows = |cards: usize| {
+        u16::try_from(cards)
+            .unwrap_or(u16::MAX)
+            .saturating_mul(CARD_HEIGHT)
+    };
+    let top = rows(columns.iter().map(|c| c.split).max().unwrap_or(0));
+    let bottom = rows(
+        columns
+            .iter()
+            .map(|c| c.keys.len() - c.split)
+            .max()
+            .unwrap_or(0),
+    );
+    if top.saturating_add(bottom) <= available {
+        return top;
+    }
+    let squeezed = top.min(available.saturating_sub(bottom).max(available / 2));
+    // Whole cards only, so the divider sits directly under the last card.
+    squeezed - squeezed % CARD_HEIGHT
+}
+
+fn render_divider(frame: &mut Frame, area: Rect, unassigned: usize) {
+    let label = format!(" Unassigned {unassigned} ");
+    let used = 2 + label.chars().count();
+    frame.render_widget(
+        Line::from(vec![
+            Span::styled("──", theme::border()),
+            Span::styled(label, theme::muted()),
+            Span::styled(
+                "─".repeat(usize::from(area.width).saturating_sub(used)),
+                theme::border(),
+            ),
+        ]),
+        area,
+    );
+}
+
 fn render_column(
     frame: &mut Frame,
     area: Rect,
     state: &State,
     index: usize,
-    more_left: bool,
-    more_right: bool,
+    (more_left, more_right): (bool, bool),
+    top_lane: Option<u16>,
 ) {
     let column = &state.board.columns[index];
     let active = index == state.board.col;
     let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
 
-    let per_page = (body.height / CARD_HEIGHT).max(1) as usize;
-    let offset = window_start(column.row, per_page, column.keys.len());
-    let hidden_above = offset > 0;
-    let hidden_below = offset + per_page < column.keys.len();
+    let len = column.keys.len();
+    let (hidden_above, hidden_below) = match top_lane {
+        None => render_cards(frame, body, state, column, 0..len, active),
+        Some(top) => {
+            let top_rect = Rect {
+                height: top.min(body.height),
+                ..body
+            };
+            let bottom_y = (body.y + top + 1).min(body.bottom());
+            let bottom_rect = Rect {
+                y: bottom_y,
+                height: body.bottom() - bottom_y,
+                ..body
+            };
+            let mine = render_cards(frame, top_rect, state, column, 0..column.split, active);
+            let unassigned =
+                render_cards(frame, bottom_rect, state, column, column.split..len, active);
+            (mine.0 || unassigned.0, mine.1 || unassigned.1)
+        }
+    };
 
     let name_style = if active {
         theme::bold().fg(theme::accent())
@@ -74,10 +158,7 @@ fn render_column(
         spans.push(Span::styled("‹ ", theme::muted()));
     }
     spans.push(Span::styled(column.name.clone(), name_style));
-    spans.push(Span::styled(
-        format!(" {}", column.keys.len()),
-        theme::muted(),
-    ));
+    spans.push(Span::styled(format!(" {len}"), theme::muted()));
     if hidden_above {
         spans.push(Span::styled(" ↑", theme::muted()));
     }
@@ -88,24 +169,55 @@ fn render_column(
     if more_right {
         frame.render_widget(Line::styled("›", theme::muted()).right_aligned(), header);
     }
+}
 
-    for (slot, key) in column.keys.iter().enumerate().skip(offset).take(per_page) {
+/// Draws the cards `range` of the column into `area`, scrolled so the
+/// selected card is visible when it is in this range. Returns whether cards
+/// are hidden above and below.
+fn render_cards(
+    frame: &mut Frame,
+    area: Rect,
+    state: &State,
+    column: &ColumnView,
+    range: Range<usize>,
+    active: bool,
+) -> (bool, bool) {
+    let keys = &column.keys[range.clone()];
+    if area.height < 3 {
+        return (false, !keys.is_empty());
+    }
+    let per_page = (area.height / CARD_HEIGHT).max(1) as usize;
+    let cursor = column
+        .row
+        .checked_sub(range.start)
+        .filter(|row| *row < keys.len())
+        .unwrap_or(0);
+    let offset = window_start(cursor, per_page, keys.len());
+
+    for (i, key) in keys.iter().enumerate().skip(offset).take(per_page) {
         let Some(issue) = state.issues.get(key) else {
             continue;
         };
-        let y = body.y + (slot - offset) as u16 * CARD_HEIGHT;
-        let height = CARD_HEIGHT.min(body.bottom().saturating_sub(y));
+        let y = area.y + (i - offset) as u16 * CARD_HEIGHT;
+        let height = CARD_HEIGHT.min(area.bottom().saturating_sub(y));
         if height < 3 {
             break;
         }
-        let card_area = Rect { y, height, ..body };
-        let selected = slot == column.row;
+        let selected = range.start + i == column.row;
         let session = state
             .sessions
             .contains_key(key)
             .then(|| state.session_is_live(key));
-        render_card(frame, card_area, issue, selected, active, session);
+        render_card(
+            frame,
+            Rect { y, height, ..area },
+            issue,
+            selected,
+            active,
+            session,
+        );
     }
+    (offset > 0, offset + per_page < keys.len())
 }
 
 /// `session` is `Some(live)` when the ticket has a Claude session.
@@ -202,7 +314,33 @@ fn render_placeholder(frame: &mut Frame, area: Rect, state: &State) {
 
 #[cfg(test)]
 mod tests {
-    use super::window_start;
+    use super::*;
+
+    fn column(mine: usize, unassigned: usize) -> ColumnView {
+        ColumnView {
+            name: "c".into(),
+            keys: (0..mine + unassigned)
+                .map(|i| format!("K-{i}").as_str().into())
+                .collect(),
+            split: mine,
+            row: 0,
+        }
+    }
+
+    #[test]
+    fn top_lane_fits_content_when_there_is_room() {
+        // 30 rows: 28 for cards after header and divider.
+        assert_eq!(top_lane_height(&[column(2, 1), column(1, 3)], 30), 8);
+        assert_eq!(top_lane_height(&[column(0, 2)], 30), 0);
+    }
+
+    #[test]
+    fn crowded_top_lane_leaves_room_for_unassigned() {
+        // 22 rows for cards; 10 of mine need 40, 2 unassigned need 8.
+        assert_eq!(top_lane_height(&[column(10, 2)], 24), 12);
+        // Both lanes overflowing: top gets about half, in whole cards.
+        assert_eq!(top_lane_height(&[column(10, 10)], 24), 8);
+    }
 
     #[test]
     fn window_follows_cursor() {

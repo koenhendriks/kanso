@@ -193,9 +193,10 @@ pub enum ThemeConfig {
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum ScopeConfig {
     #[default]
+    MineUnassigned,
     Mine,
     All,
 }

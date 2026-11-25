@@ -59,7 +59,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | open ticket detail (`Esc` / `q` to go back) |
 | `p` | toggle preview pane |
-| `m` | toggle Mine / All |
+| `m` | cycle Mine + unassigned / Mine / All |
 | `S` | toggle your team's sprint / all active sprints |
 | `r` | refresh now |
 | `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
