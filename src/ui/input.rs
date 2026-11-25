@@ -34,6 +34,15 @@ pub fn request(key: KeyEvent) -> Option<InputRequest> {
     }
 }
 
+/// Inserts pasted text at the cursor. Line breaks and other control
+/// characters are dropped: these are single-line fields, and a token copied
+/// from a web page often carries a trailing newline.
+pub fn paste(input: &mut Input, text: &str) {
+    for c in text.chars().filter(|c| !c.is_control()) {
+        input.handle(tui_input::InputRequest::InsertChar(c));
+    }
+}
+
 /// Renders the field and, when focused, places the terminal cursor in it.
 pub fn render(
     frame: &mut Frame,

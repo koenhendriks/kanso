@@ -27,6 +27,7 @@ impl InputTask {
                 let msg = match event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => Msg::Key(key),
                     Some(Ok(Event::Resize(..))) => Msg::Resize,
+                    Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                     Some(Ok(_)) => continue,
                     Some(Err(err)) => {
                         tracing::error!(%err, "terminal input error");

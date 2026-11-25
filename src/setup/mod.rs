@@ -145,6 +145,10 @@ pub async fn run(doc: &mut ConfigDoc, missing: Missing) -> Result<Outcome> {
         let flow = tokio::select! {
             Some(msg) = keys.recv() => match msg {
                 Msg::Key(key) => wizard.key(key, doc, &event_tx),
+                Msg::Paste(text) => {
+                    wizard.paste(&text);
+                    Flow::Continue
+                }
                 Msg::Quit => Flow::Quit,
                 _ => Flow::Continue,
             },
@@ -266,6 +270,29 @@ impl Wizard {
             Step::Board => self.board_key(key, doc, tx),
             Step::Repo => self.repo_key(key, doc),
         }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if self.busy.is_some() {
+            return;
+        }
+        let input = match self.step {
+            Step::Connect => match self.connect.focus {
+                Field::Host => &mut self.connect.host,
+                Field::Email => &mut self.connect.email,
+                Field::Secret => &mut self.connect.secret,
+                Field::Storage => return,
+            },
+            Step::Board => {
+                self.boards.cursor = 0;
+                &mut self.boards.filter
+            }
+            Step::Repo => {
+                self.repo.error = None;
+                &mut self.repo.path
+            }
+        };
+        ui::input::paste(input, text);
     }
 
     fn back(&mut self) -> Flow {
@@ -630,6 +657,19 @@ mod tests {
         wizard.boards.filter = Input::new("plat".into());
         assert_eq!(wizard.boards.filtered().len(), 1);
         insta::assert_snapshot!(render(&wizard, 80, 22));
+    }
+
+    #[test]
+    fn paste_goes_into_the_focused_field_without_newlines() {
+        let mut wizard = fresh_wizard();
+        wizard.connect.focus = Field::Secret;
+        wizard.paste("ATATT3x-token\r\n");
+        assert_eq!(wizard.connect.secret.value(), "ATATT3x-token");
+        assert_eq!(wizard.connect.host.value(), "");
+
+        wizard.connect.focus = Field::Storage;
+        wizard.paste("ignored");
+        assert_eq!(wizard.connect.secret.value(), "ATATT3x-token");
     }
 
     #[test]

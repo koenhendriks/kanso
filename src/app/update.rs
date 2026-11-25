@@ -28,6 +28,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 None => vec![],
             }
         }
+        Msg::Paste(text) => {
+            if let Some(Modal::AddRepo { input, error, .. }) = &mut state.modal {
+                crate::ui::input::paste(&mut input.0, &text);
+                *error = None;
+                state.dirty = true;
+            }
+            vec![]
+        }
         Msg::Resize => {
             state.dirty = true;
             vec![]
