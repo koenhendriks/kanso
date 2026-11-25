@@ -3,12 +3,12 @@ source: src/ui/mod.rs
 expression: "render(&state, 40, 10)"
 ---
 " kanso   1 Board   2 Merge requests  Me "
+"────────────────────────────────────────"
 "‹ Done 1                                "
 "┏ KAN-4 ━━━━━━━━━━━━━━━━━━━━━━━━ Story ┓"
 "┃Summary of KAN-4                      ┃"
 "┃                                      ┃"
 "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ MM ┛"
-"                                        "
 "                                        "
 "                                        "
 " Board · All · 4 is synced 14 Nov 22:13 "

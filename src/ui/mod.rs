@@ -16,7 +16,7 @@ pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯",
 
 pub fn view(frame: &mut Frame, state: &State) {
     let [title, main, status] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(titlebar::HEIGHT),
         Constraint::Min(0),
         Constraint::Length(1),
     ])
