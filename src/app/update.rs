@@ -64,6 +64,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             vec![]
         }
+        Msg::Theme(_) => {
+            state.dirty = true;
+            vec![]
+        }
         Msg::TmuxLive(live) => {
             if live != state.tmux_live {
                 state.tmux_live = live;

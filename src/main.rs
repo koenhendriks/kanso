@@ -38,6 +38,13 @@ async fn main() -> Result<()> {
                 .wrap_err("creating cache/state directories")?;
             let _log_guard = init_logging(&paths)?;
             let mut doc = config::ConfigDoc::open(&paths.config)?;
+            // Before the wizard, so it is themed too. The typed config does
+            // not exist yet at this point, hence reading the raw document.
+            if doc.str("ui", "theme") != Some("terminal")
+                && let Some(theme) = ui::theme::load_omarchy()
+            {
+                ui::theme::set(theme);
+            }
             let missing = doc.missing();
             if missing.needs_setup() && setup::run(&mut doc, missing).await? == setup::Outcome::Quit
             {

@@ -11,13 +11,13 @@ pub fn render(frame: &mut Frame, area: Rect, issue: &Issue, scroll: u16, focused
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(if focused {
-            Style::new().fg(theme::ACCENT)
+            Style::new().fg(theme::accent())
         } else {
-            theme::muted()
+            theme::border()
         })
         .title(Line::from(Span::styled(
             format!(" {} ", issue.key),
-            theme::bold().fg(theme::ACCENT),
+            theme::bold().fg(theme::accent()),
         )))
         .title(
             Line::from(Span::styled(
@@ -90,7 +90,7 @@ pub fn render_empty(frame: &mut Frame, area: Rect) {
         Paragraph::new(Line::styled("No ticket selected", theme::muted())).block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .border_style(theme::muted()),
+                .border_style(theme::border()),
         ),
         area,
     );

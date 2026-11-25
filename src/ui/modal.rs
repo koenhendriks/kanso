@@ -27,7 +27,7 @@ pub fn render(frame: &mut Frame, state: &State) {
                 let selected = i == *cursor;
                 let marker = if selected { "▸ " } else { "  " };
                 let name_style = if selected {
-                    theme::bold().fg(theme::ACCENT)
+                    theme::bold().fg(theme::accent())
                 } else {
                     Style::new()
                 };
@@ -58,17 +58,17 @@ pub fn render(frame: &mut Frame, state: &State) {
                 if state.session_is_live(key) {
                     lines.push(Line::styled(
                         " running in tmux now",
-                        Style::new().fg(theme::ACCENT),
+                        Style::new().fg(theme::accent()),
                     ));
                 }
             }
             lines.push(Line::default());
             lines.push(Line::from(vec![
-                Span::styled(" r", theme::bold().fg(theme::ACCENT)),
+                Span::styled(" r", theme::bold().fg(theme::accent())),
                 Span::raw(" resume   "),
-                Span::styled("n", theme::bold().fg(theme::ACCENT)),
+                Span::styled("n", theme::bold().fg(theme::accent())),
                 Span::raw(" new session   "),
-                Span::styled("esc", theme::bold().fg(theme::ACCENT)),
+                Span::styled("esc", theme::bold().fg(theme::accent())),
                 Span::raw(" cancel"),
             ]));
             lines.push(Line::default());
@@ -91,14 +91,14 @@ fn render_progress(frame: &mut Frame, progress: &LaunchProgress, spinner: usize)
             lines.push(Line::default());
             lines.push(Line::styled(
                 format!(" {error}"),
-                Style::new().fg(theme::ERROR),
+                Style::new().fg(theme::error()),
             ));
             " ⏎/esc close "
         }
         None => {
             lines.push(Line::styled(
                 format!(" {} working…", SPINNER[spinner % SPINNER.len()]),
-                Style::new().fg(theme::ACCENT),
+                Style::new().fg(theme::accent()),
             ));
             " esc cancel "
         }
@@ -132,7 +132,7 @@ fn render_add_repo(
     if let Some(error) = error {
         lines.push(Line::styled(
             format!(" ⚠ {error}"),
-            Style::new().fg(theme::ERROR),
+            Style::new().fg(theme::error()),
         ));
         lines.push(Line::default());
     }
@@ -166,9 +166,9 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: 
     let rect = centered(area, width, height);
 
     let border = if error {
-        Style::new().fg(theme::ERROR)
+        Style::new().fg(theme::error())
     } else {
-        Style::new().fg(theme::ACCENT)
+        Style::new().fg(theme::accent())
     };
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)

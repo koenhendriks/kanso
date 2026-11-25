@@ -166,6 +166,17 @@ impl Default for SyncConfig {
 #[serde(default)]
 pub struct UiConfig {
     pub default_scope: ScopeConfig,
+    pub theme: ThemeConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeConfig {
+    /// The active Omarchy theme when there is one, otherwise the terminal's colors.
+    #[default]
+    Auto,
+    /// The terminal's own ANSI palette.
+    Terminal,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

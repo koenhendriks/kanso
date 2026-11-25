@@ -18,7 +18,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::claude::launch::LaunchSpec;
 use crate::claude::tmux;
-use crate::config::{Config, ScopeConfig};
+use crate::config::{Config, ScopeConfig, ThemeConfig};
 use crate::domain::Scope;
 use crate::jira::JiraClient;
 use crate::paths::Paths;
@@ -32,6 +32,7 @@ use state::State;
 const FRAME: Duration = Duration::from_millis(16);
 const SPINNER_TICK: Duration = Duration::from_millis(120);
 const TMUX_POLL: Duration = Duration::from_secs(3);
+const THEME_POLL: Duration = Duration::from_secs(2);
 
 pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     let config = Arc::new(config);
@@ -82,6 +83,9 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     spawn_signal_handler(tx.clone())?;
     if tmux::in_tmux() {
         spawn_tmux_poll(tx.clone());
+    }
+    if config.ui.theme == ThemeConfig::Auto {
+        spawn_theme_poll(tx.clone());
     }
     let mut exec = Executor {
         store,
@@ -142,6 +146,12 @@ fn handle(
     exec: &mut Executor,
     foreground: &mut Option<Box<LaunchSpec>>,
 ) {
+    // The theme lives outside State (see ui::theme), so it is applied here.
+    if let Msg::Theme(theme) = msg {
+        ui::theme::set(theme);
+        state.dirty = true;
+        return;
+    }
     for cmd in update::update(state, msg) {
         match cmd {
             Cmd::RunForeground(spec) => *foreground = Some(spec),
@@ -216,6 +226,27 @@ fn spawn_signal_handler(tx: UnboundedSender<Msg>) -> Result<()> {
         let _ = tx.send(Msg::Quit);
     });
     Ok(())
+}
+
+/// Omarchy rewrites the theme's `colors.toml` on every theme switch; a stat
+/// every few seconds notices that without depending on inotify.
+fn spawn_theme_poll(tx: UnboundedSender<Msg>) {
+    tokio::spawn(async move {
+        let mut last = ui::theme::omarchy_fingerprint();
+        let mut every = tokio::time::interval(THEME_POLL);
+        loop {
+            every.tick().await;
+            let now = ui::theme::omarchy_fingerprint();
+            if now == last {
+                continue;
+            }
+            last = now;
+            let theme = ui::theme::load_omarchy().unwrap_or(ui::theme::Theme::TERMINAL);
+            if tx.send(Msg::Theme(theme)).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 fn spawn_tmux_poll(tx: UnboundedSender<Msg>) {

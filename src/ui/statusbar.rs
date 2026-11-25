@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::{SPINNER, theme};
@@ -13,7 +13,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let mut left = vec![
         Span::styled(
             format!(" {board_name} "),
-            Style::new().fg(Color::Black).bg(theme::ACCENT),
+            Style::new().fg(theme::on_accent()).bg(theme::accent()),
         ),
         Span::raw(" "),
         Span::styled(state.scope.label(), theme::bold()),
@@ -31,9 +31,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let used: usize = left.iter().map(Span::width).sum();
     if let Some(notice) = &state.notice {
         let style = if notice.error {
-            Style::new().fg(theme::ERROR)
+            Style::new().fg(theme::error())
         } else {
-            Style::new().fg(theme::ACCENT)
+            Style::new().fg(theme::accent())
         };
         left.push(Span::styled(format!("  {}", notice.text), style));
     } else {
@@ -65,9 +65,11 @@ fn sync_line(state: &State) -> Line<'static> {
     match (&sync.error, age) {
         (Some(error), Some(age)) => Line::from(vec![
             Span::styled(format!(" {age} · "), theme::muted()),
-            Span::styled(format!("⚠ {error} "), Style::new().fg(theme::ERROR)),
+            Span::styled(format!("⚠ {error} "), Style::new().fg(theme::error())),
         ]),
-        (Some(error), None) => Line::styled(format!(" ⚠ {error} "), Style::new().fg(theme::ERROR)),
+        (Some(error), None) => {
+            Line::styled(format!(" ⚠ {error} "), Style::new().fg(theme::error()))
+        }
         (None, Some(age)) => Line::styled(format!(" {age} "), theme::muted()),
         (None, None) => Line::default(),
     }

@@ -20,6 +20,7 @@ pub enum Msg {
     Sync(SyncEvent),
     Launch(LaunchEvent),
     TmuxLive(HashSet<String>),
+    Theme(crate::ui::theme::Theme),
     Error(String),
 }
 

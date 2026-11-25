@@ -1,6 +1,6 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
@@ -65,7 +65,7 @@ fn render_column(
     let hidden_below = offset + per_page < column.keys.len();
 
     let name_style = if active {
-        theme::bold().fg(theme::ACCENT)
+        theme::bold().fg(theme::accent())
     } else {
         theme::bold()
     };
@@ -119,14 +119,16 @@ fn render_card(
 ) {
     let focused = selected && active_column;
     let border = if focused {
-        Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+        Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD)
     } else if selected {
-        Style::new().fg(Color::Gray)
+        theme::selected_border()
     } else {
-        theme::muted()
+        theme::border()
     };
     let key_style = if focused {
-        theme::bold().fg(theme::ACCENT)
+        theme::bold().fg(theme::accent())
     } else {
         theme::bold()
     };
@@ -159,7 +161,7 @@ fn render_card(
         );
     if let Some(live) = session {
         let style = if live {
-            theme::bold().fg(theme::ACCENT)
+            theme::bold().fg(theme::accent())
         } else {
             theme::muted()
         };
@@ -182,7 +184,7 @@ fn render_placeholder(frame: &mut Frame, area: Rect, state: &State) {
     } else if let Some(error) = &state.sync.error {
         Line::styled(
             format!("Could not load the board: {error}"),
-            Style::new().fg(theme::ERROR),
+            Style::new().fg(theme::error()),
         )
     } else {
         Line::styled("Waiting for the first sync…", theme::muted())

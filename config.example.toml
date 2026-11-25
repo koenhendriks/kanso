@@ -58,3 +58,6 @@ jira_interval_secs = 60
 [ui]
 # mine | all
 default_scope = "mine"
+# auto: the active Omarchy theme when there is one, otherwise the terminal's colors
+# terminal: always the terminal's own colors
+theme = "auto"

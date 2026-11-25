@@ -29,7 +29,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::ACCENT))
+        .border_style(Style::new().fg(theme::accent()))
         .title(Line::from(Span::styled(" Kanso setup ", theme::bold())))
         .title(Line::styled(format!(" step {step} of {total} "), theme::muted()).right_aligned())
         .title_bottom(Line::styled(footer, theme::muted()).right_aligned());
@@ -47,7 +47,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
 fn heading(title: &str, lines: &[&str]) -> Vec<Line<'static>> {
     let mut out = vec![
         Line::default(),
-        Line::styled(title.to_owned(), theme::bold().fg(theme::ACCENT)),
+        Line::styled(title.to_owned(), theme::bold().fg(theme::accent())),
         Line::default(),
     ];
     out.extend(lines.iter().map(|l| Line::from((*l).to_owned())));
@@ -67,10 +67,10 @@ fn wrapped_height(lines: &[Line], width: u16) -> u16 {
 fn status_line(wizard: &Wizard, error: Option<&String>) -> Line<'static> {
     if let Some(busy) = wizard.busy {
         let spin = SPINNER[wizard.spinner % SPINNER.len()];
-        return Line::styled(format!("{spin} {busy}"), Style::new().fg(theme::ACCENT));
+        return Line::styled(format!("{spin} {busy}"), Style::new().fg(theme::accent()));
     }
     match error {
-        Some(error) => Line::styled(format!("⚠ {error}"), Style::new().fg(theme::ERROR)),
+        Some(error) => Line::styled(format!("⚠ {error}"), Style::new().fg(theme::error())),
         None => Line::default(),
     }
 }
@@ -117,7 +117,7 @@ fn connect(frame: &mut Frame, area: Rect, wizard: &Wizard) {
             Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)])
                 .areas(Rect { height: 1, ..*row });
         let label_style = if focused {
-            theme::bold().fg(theme::ACCENT)
+            theme::bold().fg(theme::accent())
         } else {
             Style::new()
         };
@@ -201,7 +201,7 @@ fn board(frame: &mut Frame, area: Rect, wizard: &Wizard) {
         Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)])
             .areas(filter_area);
     frame.render_widget(
-        Line::styled("▸ Filter", theme::bold().fg(theme::ACCENT)),
+        Line::styled("▸ Filter", theme::bold().fg(theme::accent())),
         label_area,
     );
     input::render(
@@ -228,7 +228,7 @@ fn board(frame: &mut Frame, area: Rect, wizard: &Wizard) {
                 .and_then(|l| l.project_key.clone())
                 .unwrap_or_default();
             let name_style = if selected {
-                theme::bold().fg(theme::ACCENT)
+                theme::bold().fg(theme::accent())
             } else {
                 Style::new()
             };
@@ -248,7 +248,7 @@ fn board(frame: &mut Frame, area: Rect, wizard: &Wizard) {
                 "{} Loading boards…",
                 SPINNER[wizard.spinner % SPINNER.len()]
             ),
-            Style::new().fg(theme::ACCENT),
+            Style::new().fg(theme::accent()),
         )]
     } else if lines.is_empty() && picker.error.is_none() {
         vec![Line::styled("No boards match the filter", theme::muted())]
@@ -281,7 +281,7 @@ fn repo(frame: &mut Frame, area: Rect, wizard: &Wizard) {
     let [label_area, value_area] =
         Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)]).areas(path_area);
     frame.render_widget(
-        Line::styled("▸ Path", theme::bold().fg(theme::ACCENT)),
+        Line::styled("▸ Path", theme::bold().fg(theme::accent())),
         label_area,
     );
     input::render(
