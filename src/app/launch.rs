@@ -1,12 +1,18 @@
 //! Update logic for opening a ticket in a worktree and/or Claude Code.
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tui_input::Input;
+
 use super::cmd::Cmd;
 use super::keymap::ModalAction;
 use super::msg::LaunchEvent;
-use super::state::{LaunchProgress, Modal, Notice, State};
+use super::state::{LaunchProgress, Modal, Notice, State, TextField};
 use crate::claude::Intent;
+use crate::config::{RepoConfig, RepoMatch};
 use crate::domain::IssueKey;
 use crate::domain::repo::candidates;
+use crate::paths::{check_repo_dir, complete_dir, repo_name};
+use crate::ui;
 
 pub fn start(state: &mut State, intent: Intent) -> Vec<Cmd> {
     let Some(key) = state.board.selected_key().cloned() else {
@@ -21,9 +27,12 @@ pub fn start(state: &mut State, intent: Intent) -> Vec<Cmd> {
 
 fn choose_repo(state: &mut State, key: IssueKey, intent: Intent) -> Vec<Cmd> {
     if state.repos.is_empty() {
-        state.notice = Some(Notice::error(
-            "No repos configured: add a [[repos]] entry to config.toml",
-        ));
+        state.modal = Some(Modal::AddRepo {
+            key,
+            input: TextField::default(),
+            error: None,
+            intent,
+        });
         return vec![];
     }
     // A ticket that was opened before keeps its repo.
@@ -74,6 +83,61 @@ fn launch(state: &mut State, key: IssueKey, repo: String, intent: Intent) -> Vec
         intent,
         previous,
     }]
+}
+
+/// Text entry for the "which repo?" prompt shown when no repos are configured.
+pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::AddRepo {
+        key: issue_key,
+        input,
+        error,
+        intent,
+    }) = &mut state.modal
+    else {
+        return vec![];
+    };
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    match key.code {
+        KeyCode::Esc => state.modal = None,
+        _ if ctrl_c => state.modal = None,
+        KeyCode::Tab => {
+            if let Some(completed) = complete_dir(input.0.value()) {
+                input.0 = Input::new(completed);
+            }
+        }
+        KeyCode::Enter => {
+            let typed = input.0.value().trim().trim_end_matches('/').to_owned();
+            match check_repo_dir(&typed) {
+                Err(err) => *error = Some(err),
+                Ok(path) => {
+                    let (issue_key, intent) = (issue_key.clone(), *intent);
+                    let existing: Vec<String> =
+                        state.repos.iter().map(|r| r.name.clone()).collect();
+                    let repo = RepoConfig {
+                        name: repo_name(&path, &existing),
+                        path: typed,
+                        matches: RepoMatch::default(),
+                        default: true,
+                        strategy: None,
+                        post_worktree: vec![],
+                    };
+                    let name = repo.name.clone();
+                    state.repos.push(repo.clone());
+                    // AddRepo must run before Launch, which looks the repo up by name.
+                    let mut cmds = vec![Cmd::AddRepo(Box::new(repo))];
+                    cmds.extend(launch(state, issue_key, name, intent));
+                    return cmds;
+                }
+            }
+        }
+        _ => {
+            if let Some(request) = ui::input::request(key) {
+                input.0.handle(request);
+                *error = None;
+            }
+        }
+    }
+    vec![]
 }
 
 pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
@@ -287,11 +351,39 @@ mod tests {
         }
     }
 
+    fn type_text(state: &mut State, text: &str) {
+        for c in text.chars() {
+            add_repo_key(state, KeyEvent::from(KeyCode::Char(c)));
+        }
+    }
+
     #[test]
-    fn no_repos_shows_an_error() {
+    fn no_repos_prompts_for_one_then_launches_in_it() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let repo_dir = tmp.path().join("shop");
+        std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
+
         let mut state = state(&[]);
         assert!(start(&mut state, Intent::Claude { resume: false }).is_empty());
-        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+        assert!(matches!(state.modal, Some(Modal::AddRepo { .. })));
+
+        type_text(&mut state, &tmp.path().display().to_string());
+        assert!(add_repo_key(&mut state, KeyEvent::from(KeyCode::Enter)).is_empty());
+        assert!(
+            matches!(&state.modal, Some(Modal::AddRepo { error: Some(e), .. }) if e.contains("not a git repository"))
+        );
+
+        type_text(&mut state, "/shop");
+        let cmds = add_repo_key(&mut state, KeyEvent::from(KeyCode::Enter));
+        match cmds.as_slice() {
+            [Cmd::AddRepo(repo), Cmd::Launch { repo: name, .. }] => {
+                assert_eq!(repo.name, "shop");
+                assert_eq!(name, "shop");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(state.repos.len(), 1);
+        assert!(matches!(state.modal, Some(Modal::Launch(_))));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 mod board;
 mod detail;
+pub mod input;
 mod modal;
 mod statusbar;
-mod theme;
+pub mod theme;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};

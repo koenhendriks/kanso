@@ -2,7 +2,7 @@ use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
 use super::msg::{Msg, SyncEvent};
-use super::state::{Mode, State};
+use super::state::{Modal, Mode, Notice, State};
 use crate::claude::Intent;
 
 const BOARD_PAGE: usize = 5;
@@ -15,6 +15,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Key(key) => {
             state.dirty = true;
             state.notice = None;
+            if matches!(state.modal, Some(Modal::AddRepo { .. })) {
+                return launch::add_repo_key(state, key);
+            }
             if state.modal.is_some() {
                 return keymap::modal_action(key)
                     .map(|action| launch::modal_key(state, action))
@@ -47,6 +50,11 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Launch(event) => {
             state.dirty = true;
             launch::event(state, event)
+        }
+        Msg::Error(error) => {
+            state.notice = Some(Notice::error(error));
+            state.dirty = true;
+            vec![]
         }
         Msg::TmuxLive(live) => {
             if live != state.tmux_live {

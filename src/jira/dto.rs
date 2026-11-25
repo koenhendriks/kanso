@@ -39,6 +39,30 @@ pub struct StatusRef {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BoardPage {
+    #[serde(default)]
+    pub values: Vec<Board>,
+    #[serde(default)]
+    pub is_last: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Board {
+    pub id: u64,
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    pub location: Option<BoardLocation>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardLocation {
+    pub project_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchPage {
     #[serde(default)]
     pub issues: Vec<Issue>,

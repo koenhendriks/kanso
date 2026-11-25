@@ -1,9 +1,12 @@
+pub mod edit;
 mod model;
 mod secret;
 
 use std::path::{Path, PathBuf};
 
+pub use edit::{ConfigDoc, Missing};
 pub use model::*;
+pub use secret::SecretSource;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

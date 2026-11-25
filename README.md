@@ -13,14 +13,13 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 ## Getting started
 
 ```sh
-cargo install --path .
-mkdir -p ~/.config/kanso
-cp config.example.toml ~/.config/kanso/config.toml
-$EDITOR ~/.config/kanso/config.toml        # Jira host, email, board id, [[repos]]
-export KANSO_JIRA_TOKEN=...                # https://id.atlassian.com/manage-profile/security/api-tokens
-kanso config check                         # validates config and tests the Jira connection
+cargo install --path . --root ~/.local
 kanso
 ```
+
+On first start Kanso asks for what it needs: your Jira site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) (stored in the config file, read from a command such as `pass show jira`, or taken from an environment variable), then lets you pick your board from a list and optionally add a repository. Answers go to `~/.config/kanso/config.toml` (mode 600); later starts skip straight to the board, and the setup only returns for settings that are missing or no longer work. If no repository is configured when you press `c`, Kanso asks for one then.
+
+`config.example.toml` documents every option for hand editing. `kanso config check` tests the config without starting the TUI.
 
 The board is cached in `~/.cache/kanso/cache.sqlite`, so later starts show it immediately and refresh in the background. Logs go to `~/.local/state/kanso/kanso.log` (`KANSO_LOG=kanso=debug` for more).
 

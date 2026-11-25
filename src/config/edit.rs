@@ -1,0 +1,299 @@
+//! Format-preserving reads and writes of the config file, used by the setup
+//! wizard and in-app prompts. Only the keys being set are touched; comments
+//! and layout written by the user survive.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, value};
+
+use super::{ConfigError, SecretSource};
+
+const HEADER: &str = "# Kanso configuration. Written by Kanso; safe to edit by hand.\n\
+# config.example.toml in the Kanso repository documents every option.\n\n";
+
+pub struct ConfigDoc {
+    path: PathBuf,
+    doc: DocumentMut,
+    is_new: bool,
+}
+
+/// What the app cannot start without, as found in the config file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Missing {
+    /// Why Jira cannot be reached with the current settings, if it cannot.
+    pub connection: Option<String>,
+    pub board: bool,
+    pub repos: bool,
+}
+
+impl Missing {
+    pub fn needs_setup(&self) -> bool {
+        self.connection.is_some() || self.board
+    }
+}
+
+impl ConfigDoc {
+    /// A missing file is an empty document. A file that is not valid TOML is
+    /// an error: rewriting it would destroy whatever the user was editing.
+    pub fn open(path: &Path) -> Result<Self, ConfigError> {
+        let (text, is_new) = match std::fs::read_to_string(path) {
+            Ok(text) => (text, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), true),
+            Err(source) => {
+                return Err(ConfigError::Read {
+                    path: path.to_owned(),
+                    source,
+                });
+            }
+        };
+        let doc = text.parse::<DocumentMut>().map_err(|e| {
+            ConfigError::Invalid(format!("{} is not valid TOML: {e}", path.display()))
+        })?;
+        Ok(Self {
+            path: path.to_owned(),
+            doc,
+            is_new,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn missing(&self) -> Missing {
+        Missing {
+            connection: self.connection_problem(),
+            board: self.int("jira", "board_id").is_none(),
+            repos: !self.has_repos(),
+        }
+    }
+
+    fn connection_problem(&self) -> Option<String> {
+        let host = self.str("jira", "host").unwrap_or_default();
+        if !(host.starts_with("https://") || host.starts_with("http://")) {
+            return Some("Jira site is not set".into());
+        }
+        if self.str("jira", "email").is_none_or(str::is_empty) {
+            return Some("Jira email is not set".into());
+        }
+        match self.secret("jira", "token") {
+            None => Some("Jira API token is not set".into()),
+            Some(source) => source.resolve().err().map(|e| e.to_string()),
+        }
+    }
+
+    pub fn str(&self, table: &str, key: &str) -> Option<&str> {
+        self.doc.get(table)?.get(key)?.as_str()
+    }
+
+    pub fn int(&self, table: &str, key: &str) -> Option<i64> {
+        self.doc.get(table)?.get(key)?.as_integer()
+    }
+
+    pub fn secret(&self, table: &str, key: &str) -> Option<SecretSource> {
+        let item = self.doc.get(table)?.get(key)?;
+        let value = item.as_value()?;
+        #[derive(serde::Deserialize)]
+        struct Wrapper {
+            v: SecretSource,
+        }
+        toml::from_str::<Wrapper>(&format!("v = {value}"))
+            .ok()
+            .map(|w| w.v)
+    }
+
+    pub fn has_repos(&self) -> bool {
+        self.doc
+            .get("repos")
+            .and_then(Item::as_array_of_tables)
+            .is_some_and(|repos| !repos.is_empty())
+    }
+
+    pub fn repo_names(&self) -> Vec<String> {
+        self.doc
+            .get("repos")
+            .and_then(Item::as_array_of_tables)
+            .map(|repos| {
+                repos
+                    .iter()
+                    .filter_map(|r| r.get("name").and_then(Item::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_str(&mut self, table: &str, key: &str, v: &str) {
+        self.table(table).insert(key, value(v));
+    }
+
+    pub fn set_int(&mut self, table: &str, key: &str, v: i64) {
+        self.table(table).insert(key, value(v));
+    }
+
+    pub fn set_bool(&mut self, table: &str, key: &str, v: bool) {
+        self.table(table).insert(key, value(v));
+    }
+
+    pub fn set_secret(&mut self, table: &str, key: &str, source: &SecretSource) {
+        let item = match source {
+            SecretSource::Plain(token) => value(token.as_str()),
+            SecretSource::Env { env } => {
+                let mut t = InlineTable::new();
+                t.insert("env", env.as_str().into());
+                value(t)
+            }
+            SecretSource::Cmd { cmd } => {
+                let mut t = InlineTable::new();
+                t.insert("cmd", cmd.as_str().into());
+                value(t)
+            }
+        };
+        self.table(table).insert(key, item);
+    }
+
+    pub fn add_repo(&mut self, name: &str, path: &str) {
+        let entry = self
+            .doc
+            .entry("repos")
+            .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+        if !entry.is_array_of_tables() {
+            *entry = Item::ArrayOfTables(ArrayOfTables::new());
+        }
+        let mut repo = Table::new();
+        repo.insert("name", value(name));
+        repo.insert("path", value(path));
+        if let Some(repos) = entry.as_array_of_tables_mut() {
+            repos.push(repo);
+        }
+    }
+
+    fn table(&mut self, name: &str) -> &mut dyn TableLike {
+        let is_new = self.is_new && self.doc.is_empty();
+        let item = self.doc.entry(name).or_insert_with(|| {
+            let mut table = Table::new();
+            if is_new {
+                table.decor_mut().set_prefix(HEADER);
+            }
+            Item::Table(table)
+        });
+        if item.as_table_like().is_none() {
+            *item = Item::Table(Table::new());
+        }
+        item.as_table_like_mut().expect("just ensured a table")
+    }
+
+    /// Writes atomically with owner-only permissions, since the file may hold a token.
+    pub fn save(&mut self) -> std::io::Result<()> {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let dir = self.path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(self.doc.to_string().as_bytes())?;
+        file.sync_all()?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::rename(&tmp, &self.path)?;
+        self.is_new = false;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn missing_file_needs_everything() {
+        let tmp = TempDir::new().unwrap();
+        let doc = ConfigDoc::open(&tmp.path().join("config.toml")).unwrap();
+        let missing = doc.missing();
+        assert_eq!(missing.connection.as_deref(), Some("Jira site is not set"));
+        assert!(missing.board && missing.repos && missing.needs_setup());
+    }
+
+    #[test]
+    fn unresolvable_token_counts_as_missing_connection() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[jira]\nhost = \"https://x.atlassian.net\"\nemail = \"a@b.c\"\ntoken = { env = \"KANSO_TEST_UNSET_VAR\" }\nboard_id = 3\n",
+        )
+        .unwrap();
+        let missing = ConfigDoc::open(&path).unwrap().missing();
+        assert!(missing.connection.unwrap().contains("KANSO_TEST_UNSET_VAR"));
+        assert!(!missing.board);
+    }
+
+    #[test]
+    fn writes_preserve_comments_and_produce_a_loadable_config() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# my notes\n[ui]\ndefault_scope = \"all\" # keep this\n",
+        )
+        .unwrap();
+
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        doc.set_str("jira", "host", "https://x.atlassian.net");
+        doc.set_str("jira", "email", "a@b.c");
+        doc.set_secret(
+            "jira",
+            "token",
+            &SecretSource::Cmd {
+                cmd: "echo tok".into(),
+            },
+        );
+        doc.set_int("jira", "board_id", 7);
+        doc.set_bool("jira", "only_active_sprint", false);
+        doc.add_repo("api", "~/Code/api");
+        doc.save().unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# my notes\n[ui]\ndefault_scope = \"all\" # keep this\n"));
+        assert!(text.contains("token = { cmd = \"echo tok\" }"));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let config = crate::config::load(&path).unwrap();
+        assert_eq!(config.jira.board_id, 7);
+        assert!(!config.jira.only_active_sprint);
+        assert_eq!(config.repos[0].name, "api");
+        assert_eq!(
+            ConfigDoc::open(&path).unwrap().missing(),
+            Missing::default()
+        );
+    }
+
+    #[test]
+    fn new_file_starts_with_a_header() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sub/config.toml");
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        doc.set_str("jira", "host", "https://x.atlassian.net");
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Kanso configuration."), "{text}");
+        assert!(text.contains("[jira]\nhost = \"https://x.atlassian.net\""));
+    }
+
+    #[test]
+    fn invalid_toml_is_refused_not_overwritten() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[jira\nhost = ").unwrap();
+        assert!(ConfigDoc::open(&path).is_err());
+    }
+}

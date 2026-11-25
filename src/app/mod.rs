@@ -87,6 +87,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         store,
         refresh,
         config: config.clone(),
+        config_path: paths.config.clone(),
         sessions_dir: paths.sessions_dir(),
         tx: tx.clone(),
         launch_task: None,

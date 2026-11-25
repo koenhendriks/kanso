@@ -137,6 +137,27 @@ impl JiraClient {
         .await
     }
 
+    pub async fn boards(&self) -> Result<Vec<dto::Board>, JiraError> {
+        const BOARD_PAGE: usize = 50;
+        let mut boards = Vec::new();
+        for page in 0..MAX_PAGES {
+            let start = (page * BOARD_PAGE).to_string();
+            let max = BOARD_PAGE.to_string();
+            let result: dto::BoardPage = self
+                .get(
+                    "/rest/agile/1.0/board",
+                    &[("startAt", start.as_str()), ("maxResults", max.as_str())],
+                )
+                .await?;
+            let done = result.is_last || result.values.is_empty();
+            boards.extend(result.values);
+            if done {
+                break;
+            }
+        }
+        Ok(boards)
+    }
+
     pub async fn search(&self, jql: &str) -> Result<Vec<dto::Issue>, JiraError> {
         let page_size = PAGE_SIZE.to_string();
         let mut issues = Vec::new();

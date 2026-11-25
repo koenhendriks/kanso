@@ -1,0 +1,299 @@
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+
+use super::{Field, Step, Storage, Wizard};
+use crate::ui::{SPINNER, input, theme};
+
+const LABEL_WIDTH: u16 = 13;
+const BOARD_ROWS: usize = 10;
+
+pub fn render(frame: &mut Frame, wizard: &Wizard) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(78);
+    let height = area.height.saturating_sub(2).min(22);
+    let [row] = Layout::vertical([Constraint::Length(height)])
+        .flex(Flex::Center)
+        .areas(area);
+    let [panel] = Layout::horizontal([Constraint::Length(width)])
+        .flex(Flex::Center)
+        .areas(row);
+
+    let (step, total) = wizard.step_number();
+    let footer = match wizard.step {
+        Step::Connect => " tab next · ←/→ option · ⏎ continue · esc quit ",
+        Step::Board => " type to filter · ↑/↓ choose · ⏎ select · esc back ",
+        Step::Repo => " tab complete path · ⏎ add (empty skips) · esc back ",
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::ACCENT))
+        .title(Line::from(Span::styled(" Kanso setup ", theme::bold())))
+        .title(Line::styled(format!(" step {step} of {total} "), theme::muted()).right_aligned())
+        .title_bottom(Line::styled(footer, theme::muted()).right_aligned());
+    let inner = block.inner(panel).inner(ratatui::layout::Margin::new(1, 0));
+    frame.render_widget(Clear, panel);
+    frame.render_widget(block, panel);
+
+    match wizard.step {
+        Step::Connect => connect(frame, inner, wizard),
+        Step::Board => board(frame, inner, wizard),
+        Step::Repo => repo(frame, inner, wizard),
+    }
+}
+
+fn heading(title: &str, lines: &[&str]) -> Vec<Line<'static>> {
+    let mut out = vec![
+        Line::default(),
+        Line::styled(title.to_owned(), theme::bold().fg(theme::ACCENT)),
+        Line::default(),
+    ];
+    out.extend(lines.iter().map(|l| Line::from((*l).to_owned())));
+    out.push(Line::default());
+    out
+}
+
+/// Rows the lines take once a wrapping `Paragraph` lays them out at `width`.
+fn wrapped_height(lines: &[Line], width: u16) -> u16 {
+    let width = usize::from(width.max(1));
+    lines
+        .iter()
+        .map(|line| line.width().max(1).div_ceil(width) as u16)
+        .sum()
+}
+
+fn status_line(wizard: &Wizard, error: Option<&String>) -> Line<'static> {
+    if let Some(busy) = wizard.busy {
+        let spin = SPINNER[wizard.spinner % SPINNER.len()];
+        return Line::styled(format!("{spin} {busy}"), Style::new().fg(theme::ACCENT));
+    }
+    match error {
+        Some(error) => Line::styled(format!("⚠ {error}"), Style::new().fg(theme::ERROR)),
+        None => Line::default(),
+    }
+}
+
+fn connect(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let intro = heading(
+        "Connect to Jira",
+        &[
+            "Kanso reads your board with your Jira login and an API token.",
+            "Create a token at:",
+            "https://id.atlassian.com/manage-profile/security/api-tokens",
+        ],
+    );
+    let intro_height = wrapped_height(&intro, area.width);
+    let [intro_area, fields_area, status_area] = Layout::vertical([
+        Constraint::Length(intro_height),
+        Constraint::Length(8),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+
+    let form = &wizard.connect;
+    let secret_label = match form.storage {
+        Storage::Config => "API token",
+        Storage::Command => "Command",
+        Storage::Env => "Variable",
+    };
+    let secret_placeholder = match form.storage {
+        Storage::Config => "paste your API token",
+        Storage::Command => "e.g. pass show jira/token",
+        Storage::Env => "e.g. KANSO_JIRA_TOKEN",
+    };
+    let rows = Layout::vertical([Constraint::Length(2); 4]).split(fields_area);
+    for (field, row) in super::FIELDS.iter().zip(rows.iter()) {
+        let focused = form.focus == *field;
+        let label = match field {
+            Field::Host => "Jira site",
+            Field::Email => "Email",
+            Field::Storage => "Token from",
+            Field::Secret => secret_label,
+        };
+        let [label_area, value_area] =
+            Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)])
+                .areas(Rect { height: 1, ..*row });
+        let label_style = if focused {
+            theme::bold().fg(theme::ACCENT)
+        } else {
+            Style::new()
+        };
+        let marker = if focused { "▸ " } else { "  " };
+        frame.render_widget(
+            Line::styled(format!("{marker}{label}"), label_style),
+            label_area,
+        );
+        match field {
+            Field::Host => input::render(
+                frame,
+                value_area,
+                &form.host,
+                focused,
+                false,
+                "yourcompany.atlassian.net",
+            ),
+            Field::Email => input::render(
+                frame,
+                value_area,
+                &form.email,
+                focused,
+                false,
+                "you@company.com",
+            ),
+            Field::Secret => input::render(
+                frame,
+                value_area,
+                &form.secret,
+                focused,
+                form.storage == Storage::Config,
+                secret_placeholder,
+            ),
+            Field::Storage => {
+                let text = match form.storage {
+                    Storage::Config => "this config file (readable only by you)",
+                    Storage::Command => "the output of a command",
+                    Storage::Env => "an environment variable",
+                };
+                let style = if focused {
+                    theme::bold()
+                } else {
+                    theme::muted()
+                };
+                frame.render_widget(
+                    Line::from(vec![
+                        Span::styled("‹ ", theme::muted()),
+                        Span::styled(text, style),
+                        Span::styled(" ›", theme::muted()),
+                    ]),
+                    value_area,
+                );
+            }
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(status_line(wizard, form.error.as_ref())).wrap(Wrap { trim: true }),
+        status_area,
+    );
+}
+
+fn board(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let picker = &wizard.boards;
+    let greeting = wizard
+        .signed_in_as
+        .as_ref()
+        .map(|name| format!("Signed in as {name}. Which board do you work from?"))
+        .unwrap_or_else(|| "Which board do you work from?".into());
+    let intro = heading("Pick your board", &[greeting.as_str()]);
+    let [intro_area, filter_area, _, list_area, status_area] = Layout::vertical([
+        Constraint::Length(wrapped_height(&intro, area.width)),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(BOARD_ROWS as u16),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+
+    let [label_area, value_area] =
+        Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)])
+            .areas(filter_area);
+    frame.render_widget(
+        Line::styled("▸ Filter", theme::bold().fg(theme::ACCENT)),
+        label_area,
+    );
+    input::render(
+        frame,
+        value_area,
+        &picker.filter,
+        true,
+        false,
+        "name, project key or id",
+    );
+
+    let boards = picker.filtered();
+    let offset = picker.cursor.saturating_sub(BOARD_ROWS - 1);
+    let lines: Vec<Line> = boards
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(BOARD_ROWS)
+        .map(|(i, board)| {
+            let selected = i == picker.cursor;
+            let project = board
+                .location
+                .as_ref()
+                .and_then(|l| l.project_key.clone())
+                .unwrap_or_default();
+            let name_style = if selected {
+                theme::bold().fg(theme::ACCENT)
+            } else {
+                Style::new()
+            };
+            Line::from(vec![
+                Span::styled(if selected { "▸ " } else { "  " }, name_style),
+                Span::styled(board.name.clone(), name_style),
+                Span::styled(
+                    format!("  {}  {project}  #{}", board.kind, board.id),
+                    theme::muted(),
+                ),
+            ])
+        })
+        .collect();
+    let list = if picker.loading {
+        vec![Line::styled(
+            format!(
+                "{} Loading boards…",
+                SPINNER[wizard.spinner % SPINNER.len()]
+            ),
+            Style::new().fg(theme::ACCENT),
+        )]
+    } else if lines.is_empty() && picker.error.is_none() {
+        vec![Line::styled("No boards match the filter", theme::muted())]
+    } else {
+        lines
+    };
+    frame.render_widget(Paragraph::new(list), list_area);
+    frame.render_widget(
+        Paragraph::new(status_line(wizard, picker.error.as_ref())).wrap(Wrap { trim: true }),
+        status_area,
+    );
+}
+
+fn repo(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let intro = heading(
+        "Add a repository (optional)",
+        &[
+            "When you press c on a ticket, Kanso creates a git worktree for it in this",
+            "repo and starts Claude Code there. You can add more repos later.",
+        ],
+    );
+    let [intro_area, path_area, _, status_area] = Layout::vertical([
+        Constraint::Length(wrapped_height(&intro, area.width)),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+    let [label_area, value_area] =
+        Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)]).areas(path_area);
+    frame.render_widget(
+        Line::styled("▸ Path", theme::bold().fg(theme::ACCENT)),
+        label_area,
+    );
+    input::render(
+        frame,
+        value_area,
+        &wizard.repo.path,
+        true,
+        false,
+        "~/Code/my-project",
+    );
+    frame.render_widget(
+        Paragraph::new(status_line(wizard, wizard.repo.error.as_ref())).wrap(Wrap { trim: true }),
+        status_area,
+    );
+}

@@ -5,13 +5,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
-use crate::app::state::{LaunchProgress, Modal, State};
+use crate::app::state::{LaunchProgress, Modal, State, TextField};
 
 pub fn render(frame: &mut Frame, state: &State) {
     let Some(modal) = &state.modal else {
         return;
     };
     match modal {
+        Modal::AddRepo {
+            key, input, error, ..
+        } => render_add_repo(frame, key, input, error.as_ref()),
         Modal::PickRepo {
             key,
             options,
@@ -109,7 +112,48 @@ fn render_progress(frame: &mut Frame, progress: &LaunchProgress, spinner: usize)
     );
 }
 
-fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: bool) {
+fn render_add_repo(
+    frame: &mut Frame,
+    key: &crate::domain::IssueKey,
+    input: &TextField,
+    error: Option<&String>,
+) {
+    const INPUT_ROW: u16 = 4;
+    let mut lines = vec![
+        Line::default(),
+        Line::from(format!(
+            " Which local repository should {key} be worked on in?"
+        )),
+        Line::styled(" Kanso remembers it in your config.", theme::muted()),
+        Line::default(),
+        Line::from(" Path "),
+        Line::default(),
+    ];
+    if let Some(error) = error {
+        lines.push(Line::styled(
+            format!(" ⚠ {error}"),
+            Style::new().fg(theme::ERROR),
+        ));
+        lines.push(Line::default());
+    }
+    let inner = popup(
+        frame,
+        "Add a repository",
+        lines,
+        " tab complete · ⏎ add · esc cancel ",
+        false,
+    );
+    let field = Rect {
+        x: inner.x + 7,
+        y: inner.y + INPUT_ROW,
+        width: inner.width.saturating_sub(8),
+        height: 1,
+    };
+    super::input::render(frame, field, &input.0, true, false, "~/Code/my-project");
+}
+
+/// Returns the popup's inner area, for callers that draw widgets on top.
+fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: bool) -> Rect {
     let area = frame.area();
     let content_width = lines
         .iter()
@@ -136,6 +180,7 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: 
     if !footer.is_empty() {
         block = block.title_bottom(Line::styled(footer.to_owned(), theme::muted()).right_aligned());
     }
+    let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(
         Paragraph::new(lines)
@@ -143,6 +188,7 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: 
             .block(block),
         rect,
     );
+    inner
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {

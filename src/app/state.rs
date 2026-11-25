@@ -9,8 +9,26 @@ use crate::jira::JiraSnapshot;
 
 const MAX_LAUNCH_LOG_LINES: usize = 200;
 
+/// A text input that compares by its value, so modals stay comparable in tests.
+#[derive(Debug, Clone, Default)]
+pub struct TextField(pub tui_input::Input);
+
+impl PartialEq for TextField {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.value() == other.0.value()
+    }
+}
+
+impl Eq for TextField {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
+    AddRepo {
+        key: IssueKey,
+        input: TextField,
+        error: Option<String>,
+        intent: Intent,
+    },
     PickRepo {
         key: IssueKey,
         /// Indices into `State::repos`.

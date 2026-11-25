@@ -22,9 +22,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-rusqlite = "0.10"
 tokio-util = "0.7.20"
 toml = "1.2.3"
+toml_edit = "0.25"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tui-input = { version = "0.15", default-features = false }
 tui-markdown = "0.3.13"
 uuid = { version = "1.29.3", features = ["v4"] }
 

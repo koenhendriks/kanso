@@ -1,0 +1,641 @@
+//! First-run (and missing-config) setup, shown before the board.
+//!
+//! Asks only for what the config lacks, tests the Jira credentials, lets the
+//! user pick a board from the list Jira returns, and writes each completed
+//! step to the config file straight away so quitting halfway keeps progress.
+
+mod view;
+
+use std::time::Duration;
+
+use color_eyre::eyre::Result;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use tokio::sync::mpsc::{self, UnboundedSender};
+use tui_input::Input;
+
+use crate::app::msg::Msg;
+use crate::config::{ConfigDoc, Missing, SecretSource};
+use crate::jira::JiraClient;
+use crate::jira::dto::Board;
+use crate::paths::{check_repo_dir, complete_dir, repo_name};
+use crate::term::{input::InputTask, tui};
+use crate::ui;
+
+const TOKEN_ENV: &str = "KANSO_JIRA_TOKEN";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Completed,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Connect,
+    Board,
+    Repo,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Host,
+    Email,
+    Storage,
+    Secret,
+}
+
+const FIELDS: [Field; 4] = [Field::Host, Field::Email, Field::Storage, Field::Secret];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    Config,
+    Command,
+    Env,
+}
+
+impl Storage {
+    fn cycle(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Config, true) | (Self::Env, false) => Self::Command,
+            (Self::Command, true) | (Self::Config, false) => Self::Env,
+            (Self::Env, true) | (Self::Command, false) => Self::Config,
+        }
+    }
+}
+
+struct ConnectForm {
+    host: Input,
+    email: Input,
+    storage: Storage,
+    secret: Input,
+    focus: Field,
+    error: Option<String>,
+    /// Board id found in a pasted board URL, preselected in the next step.
+    board_hint: Option<u64>,
+}
+
+struct BoardPicker {
+    all: Vec<Board>,
+    filter: Input,
+    cursor: usize,
+    loading: bool,
+    error: Option<String>,
+}
+
+impl BoardPicker {
+    fn filtered(&self) -> Vec<&Board> {
+        let needle = self.filter.value().to_lowercase();
+        self.all
+            .iter()
+            .filter(|b| {
+                needle.is_empty()
+                    || b.name.to_lowercase().contains(&needle)
+                    || b.id.to_string() == needle
+                    || b.location
+                        .as_ref()
+                        .and_then(|l| l.project_key.as_deref())
+                        .is_some_and(|k| k.to_lowercase().contains(&needle))
+            })
+            .collect()
+    }
+}
+
+struct RepoForm {
+    path: Input,
+    error: Option<String>,
+}
+
+enum Event {
+    Connected(Result<(JiraClient, String), String>),
+    Boards(Result<Vec<Board>, String>),
+}
+
+enum Flow {
+    Continue,
+    Done,
+    Quit,
+}
+
+struct Wizard {
+    steps: Vec<Step>,
+    step: Step,
+    connect: ConnectForm,
+    boards: BoardPicker,
+    repo: RepoForm,
+    client: Option<JiraClient>,
+    signed_in_as: Option<String>,
+    busy: Option<&'static str>,
+    spinner: usize,
+}
+
+pub async fn run(doc: &mut ConfigDoc, missing: Missing) -> Result<Outcome> {
+    let mut wizard = Wizard::new(doc, &missing);
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    if wizard.step == Step::Board {
+        wizard.load_boards(&event_tx);
+    }
+
+    let (mut terminal, _guard) = tui::init()?;
+    let (key_tx, mut keys) = mpsc::unbounded_channel();
+    let input = InputTask::start(key_tx);
+    let mut tick = tokio::time::interval(Duration::from_millis(120));
+
+    let outcome = loop {
+        terminal.draw(|frame| view::render(frame, &wizard))?;
+        let flow = tokio::select! {
+            Some(msg) = keys.recv() => match msg {
+                Msg::Key(key) => wizard.key(key, doc, &event_tx),
+                Msg::Quit => Flow::Quit,
+                _ => Flow::Continue,
+            },
+            Some(event) = events.recv() => wizard.event(event, doc, &event_tx),
+            _ = tick.tick(), if wizard.animating() => {
+                wizard.spinner = wizard.spinner.wrapping_add(1);
+                Flow::Continue
+            }
+        };
+        match flow {
+            Flow::Continue => {}
+            Flow::Done => break Outcome::Completed,
+            Flow::Quit => break Outcome::Quit,
+        }
+    };
+    input.stop().await;
+    Ok(outcome)
+}
+
+impl Wizard {
+    fn new(doc: &ConfigDoc, missing: &Missing) -> Self {
+        let existing = doc.secret("jira", "token");
+        let env_token_set = std::env::var_os(TOKEN_ENV).is_some_and(|v| !v.is_empty());
+        let (storage, secret) = match existing {
+            Some(SecretSource::Plain(token)) => (Storage::Config, token),
+            Some(SecretSource::Cmd { cmd }) => (Storage::Command, cmd),
+            Some(SecretSource::Env { env }) => (Storage::Env, env),
+            None if env_token_set => (Storage::Env, TOKEN_ENV.to_owned()),
+            None => (Storage::Config, String::new()),
+        };
+        let connect = ConnectForm {
+            host: Input::new(doc.str("jira", "host").unwrap_or_default().to_owned()),
+            email: Input::new(doc.str("jira", "email").unwrap_or_default().to_owned()),
+            storage,
+            secret: Input::new(secret),
+            focus: Field::Host,
+            error: missing
+                .connection
+                .clone()
+                .filter(|_| doc.str("jira", "host").is_some()),
+            board_hint: None,
+        };
+
+        // Without working credentials there is no client to list boards with,
+        // so the connection step is needed whenever the board is.
+        let client = if missing.connection.is_none() {
+            client_from_doc(doc)
+        } else {
+            None
+        };
+        let mut steps = Vec::new();
+        if missing.connection.is_some() || (missing.board && client.is_none()) {
+            steps.push(Step::Connect);
+        }
+        if missing.board {
+            steps.push(Step::Board);
+        }
+        if missing.repos {
+            steps.push(Step::Repo);
+        }
+
+        let mut wizard = Self {
+            step: steps.first().copied().unwrap_or(Step::Repo),
+            steps,
+            connect,
+            boards: BoardPicker {
+                all: vec![],
+                filter: Input::default(),
+                cursor: 0,
+                loading: false,
+                error: None,
+            },
+            repo: RepoForm {
+                path: Input::default(),
+                error: None,
+            },
+            client,
+            signed_in_as: None,
+            busy: None,
+            spinner: 0,
+        };
+        wizard.connect.focus = wizard.first_empty_field().unwrap_or(Field::Host);
+        wizard
+    }
+
+    fn animating(&self) -> bool {
+        self.busy.is_some() || self.boards.loading
+    }
+
+    fn step_number(&self) -> (usize, usize) {
+        let index = self.steps.iter().position(|s| *s == self.step).unwrap_or(0);
+        (index + 1, self.steps.len())
+    }
+
+    fn first_empty_field(&self) -> Option<Field> {
+        let c = &self.connect;
+        [
+            (Field::Host, &c.host),
+            (Field::Email, &c.email),
+            (Field::Secret, &c.secret),
+        ]
+        .into_iter()
+        .find(|(_, input)| input.value().trim().is_empty())
+        .map(|(field, _)| field)
+    }
+
+    fn key(&mut self, key: KeyEvent, doc: &mut ConfigDoc, tx: &UnboundedSender<Event>) -> Flow {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Flow::Quit;
+        }
+        if key.code == KeyCode::Esc {
+            return self.back();
+        }
+        if self.busy.is_some() {
+            return Flow::Continue;
+        }
+        match self.step {
+            Step::Connect => self.connect_key(key, tx),
+            Step::Board => self.board_key(key, doc, tx),
+            Step::Repo => self.repo_key(key, doc),
+        }
+    }
+
+    fn back(&mut self) -> Flow {
+        let index = self.steps.iter().position(|s| *s == self.step).unwrap_or(0);
+        if index == 0 {
+            return Flow::Quit;
+        }
+        self.busy = None;
+        self.step = self.steps[index - 1];
+        Flow::Continue
+    }
+
+    fn advance(&mut self, tx: &UnboundedSender<Event>) -> Flow {
+        let index = self.steps.iter().position(|s| *s == self.step).unwrap_or(0);
+        match self.steps.get(index + 1) {
+            Some(next) => {
+                self.step = *next;
+                if self.step == Step::Board && self.boards.all.is_empty() {
+                    self.load_boards(tx);
+                }
+                Flow::Continue
+            }
+            None => Flow::Done,
+        }
+    }
+
+    fn connect_key(&mut self, key: KeyEvent, tx: &UnboundedSender<Event>) -> Flow {
+        let focus_index = FIELDS
+            .iter()
+            .position(|f| *f == self.connect.focus)
+            .unwrap_or(0);
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => {
+                self.connect.focus = FIELDS[(focus_index + 1) % FIELDS.len()];
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                self.connect.focus = FIELDS[(focus_index + FIELDS.len() - 1) % FIELDS.len()];
+            }
+            KeyCode::Enter => match self.first_empty_field() {
+                Some(field) => {
+                    self.connect.error = Some("Please fill in every field".into());
+                    self.connect.focus = field;
+                }
+                None => self.submit_connection(tx),
+            },
+            _ if self.connect.focus == Field::Storage => match key.code {
+                KeyCode::Left => self.connect.storage = self.connect.storage.cycle(false),
+                KeyCode::Right | KeyCode::Char(' ') => {
+                    self.connect.storage = self.connect.storage.cycle(true);
+                }
+                _ => {}
+            },
+            _ => {
+                let input = match self.connect.focus {
+                    Field::Host => &mut self.connect.host,
+                    Field::Email => &mut self.connect.email,
+                    Field::Secret => &mut self.connect.secret,
+                    Field::Storage => unreachable!(),
+                };
+                if let Some(request) = ui::input::request(key) {
+                    input.handle(request);
+                }
+            }
+        }
+        Flow::Continue
+    }
+
+    fn secret_source(&self) -> SecretSource {
+        let value = self.connect.secret.value().trim().to_owned();
+        match self.connect.storage {
+            Storage::Config => SecretSource::Plain(value),
+            Storage::Command => SecretSource::Cmd { cmd: value },
+            Storage::Env => SecretSource::Env { env: value },
+        }
+    }
+
+    fn submit_connection(&mut self, tx: &UnboundedSender<Event>) {
+        let (host, board_hint) = match normalize_host(self.connect.host.value()) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.connect.error = Some(err);
+                self.connect.focus = Field::Host;
+                return;
+            }
+        };
+        self.connect.host = Input::new(host.clone());
+        if board_hint.is_some() {
+            self.connect.board_hint = board_hint;
+        }
+        self.connect.error = None;
+        self.busy = Some("Checking your Jira credentials…");
+
+        let email = self.connect.email.value().trim().to_owned();
+        let source = self.secret_source();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let token = source.resolve().map_err(|e| e.to_string())?;
+                let client = JiraClient::new(&host, &email, token).map_err(|e| e.to_string())?;
+                let me = client.myself().await.map_err(|e| e.to_string())?;
+                Ok((client, me.display_name))
+            }
+            .await;
+            let _ = tx.send(Event::Connected(result));
+        });
+    }
+
+    fn load_boards(&mut self, tx: &UnboundedSender<Event>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        self.boards.loading = true;
+        self.boards.error = None;
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let result = client.boards().await.map_err(|e| e.to_string());
+            let _ = tx.send(Event::Boards(result));
+        });
+    }
+
+    fn event(&mut self, event: Event, doc: &mut ConfigDoc, tx: &UnboundedSender<Event>) -> Flow {
+        match event {
+            Event::Connected(Err(error)) => {
+                self.busy = None;
+                self.connect.error = Some(error);
+                Flow::Continue
+            }
+            Event::Connected(Ok((client, name))) => {
+                self.busy = None;
+                doc.set_str("jira", "host", self.connect.host.value());
+                doc.set_str("jira", "email", self.connect.email.value().trim());
+                doc.set_secret("jira", "token", &self.secret_source());
+                if let Err(err) = doc.save() {
+                    self.connect.error =
+                        Some(format!("could not write {}: {err}", doc.path().display()));
+                    return Flow::Continue;
+                }
+                self.client = Some(client);
+                self.signed_in_as = Some(name);
+                self.boards.all.clear();
+                self.advance(tx)
+            }
+            Event::Boards(Err(error)) => {
+                self.boards.loading = false;
+                self.boards.error = Some(error);
+                Flow::Continue
+            }
+            Event::Boards(Ok(mut boards)) => {
+                self.boards.loading = false;
+                boards.sort_by_key(|b| b.name.to_lowercase());
+                if boards.is_empty() {
+                    self.boards.error = Some("This Jira account cannot see any boards".into());
+                }
+                let hint = self.connect.board_hint.or_else(|| {
+                    doc.int("jira", "board_id")
+                        .and_then(|id| u64::try_from(id).ok())
+                });
+                self.boards.cursor = hint
+                    .and_then(|id| boards.iter().position(|b| b.id == id))
+                    .unwrap_or(0);
+                self.boards.all = boards;
+                Flow::Continue
+            }
+        }
+    }
+
+    fn board_key(
+        &mut self,
+        key: KeyEvent,
+        doc: &mut ConfigDoc,
+        tx: &UnboundedSender<Event>,
+    ) -> Flow {
+        let count = self.boards.filtered().len();
+        match key.code {
+            KeyCode::Down | KeyCode::Tab if count > 0 => {
+                self.boards.cursor = (self.boards.cursor + 1).min(count - 1);
+            }
+            KeyCode::Up | KeyCode::BackTab => {
+                self.boards.cursor = self.boards.cursor.saturating_sub(1)
+            }
+            KeyCode::PageDown if count > 0 => {
+                self.boards.cursor = (self.boards.cursor + 10).min(count - 1);
+            }
+            KeyCode::PageUp => self.boards.cursor = self.boards.cursor.saturating_sub(10),
+            KeyCode::Enter => {
+                let Some(board) = self
+                    .boards
+                    .filtered()
+                    .get(self.boards.cursor)
+                    .map(|b| (*b).clone())
+                else {
+                    return Flow::Continue;
+                };
+                doc.set_int("jira", "board_id", board.id as i64);
+                // Kanban boards have no sprints; filtering on one would show nothing.
+                doc.set_bool("jira", "only_active_sprint", board.kind != "kanban");
+                if let Err(err) = doc.save() {
+                    self.boards.error =
+                        Some(format!("could not write {}: {err}", doc.path().display()));
+                    return Flow::Continue;
+                }
+                return self.advance(tx);
+            }
+            _ => {
+                if let Some(request) = ui::input::request(key) {
+                    self.boards.filter.handle(request);
+                    self.boards.cursor = 0;
+                }
+            }
+        }
+        Flow::Continue
+    }
+
+    fn repo_key(&mut self, key: KeyEvent, doc: &mut ConfigDoc) -> Flow {
+        match key.code {
+            KeyCode::Tab => {
+                if let Some(completed) = complete_dir(self.repo.path.value()) {
+                    self.repo.path = Input::new(completed);
+                }
+            }
+            KeyCode::Enter => {
+                let typed = self.repo.path.value().trim().to_owned();
+                if typed.is_empty() {
+                    return Flow::Done;
+                }
+                match check_repo_dir(&typed) {
+                    Ok(path) => {
+                        let name = repo_name(&path, &doc.repo_names());
+                        doc.add_repo(&name, typed.trim_end_matches('/'));
+                        if let Err(err) = doc.save() {
+                            self.repo.error =
+                                Some(format!("could not write {}: {err}", doc.path().display()));
+                            return Flow::Continue;
+                        }
+                        return Flow::Done;
+                    }
+                    Err(err) => self.repo.error = Some(err),
+                }
+            }
+            _ => {
+                if let Some(request) = ui::input::request(key) {
+                    self.repo.path.handle(request);
+                    self.repo.error = None;
+                }
+            }
+        }
+        Flow::Continue
+    }
+}
+
+fn client_from_doc(doc: &ConfigDoc) -> Option<JiraClient> {
+    let token = doc.secret("jira", "token")?.resolve().ok()?;
+    JiraClient::new(doc.str("jira", "host")?, doc.str("jira", "email")?, token).ok()
+}
+
+/// Accepts `acme`, `acme.atlassian.net`, a full URL, or a pasted board URL.
+/// Returns the site root and, for a board URL, the board id.
+fn normalize_host(input: &str) -> Result<(String, Option<u64>), String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter your Jira site, e.g. yourcompany.atlassian.net".into());
+    }
+    let with_scheme = if input.contains("://") {
+        input.to_owned()
+    } else if input.contains('.') || input.contains(':') {
+        format!("https://{input}")
+    } else {
+        format!("https://{input}.atlassian.net")
+    };
+    let url = reqwest::Url::parse(&with_scheme)
+        .map_err(|_| format!("{input:?} is not a valid address"))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| format!("{input:?} has no host name"))?;
+    let root = match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    };
+    let segments: Vec<&str> = url
+        .path_segments()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    let board = segments
+        .windows(2)
+        .find(|w| w[0] == "boards")
+        .and_then(|w| w[1].parse().ok());
+    Ok((root, board))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_site_input() {
+        let ok = |s: &str| normalize_host(s).unwrap();
+        assert_eq!(ok("acme"), ("https://acme.atlassian.net".into(), None));
+        assert_eq!(
+            ok("acme.atlassian.net/"),
+            ("https://acme.atlassian.net".into(), None)
+        );
+        assert_eq!(
+            ok(
+                "https://acme.atlassian.net/jira/software/projects/KAN/boards/12?selectedIssue=KAN-1"
+            ),
+            ("https://acme.atlassian.net".into(), Some(12))
+        );
+        assert_eq!(
+            ok("http://127.0.0.1:8080"),
+            ("http://127.0.0.1:8080".into(), None)
+        );
+        assert!(normalize_host("  ").is_err());
+    }
+
+    fn render(wizard: &Wizard, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| view::render(frame, wizard)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    fn fresh_wizard() -> Wizard {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let doc = ConfigDoc::open(&tmp.path().join("config.toml")).unwrap();
+        let missing = doc.missing();
+        Wizard::new(&doc, &missing)
+    }
+
+    #[test]
+    fn fresh_install_asks_for_everything() {
+        let wizard = fresh_wizard();
+        assert_eq!(wizard.steps, [Step::Connect, Step::Board, Step::Repo]);
+        assert_eq!(wizard.connect.focus, Field::Host);
+        assert_eq!(
+            wizard.connect.error, None,
+            "no error before the user typed anything"
+        );
+    }
+
+    #[test]
+    fn connect_step_fits_a_narrow_terminal() {
+        insta::assert_snapshot!(render(&fresh_wizard(), 64, 24));
+    }
+
+    #[test]
+    fn board_step_lists_and_filters_boards() {
+        let mut wizard = fresh_wizard();
+        wizard.step = Step::Board;
+        wizard.signed_in_as = Some("Ada".into());
+        let board = |id, name: &str, kind: &str, key: &str| Board {
+            id,
+            name: name.into(),
+            kind: kind.into(),
+            location: Some(crate::jira::dto::BoardLocation {
+                project_key: Some(key.into()),
+            }),
+        };
+        wizard.boards.all = vec![
+            board(1, "KAN board", "kanban", "KAN"),
+            board(7, "Platform", "scrum", "PLAT"),
+        ];
+        wizard.boards.filter = Input::new("plat".into());
+        assert_eq!(wizard.boards.filtered().len(), 1);
+        insta::assert_snapshot!(render(&wizard, 80, 22));
+    }
+
+    #[test]
+    fn storage_cycles_both_ways() {
+        assert_eq!(Storage::Config.cycle(true), Storage::Command);
+        assert_eq!(Storage::Config.cycle(false), Storage::Env);
+        assert_eq!(Storage::Env.cycle(true), Storage::Config);
+    }
+}

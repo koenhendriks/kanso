@@ -18,6 +18,7 @@ pub enum Msg {
     Sync(SyncEvent),
     Launch(LaunchEvent),
     TmuxLive(HashSet<String>),
+    Error(String),
 }
 
 #[derive(Debug)]

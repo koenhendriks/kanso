@@ -6,6 +6,7 @@ mod domain;
 mod git;
 mod jira;
 mod paths;
+mod setup;
 mod store;
 mod sync;
 mod term;
@@ -36,6 +37,12 @@ async fn main() -> Result<()> {
                 .create_dirs()
                 .wrap_err("creating cache/state directories")?;
             let _log_guard = init_logging(&paths)?;
+            let mut doc = config::ConfigDoc::open(&paths.config)?;
+            let missing = doc.missing();
+            if missing.needs_setup() && setup::run(&mut doc, missing).await? == setup::Outcome::Quit
+            {
+                return Ok(());
+            }
             let config = config::load(&paths.config)?;
             app::run(config, &paths).await
         }

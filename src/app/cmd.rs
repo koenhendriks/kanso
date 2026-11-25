@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use super::msg::{LaunchEvent, Msg};
 use crate::claude::launch::{LaunchSpec, Launcher};
 use crate::claude::{self, Intent, Prepared, tmux};
-use crate::config::Config;
+use crate::config::{Config, ConfigDoc, RepoConfig};
 use crate::domain::{ClaudeSession, Issue};
 use crate::jira::JiraSnapshot;
 use crate::store::Store;
@@ -36,12 +36,14 @@ pub enum Cmd {
     },
     SaveSession(Box<ClaudeSession>),
     OpenUrl(String),
+    AddRepo(Box<RepoConfig>),
 }
 
 pub struct Executor {
     pub store: Option<Store>,
     pub refresh: Arc<Notify>,
     pub config: Arc<Config>,
+    pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub tx: UnboundedSender<Msg>,
     pub launch_task: Option<JoinHandle<()>>,
@@ -100,6 +102,29 @@ impl Executor {
                 if let Err(err) = open::that_detached(&url) {
                     tracing::warn!(%err, url, "could not open browser");
                 }
+            }
+            Cmd::AddRepo(repo) => {
+                let mut config = (*self.config).clone();
+                config.repos.push((*repo).clone());
+                self.config = Arc::new(config);
+
+                let path = self.config_path.clone();
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result =
+                        ConfigDoc::open(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut doc| {
+                                doc.add_repo(&repo.name, &repo.path);
+                                doc.save().map_err(|e| e.to_string())
+                            });
+                    if let Err(err) = result {
+                        let _ = tx.send(Msg::Error(format!(
+                            "could not save repo to {}: {err}",
+                            path.display()
+                        )));
+                    }
+                });
             }
             Cmd::RunForeground(_) => {
                 unreachable!("RunForeground is intercepted by the app loop")
