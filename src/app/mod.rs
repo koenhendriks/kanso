@@ -13,13 +13,14 @@ use color_eyre::eyre::{Context, Result};
 use ratatui::DefaultTerminal;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::claude::launch::LaunchSpec;
 use crate::claude::tmux;
 use crate::config::{Config, ScopeConfig, ThemeConfig};
 use crate::domain::Scope;
+use crate::gitlab::{self, GitlabClient};
 use crate::jira::JiraClient;
 use crate::paths::Paths;
 use crate::store::Store;
@@ -87,6 +88,44 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         refresh.clone(),
         tx.clone(),
     );
+    let mut refreshers = vec![refresh];
+    let mut referenced_mrs = None;
+    let gitlab = match gitlab_client(&config) {
+        Ok(client) => client,
+        Err(err) => {
+            state.gitlab.sync.error = Some(err);
+            None
+        }
+    };
+    if let Some(client) = &gitlab {
+        state.gitlab.enabled = true;
+        if let Some(store) = &store {
+            match store.load_gitlab().await {
+                Ok(Some((snapshot, at))) => {
+                    state.apply_gitlab(snapshot);
+                    state.gitlab.sync.last_ok = Some(at);
+                    state.gitlab.sync.from_cache = true;
+                }
+                Ok(None) => {}
+                Err(err) => tracing::warn!(%err, "ignoring unreadable GitLab cache"),
+            }
+        }
+        let gitlab_refresh = Arc::new(Notify::new());
+        let (referenced_tx, referenced_rx) = watch::channel(state.gitlab.jira_referenced());
+        referenced_mrs = Some(referenced_tx);
+        sync::spawn_gitlab(
+            client.clone(),
+            watched_projects(&config, client.host()).await,
+            referenced_rx,
+            (
+                Duration::from_secs(config.sync.gitlab_interval_secs),
+                Duration::from_secs(config.sync.gitlab_active_interval_secs),
+            ),
+            gitlab_refresh.clone(),
+            tx.clone(),
+        );
+        refreshers.push(gitlab_refresh);
+    }
     spawn_signal_handler(tx.clone())?;
     if tmux::in_tmux() {
         spawn_tmux_poll(tx.clone());
@@ -96,12 +135,14 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     }
     let mut exec = Executor {
         store,
-        refresh,
+        refresh: refreshers,
         config: config.clone(),
         config_path: paths.config.clone(),
         sessions_dir: paths.sessions_dir(),
         tx: tx.clone(),
         launch_task: None,
+        gitlab,
+        referenced_mrs,
     };
 
     let (mut terminal, _guard) = tui::init()?;
@@ -145,6 +186,48 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     }
     jira_sync.abort();
     Ok(())
+}
+
+/// `Ok(None)` when GitLab is not configured; `Err` when it is but the token
+/// cannot be read, which the status bar then shows.
+fn gitlab_client(config: &Config) -> Result<Option<GitlabClient>, String> {
+    if !config.gitlab.enabled() {
+        return Ok(None);
+    }
+    let token = config
+        .gitlab
+        .token
+        .as_ref()
+        .map(|t| t.resolve())
+        .transpose()
+        .map_err(|e| format!("GitLab token: {e}"))?
+        .ok_or("GitLab token is not set")?;
+    GitlabClient::new(config.gitlab.host.trim(), token)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Configured projects plus the ones behind the `origin` remotes of the
+/// configured repos, when those live on this GitLab.
+async fn watched_projects(config: &Config, host: &str) -> Vec<String> {
+    let mut projects = config.gitlab.projects.clone();
+    for repo in &config.repos {
+        let output = tokio::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["remote", "get-url", "origin"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await;
+        let Ok(output) = output else { continue };
+        let remote = String::from_utf8_lossy(&output.stdout);
+        if let Some(project) = gitlab::project_from_remote(&remote, host)
+            && !projects.contains(&project)
+        {
+            projects.push(project);
+        }
+    }
+    projects
 }
 
 fn handle(

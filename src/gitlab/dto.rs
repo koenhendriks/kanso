@@ -1,0 +1,173 @@
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+pub struct Nodes<T> {
+    #[serde(default = "Vec::new")]
+    pub nodes: Vec<T>,
+}
+
+impl<T> Default for Nodes<T> {
+    fn default() -> Self {
+        Self { nodes: Vec::new() }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct User {
+    pub username: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Username {
+    pub username: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeOnly {
+    pub current_user: Option<User>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mine {
+    pub current_user: Option<MineUser>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MineUser {
+    pub username: String,
+    pub name: String,
+    #[serde(rename = "authoredMergeRequests", default)]
+    pub authored: Nodes<Mr>,
+    #[serde(rename = "reviewRequestedMergeRequests", default)]
+    pub review_requested: Nodes<Mr>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectMrs {
+    pub project: Option<ProjectLists>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectLists {
+    #[serde(default)]
+    pub opened: Nodes<Mr>,
+    #[serde(default)]
+    pub merged: Nodes<Mr>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ByIid {
+    pub project: Option<ByIidProject>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByIidProject {
+    #[serde(default)]
+    pub merge_requests: Nodes<Mr>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FullPath {
+    #[serde(rename = "fullPath")]
+    pub full_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Pipeline {
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mr {
+    pub iid: String,
+    pub title: String,
+    pub source_branch: String,
+    pub state: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub web_url: String,
+    pub updated_at: String,
+    pub detailed_merge_status: Option<String>,
+    pub approved: Option<bool>,
+    pub approvals_left: Option<i64>,
+    #[serde(default)]
+    pub approved_by: Nodes<Username>,
+    pub resolvable_discussions_count: Option<i64>,
+    pub resolved_discussions_count: Option<i64>,
+    pub conflicts: Option<bool>,
+    pub head_pipeline: Option<Pipeline>,
+    pub project: FullPath,
+    pub author: User,
+    #[serde(default)]
+    pub reviewers: Nodes<User>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Detail {
+    pub project: Option<DetailProject>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailProject {
+    pub merge_request: Option<DetailMr>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailMr {
+    #[serde(default)]
+    pub discussions: Nodes<Discussion>,
+    pub head_pipeline: Option<DetailPipeline>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Discussion {
+    #[serde(default)]
+    pub resolvable: bool,
+    #[serde(default)]
+    pub resolved: bool,
+    #[serde(default)]
+    pub notes: Nodes<Note>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Note {
+    pub body: String,
+    pub author: Option<User>,
+    pub position: Option<Position>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Position {
+    pub new_path: Option<String>,
+    pub new_line: Option<i64>,
+    pub old_path: Option<String>,
+    pub old_line: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DetailPipeline {
+    #[serde(default)]
+    pub jobs: Nodes<Job>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Job {
+    pub name: String,
+    pub stage: Option<Stage>,
+    pub web_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Stage {
+    pub name: String,
+}

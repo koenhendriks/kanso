@@ -2,7 +2,10 @@ use jiff::Timestamp;
 
 use super::{adf, dto};
 use crate::config::JiraConfig;
-use crate::domain::{BoardLayout, ColumnDef, Issue, IssueKey, Me, Person, Status, StatusCategory};
+use crate::domain::{
+    BoardLayout, ColumnDef, Issue, IssueKey, JiraMrRef, Me, MrId, MrState, Person, Status,
+    StatusCategory,
+};
 
 pub fn me(user: dto::User) -> Me {
     Me {
@@ -90,6 +93,27 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         rank,
         sprint: None,
     }
+}
+
+/// GitLab ids look like `group/project!123`; other integrations' do not and
+/// are skipped.
+pub fn merge_request_ref(pr: dto::DevPullRequest) -> Option<JiraMrRef> {
+    if !pr.id.contains('!') {
+        return None;
+    }
+    let state = match pr.status.to_ascii_uppercase().as_str() {
+        "MERGED" => MrState::Merged,
+        "DECLINED" | "CLOSED" => MrState::Closed,
+        _ => MrState::Opened,
+    };
+    let reference = JiraMrRef {
+        id: MrId(pr.id),
+        title: pr.name,
+        url: pr.url,
+        state,
+        branch: pr.source.map(|s| s.branch).unwrap_or_default(),
+    };
+    reference.project_and_iid().is_some().then_some(reference)
 }
 
 /// Jira writes offsets without a colon (`+0100`), which RFC 3339 parsers reject.

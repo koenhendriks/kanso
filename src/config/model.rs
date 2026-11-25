@@ -8,6 +8,8 @@ use super::secret::SecretSource;
 pub struct Config {
     pub jira: JiraConfig,
     #[serde(default)]
+    pub gitlab: GitlabConfig,
+    #[serde(default)]
     pub repos: Vec<RepoConfig>,
     #[serde(default)]
     pub worktree: WorktreeConfig,
@@ -17,6 +19,23 @@ pub struct Config {
     pub sync: SyncConfig,
     #[serde(default)]
     pub ui: UiConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct GitlabConfig {
+    /// Empty turns the GitLab integration off.
+    pub host: String,
+    pub token: Option<SecretSource>,
+    /// Projects (`group/name`) to watch for merge requests, on top of the
+    /// ones found in the `origin` remotes of `[[repos]]`.
+    pub projects: Vec<String>,
+}
+
+impl GitlabConfig {
+    pub fn enabled(&self) -> bool {
+        !self.host.trim().is_empty() && self.token.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -178,12 +197,17 @@ pub struct ColumnConfig {
 #[serde(default)]
 pub struct SyncConfig {
     pub jira_interval_secs: u64,
+    pub gitlab_interval_secs: u64,
+    /// Used instead while a watched pipeline is running, so results show up fast.
+    pub gitlab_active_interval_secs: u64,
 }
 
 impl Default for SyncConfig {
     fn default() -> Self {
         Self {
             jira_interval_secs: 60,
+            gitlab_interval_secs: 30,
+            gitlab_active_interval_secs: 10,
         }
     }
 }

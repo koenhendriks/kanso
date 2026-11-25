@@ -30,6 +30,14 @@ hidden_columns = []
 # name = "In Review"
 # statuses = ["In Review", "Code Review"]
 
+[gitlab]
+# Empty (or no token) turns the GitLab integration off.
+host = "https://gitlab.example.com"
+# glab already stores a token; Kanso can reuse it.
+token = { cmd = "glab config get token --host gitlab.example.com" }
+# Projects to watch for merge requests. The origin remotes of [[repos]] are watched too.
+projects = []
+
 # Local checkouts Kanso can open tickets in. When several match a ticket you get a picker.
 [[repos]]
 name = "api"
@@ -60,6 +68,9 @@ context_budget_chars = 12000
 
 [sync]
 jira_interval_secs = 60
+gitlab_interval_secs = 30
+# Faster polling while a pipeline you are watching runs.
+gitlab_active_interval_secs = 10
 
 [ui]
 # mine-unassigned: your tickets, with unassigned tickets in a lane below them

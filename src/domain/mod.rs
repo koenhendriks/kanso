@@ -1,10 +1,13 @@
 pub mod board;
 pub mod filter;
 pub mod issue;
+pub mod link;
+pub mod mr;
 pub mod repo;
 pub mod session;
 
 pub use board::{BoardLayout, ColumnDef};
 pub use filter::Scope;
 pub use issue::{Issue, IssueKey, Me, Person, Sprint, Status, StatusCategory};
+pub use mr::{GitlabUser, JiraMrRef, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
 pub use session::ClaudeSession;

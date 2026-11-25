@@ -1,0 +1,16 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 12)"
+---
+" kanso   1 Board   2 Merge requests                                                                        Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"To Do 2                              Doing 1                              Done 1                              "
+"┏ KAN-1 ━━━━━━━━━━━━━━━━━━━━━━ Bug ┓ ╭ KAN-3 ──────────────────── Story ╮ ╭ KAN-4 ──────────────────── Story ╮"
+"┃Allow exporting invoices as CSV so┃ │Summary of KAN-3                  │ │Summary of KAN-4                  │"
+"┃finance can reconcile             ┃ │                                  │ │                                  │"
+"┗━━━━━━━━━━━━━━ !482 ✓ 1/2 ✎2 · MM ┛ ╰────────────────────────────── -- ╯ ╰────────────────── !77 ● 0/1 · MM ╯"
+"╭ KAN-2 ──────────────────── Story ╮                                                                          "
+"│Summary of KAN-2                  │                                                                          "
+"│                                  │                                                                          "
+"╰────────────────────────────── MM ╯                                                                          "
+" Board · All · 4 issues                                                                   synced 14 Nov 22:13 "

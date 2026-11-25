@@ -1,16 +1,20 @@
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
-use tokio::sync::{Notify, mpsc::UnboundedSender};
+use tokio::sync::{Notify, mpsc::UnboundedSender, watch};
 use tokio::task::JoinHandle;
 
-use crate::app::msg::{Msg, SyncEvent};
+use crate::app::msg::{GitlabEvent, Msg, SyncEvent};
 use crate::config::JiraConfig;
+use crate::domain::{MrId, MrState};
+use crate::gitlab::{self, GitlabClient, GitlabError};
 use crate::jira::{self, JiraClient, JiraError};
 
 const BACKOFF_BASE: Duration = Duration::from_secs(15);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
+const MR_LINKS_EVERY: Duration = Duration::from_secs(300);
 
 /// Polls Jira forever. Fetches never overlap: a refresh requested while one
 /// is running is remembered by the `Notify` permit and starts right after.
@@ -23,13 +27,35 @@ pub fn spawn_jira(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut failures = 0u32;
+        let mut mr_links = HashMap::new();
+        let mut mr_sources = Vec::new();
+        let mut links_fetched: Option<Instant> = None;
+        let mut forced = false;
         loop {
             if tx.send(Msg::Sync(SyncEvent::Started)).is_err() {
                 return;
             }
             let delay = match jira::fetch_snapshot(&client, &config).await {
-                Ok(snapshot) => {
+                Ok(mut snapshot) => {
                     failures = 0;
+                    // Development-panel links change rarely and cost a
+                    // request per linked ticket, so they refresh slower.
+                    let due =
+                        forced || links_fetched.is_none_or(|at| at.elapsed() >= MR_LINKS_EVERY);
+                    if due {
+                        let keys: Vec<String> =
+                            snapshot.issues.iter().map(|i| i.key.0.clone()).collect();
+                        match jira::fetch_mr_links(&client, &keys, &mut mr_sources).await {
+                            Ok(links) => {
+                                mr_links = links;
+                                links_fetched = Some(Instant::now());
+                            }
+                            Err(err) => {
+                                tracing::warn!(?err, "could not read Jira development links")
+                            }
+                        }
+                    }
+                    snapshot.mr_links = mr_links.clone();
                     let event = SyncEvent::Finished {
                         snapshot: Box::new(snapshot),
                         at: Timestamp::now(),
@@ -53,12 +79,74 @@ pub fn spawn_jira(
                     delay
                 }
             };
+            forced = tokio::select! {
+                _ = tokio::time::sleep(delay) => false,
+                _ = refresh.notified() => true,
+            };
+        }
+    })
+}
+
+/// Polls GitLab forever, faster while a pipeline of an open merge request
+/// is running so its result shows up soon after it finishes.
+pub fn spawn_gitlab(
+    client: GitlabClient,
+    projects: Vec<String>,
+    mut referenced: watch::Receiver<Vec<MrId>>,
+    (every, active): (Duration, Duration),
+    refresh: Arc<Notify>,
+    tx: UnboundedSender<Msg>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut failures = 0u32;
+        loop {
+            if tx.send(Msg::Gitlab(GitlabEvent::Started)).is_err() {
+                return;
+            }
+            let wanted = referenced.borrow_and_update().clone();
+            let (event, delay) = match gitlab::fetch_snapshot(&client, &projects, &wanted).await {
+                Ok(snapshot) => {
+                    failures = 0;
+                    let busy = snapshot.mrs.iter().any(|mr| {
+                        mr.state == MrState::Opened && mr.pipeline.is_some_and(|p| p.is_active())
+                    });
+                    let event = GitlabEvent::Finished {
+                        snapshot: Box::new(snapshot),
+                        at: Timestamp::now(),
+                    };
+                    (event, if busy { active } else { every })
+                }
+                Err(err) => {
+                    failures += 1;
+                    let delay = match &err {
+                        GitlabError::RateLimited(Some(after)) => (*after).max(BACKOFF_BASE),
+                        GitlabError::Unauthorized => BACKOFF_MAX,
+                        _ => backoff(every, failures),
+                    };
+                    tracing::warn!(?err, ?delay, "GitLab sync failed");
+                    let event = GitlabEvent::Failed {
+                        error: err.to_string(),
+                        retry_in: delay,
+                    };
+                    (event, delay)
+                }
+            };
+            if tx.send(Msg::Gitlab(event)).is_err() {
+                return;
+            }
+            // New Jira links wake the loop so their badges fill in quickly.
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = refresh.notified() => {}
+                Ok(()) = referenced.changed() => {}
             }
         }
     })
+}
+
+fn backoff(every: Duration, failures: u32) -> Duration {
+    let exp = BACKOFF_BASE.saturating_mul(2u32.saturating_pow(failures.saturating_sub(1)));
+    exp.min(BACKOFF_MAX).min(every.max(BACKOFF_BASE))
 }
 
 fn retry_delay(err: &JiraError, every: Duration, failures: u32) -> Duration {
@@ -66,10 +154,7 @@ fn retry_delay(err: &JiraError, every: Duration, failures: u32) -> Duration {
         JiraError::RateLimited(Some(after)) => (*after).max(BACKOFF_BASE),
         // Retrying bad credentials quickly only risks locking the account.
         JiraError::Unauthorized | JiraError::Forbidden(_) => BACKOFF_MAX,
-        _ => {
-            let exp = BACKOFF_BASE.saturating_mul(2u32.saturating_pow(failures.saturating_sub(1)));
-            exp.min(BACKOFF_MAX).min(every.max(BACKOFF_BASE))
-        }
+        _ => backoff(every, failures),
     }
 }
 

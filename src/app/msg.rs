@@ -6,7 +6,8 @@ use crossterm::event::KeyEvent;
 use jiff::Timestamp;
 
 use crate::claude::launch::{LaunchSpec, Launcher};
-use crate::domain::{ClaudeSession, IssueKey};
+use crate::domain::{ClaudeSession, IssueKey, MrDetail, MrId};
+use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
 #[derive(Debug)]
@@ -18,6 +19,11 @@ pub enum Msg {
     Tick,
     Quit,
     Sync(SyncEvent),
+    Gitlab(GitlabEvent),
+    MrDetail {
+        id: MrId,
+        result: Result<MrDetail, String>,
+    },
     Launch(LaunchEvent),
     TmuxLive(HashSet<String>),
     Theme(crate::ui::theme::Theme),
@@ -29,6 +35,19 @@ pub enum SyncEvent {
     Started,
     Finished {
         snapshot: Box<JiraSnapshot>,
+        at: Timestamp,
+    },
+    Failed {
+        error: String,
+        retry_in: Duration,
+    },
+}
+
+#[derive(Debug)]
+pub enum GitlabEvent {
+    Started,
+    Finished {
+        snapshot: Box<GitlabSnapshot>,
         at: Timestamp,
     },
     Failed {

@@ -25,11 +25,14 @@ pub struct Missing {
     pub connection: Option<String>,
     pub board: bool,
     pub repos: bool,
+    /// No `[gitlab]` section at all. An empty host means the user turned
+    /// GitLab off, which is a choice rather than something missing.
+    pub gitlab: bool,
 }
 
 impl Missing {
     pub fn needs_setup(&self) -> bool {
-        self.connection.is_some() || self.board
+        self.connection.is_some() || self.board || self.gitlab
     }
 }
 
@@ -66,6 +69,7 @@ impl ConfigDoc {
             connection: self.connection_problem(),
             board: self.int("jira", "board_id").is_none(),
             repos: !self.has_repos(),
+            gitlab: self.doc.get("gitlab").is_none(),
         }
     }
 
@@ -108,6 +112,19 @@ impl ConfigDoc {
             .get("repos")
             .and_then(Item::as_array_of_tables)
             .is_some_and(|repos| !repos.is_empty())
+    }
+
+    pub fn repo_paths(&self) -> Vec<String> {
+        self.doc
+            .get("repos")
+            .and_then(Item::as_array_of_tables)
+            .map(|repos| {
+                repos
+                    .iter()
+                    .filter_map(|r| r.get("path").and_then(Item::as_str).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn repo_names(&self) -> Vec<String> {
@@ -219,7 +236,7 @@ mod tests {
         let doc = ConfigDoc::open(&tmp.path().join("config.toml")).unwrap();
         let missing = doc.missing();
         assert_eq!(missing.connection.as_deref(), Some("Jira site is not set"));
-        assert!(missing.board && missing.repos && missing.needs_setup());
+        assert!(missing.board && missing.repos && missing.gitlab && missing.needs_setup());
     }
 
     #[test]
@@ -259,6 +276,7 @@ mod tests {
         doc.set_int("jira", "board_id", 7);
         doc.set_bool("jira", "only_active_sprint", false);
         doc.add_repo("api", "~/Code/api");
+        doc.set_str("gitlab", "host", "");
         doc.save().unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();

@@ -24,6 +24,7 @@ pub enum Action {
     Claude,
     Worktree,
     OpenInBrowser,
+    OpenMr,
     /// Alt+number: the view at that position in `View::ALL`.
     SwitchView(usize),
 }
@@ -74,10 +75,16 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         };
     }
 
-    if view != View::Board {
+    if view == View::MergeRequests {
         return match key.code {
             KeyCode::Char('q') => Some(Quit),
             KeyCode::Char('r') => Some(Refresh),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('o') => Some(OpenInBrowser),
             _ => None,
         };
     }
@@ -93,6 +100,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('c') => Some(Claude),
         KeyCode::Char('w') => Some(Worktree),
         KeyCode::Char('o') => Some(OpenInBrowser),
+        KeyCode::Char('O') => Some(OpenMr),
         _ => None,
     };
     if common.is_some() {

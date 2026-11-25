@@ -1,0 +1,380 @@
+mod client;
+mod dto;
+
+use std::collections::HashMap;
+
+use jiff::{Timestamp, ToSpan};
+use serde_json::json;
+
+pub use client::{GitlabClient, GitlabError};
+
+use crate::domain::mr::{FailedJob, ReviewThread};
+use crate::domain::{GitlabUser, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
+
+/// How far back merged merge requests are fetched, so Done tickets keep
+/// their (merged) badge for a while.
+const MERGED_DAYS: i64 = 14;
+
+const MR_FIELDS: &str = r#"
+fragment Mr on MergeRequest {
+  iid title sourceBranch state draft webUrl updatedAt detailedMergeStatus
+  approved approvalsLeft approvedBy { nodes { username } }
+  resolvableDiscussionsCount resolvedDiscussionsCount conflicts
+  headPipeline { status }
+  project { fullPath }
+  author { username name }
+  reviewers { nodes { username name } }
+}"#;
+
+const MINE: &str = r#"
+query Mine {
+  currentUser {
+    username name
+    authoredMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) { nodes { ...Mr } }
+    reviewRequestedMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) { nodes { ...Mr } }
+  }
+}"#;
+
+const PROJECT: &str = r#"
+query Project($path: ID!, $since: Time!) {
+  project(fullPath: $path) {
+    opened: mergeRequests(state: opened, first: 100, sort: UPDATED_DESC) { nodes { ...Mr } }
+    merged: mergeRequests(state: merged, updatedAfter: $since, first: 100, sort: UPDATED_DESC) { nodes { ...Mr } }
+  }
+}"#;
+
+const BY_IID: &str = r#"
+query ByIid($path: ID!, $iids: [String!]) {
+  project(fullPath: $path) {
+    mergeRequests(iids: $iids, first: 100) { nodes { ...Mr } }
+  }
+}"#;
+
+const DETAIL: &str = r#"
+query Detail($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    mergeRequest(iid: $iid) {
+      discussions(first: 100) {
+        nodes {
+          resolvable resolved
+          notes(first: 1) { nodes { body author { username name } position { newPath newLine oldPath oldLine } } }
+        }
+      }
+      headPipeline { jobs(statuses: [FAILED], first: 20) { nodes { name stage { name } webPath } } }
+    }
+  }
+}"#;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GitlabSnapshot {
+    pub me: GitlabUser,
+    pub mrs: Vec<MergeRequest>,
+    /// Projects that could not be read; the rest of the snapshot is still valid.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
+}
+
+pub async fn current_user(client: &GitlabClient) -> Result<GitlabUser, GitlabError> {
+    let data: dto::MeOnly = client
+        .graphql("query { currentUser { username name } }", json!({}))
+        .await?;
+    data.current_user
+        .map(|u| GitlabUser {
+            username: u.username,
+            name: u.name,
+        })
+        .ok_or(GitlabError::Unauthorized)
+}
+
+/// My open merge requests and review requests, plus open and recently
+/// merged merge requests of the watched projects (which is how teammates'
+/// work on board tickets shows up).
+pub async fn fetch_snapshot(
+    client: &GitlabClient,
+    projects: &[String],
+    referenced: &[MrId],
+) -> Result<GitlabSnapshot, GitlabError> {
+    let mine: dto::Mine = client
+        .graphql(&format!("{MINE}\n{MR_FIELDS}"), json!({}))
+        .await?;
+    let user = mine.current_user.ok_or(GitlabError::Unauthorized)?;
+    let me = GitlabUser {
+        username: user.username,
+        name: user.name,
+    };
+
+    let mut by_id: HashMap<MrId, MergeRequest> = HashMap::new();
+    let add = |by_id: &mut HashMap<MrId, MergeRequest>, raw: dto::Mr, review_requested: bool| {
+        let mut mr = map(raw, &me.username, client.host());
+        if let Some(existing) = by_id.get(&mr.id) {
+            mr.review_requested |= existing.review_requested;
+        }
+        mr.review_requested |= review_requested;
+        by_id.insert(mr.id.clone(), mr);
+    };
+    for raw in user.authored.nodes {
+        add(&mut by_id, raw, false);
+    }
+    for raw in user.review_requested.nodes {
+        add(&mut by_id, raw, true);
+    }
+
+    // Timestamps only do fixed-length arithmetic, hence hours rather than days.
+    let since = Timestamp::now()
+        .checked_sub((MERGED_DAYS * 24).hours())
+        .unwrap_or(Timestamp::UNIX_EPOCH);
+    let mut warnings = Vec::new();
+    for path in projects {
+        let result: Result<dto::ProjectMrs, _> = client
+            .graphql(
+                &format!("{PROJECT}\n{MR_FIELDS}"),
+                json!({ "path": path, "since": since.to_string() }),
+            )
+            .await;
+        match result {
+            Ok(dto::ProjectMrs {
+                project: Some(project),
+            }) => {
+                for raw in project.opened.nodes.into_iter().chain(project.merged.nodes) {
+                    add(&mut by_id, raw, false);
+                }
+            }
+            Ok(dto::ProjectMrs { project: None }) => {
+                warnings.push(format!("GitLab project {path} not found or not visible"));
+            }
+            Err(GitlabError::Query(message)) => warnings.push(format!("{path}: {message}")),
+            Err(err) => return Err(err),
+        }
+    }
+
+    // Merge requests Jira links to tickets, in projects not watched above.
+    let mut wanted: HashMap<&str, Vec<String>> = HashMap::new();
+    for id in referenced.iter().filter(|id| !by_id.contains_key(*id)) {
+        if let Some((project, iid)) = id.0.rsplit_once('!') {
+            wanted.entry(project).or_default().push(iid.to_owned());
+        }
+    }
+    for (path, iids) in wanted {
+        let result: Result<dto::ByIid, _> = client
+            .graphql(
+                &format!("{BY_IID}\n{MR_FIELDS}"),
+                json!({ "path": path, "iids": iids }),
+            )
+            .await;
+        match result {
+            Ok(dto::ByIid {
+                project: Some(project),
+            }) => {
+                for raw in project.merge_requests.nodes {
+                    add(&mut by_id, raw, false);
+                }
+            }
+            Ok(_) => warnings.push(format!("GitLab project {path} not found or not visible")),
+            Err(GitlabError::Query(message)) => warnings.push(format!("{path}: {message}")),
+            Err(err) => return Err(err),
+        }
+    }
+
+    let mut mrs: Vec<MergeRequest> = by_id.into_values().collect();
+    mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+    Ok(GitlabSnapshot { me, mrs, warnings })
+}
+
+pub async fn fetch_detail(
+    client: &GitlabClient,
+    mr: &MergeRequest,
+) -> Result<MrDetail, GitlabError> {
+    let data: dto::Detail = client
+        .graphql(
+            DETAIL,
+            json!({ "path": mr.project, "iid": mr.iid.to_string() }),
+        )
+        .await?;
+    let Some(raw) = data.project.and_then(|p| p.merge_request) else {
+        return Ok(MrDetail::default());
+    };
+
+    let threads = raw
+        .discussions
+        .nodes
+        .into_iter()
+        .filter(|d| d.resolvable && !d.resolved)
+        .filter_map(|d| d.notes.nodes.into_iter().next())
+        .map(|note| ReviewThread {
+            author: note.author.map_or_else(|| "someone".into(), |a| a.name),
+            location: note.position.and_then(|p| {
+                let path = p.new_path.or(p.old_path)?;
+                Some(match p.new_line.or(p.old_line) {
+                    Some(line) => format!("{path}:{line}"),
+                    None => path,
+                })
+            }),
+            body: note.body,
+        })
+        .collect();
+    let failed_jobs = raw
+        .head_pipeline
+        .map(|p| p.jobs.nodes)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|job| FailedJob {
+            name: job.name,
+            stage: job.stage.map(|s| s.name).unwrap_or_default(),
+            web_url: job.web_path.map(|p| format!("{}{p}", client.host())),
+        })
+        .collect();
+    Ok(MrDetail {
+        threads,
+        failed_jobs,
+    })
+}
+
+fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
+    let iid = raw.iid.parse().unwrap_or_default();
+    let project = raw.project.full_path;
+    let author = GitlabUser {
+        username: raw.author.username,
+        name: raw.author.name,
+    };
+    let unresolved = raw
+        .resolvable_discussions_count
+        .unwrap_or(0)
+        .saturating_sub(raw.resolved_discussions_count.unwrap_or(0));
+    MergeRequest {
+        id: MrId::new(&project, iid),
+        project: project.clone(),
+        iid,
+        title: raw.title,
+        source_branch: raw.source_branch,
+        state: match raw.state.as_str() {
+            "merged" => MrState::Merged,
+            "closed" | "locked" => MrState::Closed,
+            _ => MrState::Opened,
+        },
+        draft: raw.draft,
+        pipeline: raw
+            .head_pipeline
+            .map(|p| PipelineStatus::from_gitlab(&p.status)),
+        approved: raw.approved.unwrap_or(false),
+        approvals_left: raw.approvals_left.unwrap_or(0).max(0) as u32,
+        approved_by: raw
+            .approved_by
+            .nodes
+            .into_iter()
+            .map(|u| u.username)
+            .collect(),
+        unresolved_threads: unresolved as u32,
+        conflicts: raw.conflicts.unwrap_or(false),
+        merge_status: raw.detailed_merge_status.unwrap_or_default().to_lowercase(),
+        authored_by_me: author.username == me,
+        author,
+        reviewers: raw
+            .reviewers
+            .nodes
+            .into_iter()
+            .map(|u| GitlabUser {
+                username: u.username,
+                name: u.name,
+            })
+            .collect(),
+        web_url: if raw.web_url.is_empty() {
+            format!("{host}/{project}/-/merge_requests/{iid}")
+        } else {
+            raw.web_url
+        },
+        updated_at: raw.updated_at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
+        review_requested: false,
+        partial: false,
+    }
+}
+
+/// The GitLab project path of a git remote URL on `host`, e.g.
+/// `git@git.example.com:group/app.git` -> `group/app`.
+pub fn project_from_remote(remote: &str, host: &str) -> Option<String> {
+    let host = host
+        .trim_end_matches('/')
+        .split("://")
+        .last()
+        .unwrap_or(host)
+        .split(':')
+        .next()?;
+    let remote = remote.trim();
+    let rest = if let Some(after) = remote.split_once("://").map(|(_, r)| r) {
+        // https://host/group/app.git or ssh://git@host:2222/group/app.git
+        let after = after.rsplit_once('@').map_or(after, |(_, r)| r);
+        let (authority, path) = after.split_once('/')?;
+        if authority.split(':').next()? != host {
+            return None;
+        }
+        path
+    } else {
+        // scp-like: git@host:group/app.git
+        let (authority, path) = remote.split_once(':')?;
+        if authority.rsplit('@').next()? != host {
+            return None;
+        }
+        path
+    };
+    let path = rest.trim_matches('/').trim_end_matches(".git");
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_paths_from_remotes() {
+        let host = "https://git.example.com";
+        let cases = [
+            (
+                "git@git.example.com:sandbox/riverfront.git",
+                Some("sandbox/riverfront"),
+            ),
+            (
+                "https://git.example.com/group/sub/app.git",
+                Some("group/sub/app"),
+            ),
+            (
+                "ssh://git@git.example.com:2222/group/app.git",
+                Some("group/app"),
+            ),
+            (
+                "https://user:pw@git.example.com/group/app",
+                Some("group/app"),
+            ),
+            ("git@github.com:someone/app.git", None),
+        ];
+        for (remote, expected) in cases {
+            assert_eq!(
+                project_from_remote(remote, host).as_deref(),
+                expected,
+                "{remote}"
+            );
+        }
+    }
+
+    #[test]
+    fn maps_counts_and_flags() {
+        let raw: dto::Mr = serde_json::from_value(json!({
+            "iid": "42", "title": "ORB-1 export", "sourceBranch": "ORB-1-export",
+            "state": "opened", "draft": true, "webUrl": "", "updatedAt": "2026-11-25T10:00:00Z",
+            "detailedMergeStatus": "NOT_APPROVED", "approved": false, "approvalsLeft": 1,
+            "approvedBy": {"nodes": []}, "resolvableDiscussionsCount": 3, "resolvedDiscussionsCount": 1,
+            "conflicts": false, "headPipeline": {"status": "FAILED"},
+            "project": {"fullPath": "group/api"}, "author": {"username": "me", "name": "Me"},
+            "reviewers": {"nodes": [{"username": "rev", "name": "Rev"}]}
+        }))
+        .unwrap();
+        let mr = map(raw, "me", "https://git.example.com");
+        assert_eq!(mr.id, MrId::new("group/api", 42));
+        assert_eq!(mr.unresolved_threads, 2);
+        assert_eq!(mr.pipeline, Some(PipelineStatus::Failed));
+        assert_eq!(mr.merge_status, "not_approved");
+        assert!(mr.draft && mr.authored_by_me);
+        assert_eq!(
+            mr.web_url,
+            "https://git.example.com/group/api/-/merge_requests/42"
+        );
+    }
+}

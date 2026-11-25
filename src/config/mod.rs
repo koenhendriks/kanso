@@ -56,6 +56,19 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "jira.host must start with https:// (got {host:?})"
         )));
     }
+    if config.sync.gitlab_interval_secs < 5 || config.sync.gitlab_active_interval_secs < 5 {
+        return Err(ConfigError::Invalid(
+            "sync.gitlab intervals must be at least 5 seconds".into(),
+        ));
+    }
+    let gitlab_host = config.gitlab.host.trim();
+    if !gitlab_host.is_empty()
+        && !(gitlab_host.starts_with("https://") || gitlab_host.starts_with("http://"))
+    {
+        return Err(ConfigError::Invalid(format!(
+            "gitlab.host must start with https:// (got {gitlab_host:?})"
+        )));
+    }
     if config.sync.jira_interval_secs < 10 {
         return Err(ConfigError::Invalid(
             "sync.jira_interval_secs must be at least 10".into(),

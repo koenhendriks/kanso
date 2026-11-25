@@ -191,6 +191,71 @@ impl JiraClient {
         Ok(sprints)
     }
 
+    /// Ids of the given tickets that Jira's development panel links merge
+    /// requests to.
+    pub async fn issues_with_merge_requests(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<dto::IssueId>, JiraError> {
+        let mut found = Vec::new();
+        for chunk in keys.chunks(100) {
+            let jql = format!(
+                "key in ({}) AND development[pullrequests].all > 0",
+                chunk.join(",")
+            );
+            let page: dto::IdPage = self
+                .get(
+                    "/rest/api/3/search/jql",
+                    &[
+                        ("jql", jql.as_str()),
+                        ("fields", "summary"),
+                        ("maxResults", "100"),
+                    ],
+                )
+                .await?;
+            found.extend(page.issues);
+        }
+        Ok(found)
+    }
+
+    /// The development-panel integrations that report merge requests for a
+    /// ticket, e.g. "oAuth-gitlab-jira-connect-gitlab.com".
+    pub async fn merge_request_sources(&self, issue_id: &str) -> Result<Vec<String>, JiraError> {
+        let summary: dto::DevSummary = self
+            .get(
+                "/rest/dev-status/latest/issue/summary",
+                &[("issueId", issue_id)],
+            )
+            .await?;
+        Ok(summary
+            .summary
+            .pullrequest
+            .map(|p| p.by_instance_type.into_keys().collect())
+            .unwrap_or_default())
+    }
+
+    pub async fn merge_requests(
+        &self,
+        issue_id: &str,
+        source: &str,
+    ) -> Result<Vec<dto::DevPullRequest>, JiraError> {
+        let detail: dto::DevDetail = self
+            .get(
+                "/rest/dev-status/latest/issue/detail",
+                &[
+                    ("issueId", issue_id),
+                    ("applicationType", source),
+                    ("dataType", "pullrequest"),
+                ],
+            )
+            .await?;
+        Ok(detail
+            .detail
+            .into_iter()
+            .flat_map(|d| d.pull_requests)
+            .collect())
+    }
+
     pub async fn search(&self, jql: &str) -> Result<Vec<dto::Issue>, JiraError> {
         let page_size = PAGE_SIZE.to_string();
         let mut issues = Vec::new();

@@ -6,7 +6,12 @@ use jiff::Timestamp;
 use crate::claude::Intent;
 use crate::config::RepoConfig;
 use crate::domain::filter::is_mine;
-use crate::domain::{BoardLayout, ClaudeSession, Issue, IssueKey, Me, Scope, Sprint};
+use crate::domain::link::link;
+use crate::domain::{
+    BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
+    MrId, MrState, Scope, Sprint,
+};
+use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 use crate::store::LanePrefs;
 
@@ -121,6 +126,81 @@ pub enum Mode {
     Detail,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DetailState {
+    Loading,
+    Ready(MrDetail),
+    Failed(String),
+}
+
+#[derive(Debug, Default)]
+pub struct GitlabState {
+    pub enabled: bool,
+    pub me: Option<GitlabUser>,
+    pub mrs: HashMap<MrId, MergeRequest>,
+    /// Merge requests Jira links to tickets that GitLab has not provided
+    /// (yet): state and URL only.
+    pub partial: HashMap<MrId, MergeRequest>,
+    /// From Jira's development panel, per ticket.
+    pub jira_links: HashMap<IssueKey, Vec<JiraMrRef>>,
+    /// Per ticket, its merge requests: open first, then most recent.
+    pub links: HashMap<IssueKey, Vec<MrId>>,
+    /// Review threads and failed jobs, keyed with the MR's `updated_at` at
+    /// fetch time so a changed MR is fetched again.
+    pub details: HashMap<MrId, (Timestamp, DetailState)>,
+    pub sync: SyncStatus,
+    pub warnings: Vec<String>,
+    /// Selected row in the Merge requests view.
+    pub cursor: usize,
+}
+
+impl GitlabState {
+    /// My open merge requests, then the ones waiting for my review.
+    pub fn my_lists(&self) -> (Vec<&MergeRequest>, Vec<&MergeRequest>) {
+        let mut authored: Vec<&MergeRequest> = self
+            .mrs
+            .values()
+            .filter(|mr| mr.authored_by_me && mr.state == MrState::Opened)
+            .collect();
+        let mut reviews: Vec<&MergeRequest> = self
+            .mrs
+            .values()
+            .filter(|mr| mr.review_requested && !mr.authored_by_me && mr.state == MrState::Opened)
+            .collect();
+        authored.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+        reviews.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+        (authored, reviews)
+    }
+
+    /// The row selected in the Merge requests view, in display order.
+    pub fn selected(&self) -> Option<&MergeRequest> {
+        let (authored, reviews) = self.my_lists();
+        authored.into_iter().chain(reviews).nth(self.cursor)
+    }
+
+    pub fn detail(&self, id: &MrId) -> Option<&DetailState> {
+        self.details.get(id).map(|(_, state)| state)
+    }
+
+    pub fn get(&self, id: &MrId) -> Option<&MergeRequest> {
+        self.mrs.get(id).or_else(|| self.partial.get(id))
+    }
+
+    /// Ids Jira links that GitLab should fetch even when they are in a
+    /// project Kanso does not watch.
+    pub fn jira_referenced(&self) -> Vec<MrId> {
+        let mut ids: Vec<MrId> = self
+            .jira_links
+            .values()
+            .flatten()
+            .map(|r| r.id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct SyncStatus {
     pub in_flight: bool,
@@ -208,6 +288,7 @@ pub struct State {
     pub preview: bool,
     pub detail_scroll: u16,
     pub sync: SyncStatus,
+    pub gitlab: GitlabState,
     pub repos: Vec<RepoConfig>,
     pub sessions: HashMap<IssueKey, ClaudeSession>,
     /// tmux window and pane ids that currently exist.
@@ -238,6 +319,7 @@ impl State {
             preview: false,
             detail_scroll: 0,
             sync: SyncStatus::default(),
+            gitlab: GitlabState::default(),
             repos: Vec::new(),
             sessions: HashMap::new(),
             tmux_live: HashSet::new(),
@@ -247,6 +329,19 @@ impl State {
             dirty: true,
             quit: false,
         }
+    }
+
+    /// Moves the board cursor to `key`. False when the ticket is not on the
+    /// board as currently filtered.
+    pub fn select(&mut self, key: &IssueKey) -> bool {
+        for (index, column) in self.board.columns.iter_mut().enumerate() {
+            if let Some(row) = column.keys.iter().position(|k| k == key) {
+                column.row = row;
+                self.board.col = index;
+                return true;
+            }
+        }
+        false
     }
 
     pub fn selected_issue(&self) -> Option<&Issue> {
@@ -299,8 +394,86 @@ impl State {
         }
     }
 
+    pub fn apply_gitlab(&mut self, snapshot: GitlabSnapshot) {
+        let gitlab = &mut self.gitlab;
+        gitlab.me = Some(snapshot.me);
+        gitlab.warnings = snapshot.warnings;
+        gitlab.mrs = snapshot
+            .mrs
+            .into_iter()
+            .map(|mr| (mr.id.clone(), mr))
+            .collect();
+        let mrs = &gitlab.mrs;
+        gitlab
+            .details
+            .retain(|id, (updated, _)| mrs.get(id).is_some_and(|mr| mr.updated_at == *updated));
+        let count = {
+            let (authored, reviews) = gitlab.my_lists();
+            authored.len() + reviews.len()
+        };
+        gitlab.cursor = gitlab.cursor.min(count.saturating_sub(1));
+        self.relink();
+    }
+
+    /// Links from branch and title mentions, plus the ones Jira's
+    /// development panel reports.
+    fn relink(&mut self) {
+        let known: HashSet<IssueKey> = self.issues.keys().cloned().collect();
+        let gitlab = &mut self.gitlab;
+        let mut links = link(gitlab.mrs.values(), &known);
+        gitlab.partial.clear();
+        for (key, refs) in &gitlab.jira_links {
+            if !known.contains(key) {
+                continue;
+            }
+            let ids = links.entry(key.clone()).or_default();
+            for reference in refs {
+                if !gitlab.mrs.contains_key(&reference.id)
+                    && let Some(partial) = reference.to_partial()
+                {
+                    gitlab.partial.insert(reference.id.clone(), partial);
+                }
+                if !ids.contains(&reference.id) {
+                    ids.push(reference.id.clone());
+                }
+            }
+        }
+        for ids in links.values_mut() {
+            ids.sort_by_key(|id| {
+                let mr = gitlab.mrs.get(id).or_else(|| gitlab.partial.get(id));
+                (
+                    mr.is_none_or(|mr| mr.state != MrState::Opened),
+                    std::cmp::Reverse(mr.map(|mr| mr.updated_at)),
+                )
+            });
+        }
+        gitlab.links = links;
+    }
+
+    pub fn linked_mrs(&self, key: &IssueKey) -> Vec<&MergeRequest> {
+        self.gitlab
+            .links
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.gitlab.get(id))
+            .collect()
+    }
+
+    /// The ticket a merge request belongs to, if it is on the board.
+    pub fn ticket_of(&self, mr: &MrId) -> Option<&IssueKey> {
+        self.gitlab
+            .links
+            .iter()
+            .filter(|(_, ids)| ids.contains(mr))
+            .map(|(key, _)| key)
+            .min()
+    }
+
     pub fn animating(&self) -> bool {
-        self.sync.in_flight || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
+        self.gitlab.sync.in_flight
+            || self.sync.in_flight
+            || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
     }
 
     pub fn session_is_live(&self, key: &IssueKey) -> bool {
@@ -319,6 +492,8 @@ impl State {
         self.layout = Some(snapshot.layout);
         self.sprints = snapshot.sprints;
         self.backlog = snapshot.backlog;
+        self.gitlab.jira_links = snapshot.mr_links;
+        self.relink();
         self.issues = snapshot
             .issues
             .into_iter()

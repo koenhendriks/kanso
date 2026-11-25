@@ -6,9 +6,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::theme;
+use super::{mr, theme};
 use crate::app::state::{ColumnView, Lane, LaneKind, State};
-use crate::domain::Issue;
+use crate::domain::{Issue, MergeRequest};
 
 const MIN_COLUMN_WIDTH: u16 = 24;
 const COLUMN_GAP: u16 = 1;
@@ -247,22 +247,23 @@ fn render_cards(
             frame,
             Rect { y, height, ..area },
             issue,
-            selected,
-            active,
+            (selected, active),
             session,
+            &state.linked_mrs(key),
         );
     }
     (offset > 0, offset + per_page < keys.len())
 }
 
-/// `session` is `Some(live)` when the ticket has a Claude session.
+/// `session` is `Some(live)` when the ticket has a Claude session. The
+/// bottom border shows the most relevant merge request next to the assignee.
 fn render_card(
     frame: &mut Frame,
     area: Rect,
     issue: &Issue,
-    selected: bool,
-    active_column: bool,
+    (selected, active_column): (bool, bool),
     session: Option<bool>,
+    mrs: &[&MergeRequest],
 ) {
     let focused = selected && active_column;
     let border = if focused {
@@ -303,9 +304,7 @@ fn render_card(
             ))
             .right_aligned(),
         )
-        .title_bottom(
-            Line::from(Span::styled(format!(" {assignee} "), theme::muted())).right_aligned(),
-        );
+        .title_bottom(card_footer(mrs, &assignee).right_aligned());
     if let Some(live) = session {
         let style = if live {
             theme::bold().fg(theme::accent())
@@ -323,6 +322,19 @@ fn render_card(
             .block(block),
         area,
     );
+}
+
+fn card_footer(mrs: &[&MergeRequest], assignee: &str) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    if let Some(first) = mrs.first() {
+        spans.extend(mr::badge(first));
+        if mrs.len() > 1 {
+            spans.push(Span::styled(format!(" +{}", mrs.len() - 1), theme::muted()));
+        }
+        spans.push(Span::styled(" · ", theme::muted()));
+    }
+    spans.push(Span::styled(format!("{assignee} "), theme::muted()));
+    Line::from(spans)
 }
 
 fn render_placeholder(frame: &mut Frame, area: Rect, state: &State) {

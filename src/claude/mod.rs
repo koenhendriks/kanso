@@ -8,8 +8,9 @@ use jiff::Timestamp;
 
 use crate::config::{ClaudeConfig, RepoConfig, WorktreeConfig, expand_tilde};
 use crate::domain::repo::branch_name;
-use crate::domain::{ClaudeSession, Issue};
+use crate::domain::{ClaudeSession, Issue, MergeRequest, MrDetail, MrState};
 use crate::git::{self, Workspace};
+use crate::gitlab::{self, GitlabClient};
 use launch::{LaunchSpec, Launcher, SessionMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,9 @@ pub struct Request {
     pub intent: Intent,
     pub previous: Option<ClaudeSession>,
     pub launcher: Launcher,
+    /// The ticket's merge requests, open first.
+    pub mrs: Vec<MergeRequest>,
+    pub gitlab: Option<GitlabClient>,
 }
 
 #[derive(Debug)]
@@ -57,8 +61,15 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Focused);
     }
 
+    // Reviewers comment on the MR's branch, so that is the one to work on.
+    let open_mr_branch = req
+        .mrs
+        .iter()
+        .find(|mr| mr.state == MrState::Opened)
+        .map(|mr| mr.source_branch.clone());
     let branch = previous
         .and_then(|s| s.branch.clone())
+        .or(open_mr_branch)
         .unwrap_or_else(|| branch_name(&req.worktree.branch_template, &req.issue));
     let worktree_root = Some(req.worktree.root.trim())
         .filter(|r| !r.is_empty())
@@ -78,7 +89,22 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Worktree(workspace));
     }
 
-    let context_file = write_context(&req.sessions_dir, &req.issue, &req.claude)
+    let mut mrs = Vec::new();
+    for mr in &req.mrs {
+        let detail = match (&req.gitlab, mr.state, mr.partial) {
+            (Some(client), MrState::Opened, false) => {
+                log(format!(
+                    "Reading review threads of {} {}",
+                    mr.project,
+                    mr.reference()
+                ));
+                gitlab::fetch_detail(client, mr).await.ok()
+            }
+            _ => None,
+        };
+        mrs.push((mr.clone(), detail));
+    }
+    let context_file = write_context(&req.sessions_dir, &req.issue, &mrs, &req.claude)
         .await
         .map_err(|e| format!("could not write ticket context: {e}"))?;
 
@@ -119,12 +145,17 @@ pub fn context_path(sessions_dir: &Path, issue: &Issue) -> PathBuf {
 async fn write_context(
     sessions_dir: &Path,
     issue: &Issue,
+    mrs: &[(MergeRequest, Option<MrDetail>)],
     config: &ClaudeConfig,
 ) -> std::io::Result<PathBuf> {
     let path = context_path(sessions_dir, issue);
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    tokio::fs::write(&path, context::build(issue, config.context_budget_chars)).await?;
+    tokio::fs::write(
+        &path,
+        context::build(issue, mrs, config.context_budget_chars),
+    )
+    .await?;
     Ok(path)
 }

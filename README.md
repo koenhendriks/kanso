@@ -8,7 +8,8 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 
 - Milestone 1, read-only Jira board with local cache: done
 - Milestone 2, Claude Code launcher with git worktrees: done
-- Next: GitLab merge requests, ticket transitions, settings screen, notifications
+- Milestone 3, GitLab merge requests: done
+- Next: ticket transitions, in-app chat with Claude, settings screen, notifications
 
 ## Getting started
 
@@ -51,6 +52,25 @@ Each team also keeps an inactive sprint as its backlog ("Otter Backlog"). Its ti
 
 The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers which ones you folded.
 
+## Merge requests
+
+With GitLab connected (the setup asks once; it prefills the host from your repo's remote and reuses `glab`'s token), every card shows its merge request on the bottom border, next to the assignee:
+
+```
+╰──────── !482 ✓ 1/2 ✎2 · KH ╯
+```
+
+`!482` is the merge request, then the pipeline (`✓` passed, `✗` failed, `●` running, `○` pending), approvals given/required, and unresolved review threads (`✎`). `draft` and `⚠` (conflicts) appear when they apply; `+1` means the ticket has more merge requests. Merged and closed ones say so.
+
+A ticket's merge requests come from two places: Jira's development panel (the GitLab for Jira integration), and branches or titles that mention the ticket key. Merge requests Jira links in projects Kanso does not watch are fetched as well.
+
+- The ticket detail lists each merge request with its open review threads (file and line) and failed jobs.
+- `O` opens the ticket's merge request in the browser.
+- Alt+2 lists your open merge requests and the ones waiting for your review; `⏎` jumps to the ticket, `o` opens the merge request.
+- `c` starts Claude on the merge request's branch and puts the review threads and failed jobs in its context.
+
+GitLab is polled every 30 seconds, every 10 while a pipeline you are watching runs.
+
 ## Colors
 
 On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and follows theme switches while it runs. Elsewhere it uses your terminal's colors, so it matches whatever terminal theme you have. Set `theme = "terminal"` under `[ui]` to always use the terminal's colors.
@@ -70,7 +90,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `r` | refresh now |
 | `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
-| `o` | open the ticket in the browser |
+| `o` / `O` | open the ticket / its merge request in the browser |
 | `q`, `Ctrl-c` | quit |
 
 ## Claude Code sessions

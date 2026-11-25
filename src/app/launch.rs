@@ -77,11 +77,13 @@ fn launch(state: &mut State, key: IssueKey, repo: String, intent: Intent) -> Vec
         Intent::Claude { resume: true } => state.sessions.get(&key).cloned().map(Box::new),
         _ => None,
     };
+    let mrs = state.linked_mrs(&key).into_iter().cloned().collect();
     vec![Cmd::Launch {
         issue: Box::new(issue),
         repo,
         intent,
         previous,
+        mrs,
     }]
 }
 
@@ -322,6 +324,7 @@ mod tests {
             issues: vec![issue("KAN-1", "1", 0)],
             sprints: vec![],
             backlog: None,
+            mr_links: Default::default(),
         });
         state
     }

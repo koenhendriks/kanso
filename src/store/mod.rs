@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::domain::{BoardLayout, ClaudeSession, Issue, Me, Sprint};
+use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
 /// Bump when the cached JSON shapes change incompatibly. Cache tables are
@@ -118,6 +119,7 @@ impl Store {
                 // Absent in caches written before sprints were tracked.
                 let sprints = kv_get::<Vec<Sprint>>(conn, "jira.sprints")?.unwrap_or_default();
                 let backlog = kv_get::<Option<Sprint>>(conn, "jira.backlog")?.flatten();
+                let mr_links = kv_get(conn, "jira.mr_links")?.unwrap_or_default();
                 Ok::<_, StoreError>(Some(CachedBoard {
                     snapshot: JiraSnapshot {
                         me,
@@ -125,6 +127,7 @@ impl Store {
                         issues,
                         sprints,
                         backlog,
+                        mr_links,
                     },
                     fetched_at,
                 }))
@@ -153,6 +156,7 @@ impl Store {
                 kv_set(&tx, "jira.layout", &snapshot.layout)?;
                 kv_set(&tx, "jira.sprints", &snapshot.sprints)?;
                 kv_set(&tx, "jira.backlog", &snapshot.backlog)?;
+                kv_set(&tx, "jira.mr_links", &snapshot.mr_links)?;
                 kv_set(&tx, "jira.fetched_at", &fetched_at)?;
                 tx.commit()?;
                 Ok::<_, StoreError>(())
@@ -196,6 +200,34 @@ impl Store {
                     params![session.key.0, serde_json::to_string(&session)?],
                 )?;
                 Ok::<_, StoreError>(())
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+impl Store {
+    pub async fn load_gitlab(&self) -> Result<Option<(GitlabSnapshot, Timestamp)>, StoreError> {
+        let cached = self
+            .conn
+            .call(|conn| {
+                let snapshot = kv_get::<GitlabSnapshot>(conn, "gitlab.snapshot")?;
+                let at = kv_get::<Timestamp>(conn, "gitlab.fetched_at")?;
+                Ok::<_, StoreError>(snapshot.zip(at))
+            })
+            .await?;
+        Ok(cached)
+    }
+
+    pub async fn save_gitlab(
+        &self,
+        snapshot: GitlabSnapshot,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| {
+                kv_set(conn, "gitlab.snapshot", &snapshot)?;
+                kv_set(conn, "gitlab.fetched_at", &at)
             })
             .await?;
         Ok(())
@@ -268,6 +300,7 @@ mod tests {
                 .collect(),
             sprints: vec![],
             backlog: None,
+            mr_links: Default::default(),
         }
     }
 

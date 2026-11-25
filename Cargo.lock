@@ -1555,6 +1555,7 @@ dependencies = [
  "open",
  "pretty_assertions",
  "ratatui",
+ "regex",
  "reqwest",
  "rusqlite",
  "secrecy",

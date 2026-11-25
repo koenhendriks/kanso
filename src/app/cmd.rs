@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::msg::{LaunchEvent, Msg};
@@ -11,6 +11,8 @@ use crate::claude::launch::{LaunchSpec, Launcher};
 use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig};
 use crate::domain::{ClaudeSession, Issue};
+use crate::domain::{MergeRequest, MrId};
+use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
 use crate::jira::JiraSnapshot;
 use crate::store::{LanePrefs, Store};
 
@@ -26,6 +28,7 @@ pub enum Cmd {
         repo: String,
         intent: Intent,
         previous: Option<Box<ClaudeSession>>,
+        mrs: Vec<MergeRequest>,
     },
     CancelLaunch,
     /// Handled by the app loop itself, which owns the terminal.
@@ -38,22 +41,32 @@ pub enum Cmd {
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
     SaveLanePrefs(LanePrefs),
+    SaveGitlab {
+        snapshot: Box<GitlabSnapshot>,
+        at: Timestamp,
+    },
+    FetchMrDetail(Box<MergeRequest>),
+    /// Tells the GitLab sync which Jira-linked merge requests to fetch.
+    WatchMrs(Vec<MrId>),
 }
 
 pub struct Executor {
     pub store: Option<Store>,
-    pub refresh: Arc<Notify>,
+    /// One per sync task; `r` wakes them all.
+    pub refresh: Vec<Arc<Notify>>,
     pub config: Arc<Config>,
     pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub tx: UnboundedSender<Msg>,
     pub launch_task: Option<JoinHandle<()>>,
+    pub gitlab: Option<GitlabClient>,
+    pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
 }
 
 impl Executor {
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
-            Cmd::Refresh => self.refresh.notify_one(),
+            Cmd::Refresh => self.refresh.iter().for_each(|r| r.notify_one()),
             Cmd::SaveBoard { snapshot, at } => {
                 let Some(store) = self.store.clone() else {
                     return;
@@ -79,7 +92,8 @@ impl Executor {
                 repo,
                 intent,
                 previous,
-            } => self.launch(*issue, &repo, intent, previous.map(|p| *p)),
+                mrs,
+            } => self.launch(*issue, &repo, intent, previous.map(|p| *p), mrs),
             Cmd::CancelLaunch => {
                 // kill_on_drop on every child means aborting also stops git.
                 if let Some(task) = self.launch_task.take() {
@@ -102,6 +116,40 @@ impl Executor {
             Cmd::OpenUrl(url) => {
                 if let Err(err) = open::that_detached(&url) {
                     tracing::warn!(%err, url, "could not open browser");
+                }
+            }
+            Cmd::SaveGitlab { snapshot, at } => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_gitlab(*snapshot, at).await {
+                        tracing::warn!(%err, "could not write GitLab cache");
+                    }
+                });
+            }
+            Cmd::FetchMrDetail(mr) => {
+                let Some(client) = self.gitlab.clone() else {
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let result = gitlab::fetch_detail(&client, &mr)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::MrDetail {
+                        id: mr.id.clone(),
+                        result,
+                    });
+                });
+            }
+            Cmd::WatchMrs(ids) => {
+                if let Some(sender) = &self.referenced_mrs {
+                    sender.send_if_modified(|current| {
+                        let changed = *current != ids;
+                        *current = ids;
+                        changed
+                    });
                 }
             }
             Cmd::SaveLanePrefs(prefs) => {
@@ -149,6 +197,7 @@ impl Executor {
         repo: &str,
         intent: Intent,
         previous: Option<ClaudeSession>,
+        mrs: Vec<MergeRequest>,
     ) {
         let tx = self.tx.clone();
         let Some(repo) = self.config.repos.iter().find(|r| r.name == repo).cloned() else {
@@ -166,6 +215,8 @@ impl Executor {
             intent,
             previous,
             launcher: Launcher::resolve(self.config.claude.launcher, tmux::in_tmux()),
+            mrs,
+            gitlab: self.gitlab.clone(),
         };
         if let Some(task) = self.launch_task.take() {
             task.abort();

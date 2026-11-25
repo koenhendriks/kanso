@@ -1,9 +1,20 @@
 use std::fmt::Write;
 
-use crate::domain::Issue;
+use crate::domain::{Issue, MergeRequest, MrDetail, MrState};
 
 /// The ticket as Markdown, passed to Claude as extra system prompt.
-pub fn build(issue: &Issue, budget_chars: usize) -> String {
+/// Per review thread, so one long comment cannot crowd out the rest.
+const THREAD_CHARS: usize = 600;
+const MAX_THREADS: usize = 30;
+
+/// The ticket and its merge requests as Markdown, passed to Claude as
+/// extra system prompt. Review feedback comes before the description so
+/// that truncating to the budget cuts the description, not the feedback.
+pub fn build(
+    issue: &Issue,
+    mrs: &[(MergeRequest, Option<MrDetail>)],
+    budget_chars: usize,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {}: {}", issue.key, issue.summary);
     let _ = writeln!(out);
@@ -31,6 +42,9 @@ pub fn build(issue: &Issue, budget_chars: usize) -> String {
     }
     let _ = writeln!(out, "Jira: {}", issue.url);
     let _ = writeln!(out);
+    for (mr, detail) in mrs {
+        write_merge_request(&mut out, mr, detail.as_ref());
+    }
     let _ = writeln!(out, "## Description");
     let _ = writeln!(out);
 
@@ -42,6 +56,81 @@ pub fn build(issue: &Issue, budget_chars: usize) -> String {
         let _ = writeln!(out, "{}", truncate(description, remaining, &issue.url));
     }
     out
+}
+
+fn write_merge_request(out: &mut String, mr: &MergeRequest, detail: Option<&MrDetail>) {
+    let state = match mr.state {
+        MrState::Opened if mr.draft => "draft",
+        MrState::Opened => "open",
+        MrState::Merged => "merged",
+        MrState::Closed => "closed",
+    };
+    let _ = writeln!(
+        out,
+        "## Merge request {} ({state}): {}",
+        mr.reference(),
+        mr.title
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Project: {} · Branch: {}",
+        mr.project, mr.source_branch
+    );
+    let _ = writeln!(out, "URL: {}", mr.web_url);
+    if mr.state == MrState::Opened && !mr.partial {
+        let mut facts = Vec::new();
+        if let Some(pipeline) = mr.pipeline {
+            facts.push(format!("pipeline {}", pipeline.label()));
+        }
+        if let Some((given, required)) = mr.approvals() {
+            facts.push(format!("approvals {given}/{required}"));
+        }
+        if mr.unresolved_threads > 0 {
+            facts.push(format!(
+                "{} unresolved review threads",
+                mr.unresolved_threads
+            ));
+        }
+        if mr.conflicts {
+            facts.push("has merge conflicts".into());
+        }
+        if !facts.is_empty() {
+            let _ = writeln!(out, "Status: {}", facts.join(" · "));
+        }
+    }
+    let _ = writeln!(out);
+    let Some(detail) = detail else {
+        return;
+    };
+    if !detail.threads.is_empty() {
+        let _ = writeln!(out, "### Unresolved review threads");
+        let _ = writeln!(out);
+        for thread in detail.threads.iter().take(MAX_THREADS) {
+            let location = thread
+                .location
+                .as_deref()
+                .map(|l| format!(" on `{l}`"))
+                .unwrap_or_default();
+            let body: String = thread.body.chars().take(THREAD_CHARS).collect();
+            let body = body.trim().replace('\n', "\n  ");
+            let _ = writeln!(out, "- {}{location}: {body}", thread.author);
+        }
+        let _ = writeln!(out);
+    }
+    if !detail.failed_jobs.is_empty() {
+        let _ = writeln!(out, "### Failed pipeline jobs");
+        let _ = writeln!(out);
+        for job in &detail.failed_jobs {
+            let link = job
+                .web_url
+                .as_deref()
+                .map(|u| format!(" ({u})"))
+                .unwrap_or_default();
+            let _ = writeln!(out, "- {} in stage {}{link}", job.name, job.stage);
+        }
+        let _ = writeln!(out);
+    }
 }
 
 fn truncate(text: &str, max_chars: usize, url: &str) -> String {
@@ -72,19 +161,53 @@ mod tests {
         ticket.labels = vec!["billing".into()];
         ticket.description_md =
             "Finance needs a CSV.\n\n## Acceptance criteria\n\n- has headers".into();
-        assert_snapshot!(build(&ticket, 10_000));
+        assert_snapshot!(build(&ticket, &[], 10_000));
     }
 
     #[test]
     fn long_descriptions_are_cut_at_a_paragraph() {
         let mut ticket = issue("KAN-8", "1", 0);
         ticket.description_md = format!("{}\n\n{}", "a".repeat(150), "b".repeat(500));
-        let context = build(&ticket, 400);
+        let context = build(&ticket, &[], 400);
         assert!(context.contains(&"a".repeat(150)));
         assert!(!context.contains("bb"));
         assert!(
             context
                 .contains("[Truncated. Full ticket: https://example.atlassian.net/browse/KAN-8]")
+        );
+    }
+
+    #[test]
+    fn merge_request_feedback_comes_before_the_description() {
+        use crate::domain::PipelineStatus;
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{FailedJob, ReviewThread};
+
+        let mut ticket = issue("KAN-9", "1", 0);
+        ticket.summary = "Add CSV export".into();
+        ticket.description_md = "x".repeat(5000);
+        let mut open = mr(482, "KAN-9-add-csv-export", "Add CSV export");
+        open.pipeline = Some(PipelineStatus::Failed);
+        open.approved_by = vec!["ada".into()];
+        open.approvals_left = 1;
+        open.unresolved_threads = 1;
+        let detail = MrDetail {
+            threads: vec![ReviewThread {
+                author: "Ada".into(),
+                location: Some("app/Export.php:41".into()),
+                body: "This loads every invoice into memory.\nStream it instead.".into(),
+            }],
+            failed_jobs: vec![FailedJob {
+                name: "phpunit".into(),
+                stage: "test".into(),
+                web_url: None,
+            }],
+        };
+        let context = build(&ticket, &[(open, Some(detail))], 1200);
+        assert_snapshot!(context);
+        assert!(
+            context.contains("[Truncated."),
+            "the description gave way, not the feedback"
         );
     }
 }

@@ -1,10 +1,11 @@
 use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
-use super::msg::{Msg, SyncEvent};
-use super::state::{LaneKind, Modal, Mode, Notice, State, View};
+use super::msg::{GitlabEvent, Msg, SyncEvent};
+use super::state::{DetailState, LaneKind, Modal, Mode, Notice, State, View};
 use crate::claude::Intent;
 use crate::domain::Scope;
+use crate::domain::{MergeRequest, MrState};
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
@@ -56,6 +57,21 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             sync(state, event)
         }
+        Msg::Gitlab(event) => {
+            state.dirty = true;
+            gitlab_event(state, event)
+        }
+        Msg::MrDetail { id, result } => {
+            state.dirty = true;
+            if let Some(mr) = state.gitlab.mrs.get(&id) {
+                let detail = match result {
+                    Ok(detail) => DetailState::Ready(detail),
+                    Err(error) => DetailState::Failed(error),
+                };
+                state.gitlab.details.insert(id, (mr.updated_at, detail));
+            }
+            vec![]
+        }
         Msg::Launch(event) => {
             state.dirty = true;
             launch::event(state, event)
@@ -86,11 +102,27 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         return vec![];
     }
+    if state.view == View::MergeRequests {
+        return mr_view(state, action);
+    }
     match (state.mode, action) {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
         (_, Action::Claude) => return launch::start(state, Intent::Claude { resume: false }),
         (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly),
+        (_, Action::OpenMr) => {
+            let url = state
+                .board
+                .selected_key()
+                .and_then(|key| state.linked_mrs(key).first().map(|mr| mr.web_url.clone()));
+            return match url {
+                Some(url) => vec![Cmd::OpenUrl(url)],
+                None => {
+                    state.notice = Some(Notice::info("This ticket has no merge request"));
+                    vec![]
+                }
+            };
+        }
         (_, Action::OpenInBrowser) => {
             return state
                 .selected_issue()
@@ -117,6 +149,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             if state.selected_issue().is_some() {
                 state.mode = Mode::Detail;
                 state.detail_scroll = 0;
+                return fetch_details(state);
             }
         }
         (Mode::Board, Action::Back) => state.preview = false,
@@ -185,6 +218,101 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     vec![]
 }
 
+/// Fetches review threads and failed jobs for the open merge requests of
+/// the selected ticket that are not already loaded.
+fn fetch_details(state: &mut State) -> Vec<Cmd> {
+    let Some(key) = state.board.selected_key().cloned() else {
+        return vec![];
+    };
+    let wanted: Vec<MergeRequest> = state
+        .linked_mrs(&key)
+        .into_iter()
+        .filter(|mr| mr.state == MrState::Opened && !state.gitlab.details.contains_key(&mr.id))
+        .cloned()
+        .collect();
+    wanted
+        .into_iter()
+        .map(|mr| {
+            state
+                .gitlab
+                .details
+                .insert(mr.id.clone(), (mr.updated_at, DetailState::Loading));
+            Cmd::FetchMrDetail(Box::new(mr))
+        })
+        .collect()
+}
+
+fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
+    let count = {
+        let (authored, reviews) = state.gitlab.my_lists();
+        authored.len() + reviews.len()
+    };
+    let last = count.saturating_sub(1);
+    let gitlab = &mut state.gitlab;
+    match action {
+        Action::Quit => state.quit = true,
+        Action::Refresh => return vec![Cmd::Refresh],
+        Action::Down => gitlab.cursor = (gitlab.cursor + 1).min(last),
+        Action::Up => gitlab.cursor = gitlab.cursor.saturating_sub(1),
+        Action::Top => gitlab.cursor = 0,
+        Action::Bottom => gitlab.cursor = last,
+        Action::OpenInBrowser => {
+            if let Some(mr) = gitlab.selected() {
+                return vec![Cmd::OpenUrl(mr.web_url.clone())];
+            }
+        }
+        Action::Open => {
+            let Some(mr) = gitlab.selected().map(|mr| mr.id.clone()) else {
+                return vec![];
+            };
+            match state.ticket_of(&mr).cloned() {
+                Some(key) if state.select(&key) => {
+                    state.view = View::Board;
+                    state.mode = Mode::Detail;
+                    state.detail_scroll = 0;
+                    return fetch_details(state);
+                }
+                Some(key) => {
+                    state.notice = Some(Notice::info(format!(
+                        "{key} is not on the board with the current filters (m, S)"
+                    )));
+                }
+                None => {
+                    state.notice = Some(Notice::info(
+                        "No ticket on the board mentions this merge request",
+                    ));
+                }
+            }
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
+    let gitlab = &mut state.gitlab;
+    match event {
+        GitlabEvent::Started => gitlab.sync.in_flight = true,
+        GitlabEvent::Failed { error, retry_in } => {
+            gitlab.sync.in_flight = false;
+            gitlab.sync.error = Some(format!("{error} (retry in {}s)", retry_in.as_secs()));
+        }
+        GitlabEvent::Finished { snapshot, at } => {
+            gitlab.sync.in_flight = false;
+            gitlab.sync.error = None;
+            gitlab.sync.last_ok = Some(at);
+            gitlab.sync.from_cache = false;
+            state.apply_gitlab((*snapshot).clone());
+            let mut cmds = vec![Cmd::SaveGitlab { snapshot, at }];
+            if state.view == View::Board && state.mode == Mode::Detail {
+                cmds.extend(fetch_details(state));
+            }
+            return cmds;
+        }
+    }
+    vec![]
+}
+
 fn move_row(state: &mut State, f: impl Fn(usize, usize) -> usize) {
     let col = state.board.col;
     if let Some(column) = state.board.columns.get_mut(col)
@@ -195,10 +323,19 @@ fn move_row(state: &mut State, f: impl Fn(usize, usize) -> usize) {
 }
 
 fn scroll_detail(state: &mut State, by: u16) {
-    let max = state
-        .selected_issue()
-        .map(|i| i.description_md.lines().count() + DETAIL_HEADER_LINES)
-        .unwrap_or(0);
+    let Some(issue) = state.selected_issue() else {
+        return;
+    };
+    // An upper bound is enough: the view clamps what it actually draws.
+    let mr_lines: usize = state
+        .linked_mrs(&issue.key)
+        .iter()
+        .map(|mr| match state.gitlab.detail(&mr.id) {
+            Some(DetailState::Ready(d)) => 3 + d.threads.len() + d.failed_jobs.len(),
+            _ => 4,
+        })
+        .sum();
+    let max = issue.description_md.lines().count() + DETAIL_HEADER_LINES + mr_lines;
     let max = u16::try_from(max).unwrap_or(u16::MAX);
     state.detail_scroll = state.detail_scroll.saturating_add(by).min(max);
 }
@@ -218,7 +355,10 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             if state.mode == Mode::Detail && state.selected_issue().is_none() {
                 state.mode = Mode::Board;
             }
-            vec![Cmd::SaveBoard { snapshot, at }]
+            vec![
+                Cmd::SaveBoard { snapshot, at },
+                Cmd::WatchMrs(state.gitlab.jira_referenced()),
+            ]
         }
         SyncEvent::Failed { error, retry_in } => {
             state.sync.in_flight = false;
@@ -257,6 +397,7 @@ mod tests {
                 issues,
                 sprints: vec![],
                 backlog: None,
+                mr_links: Default::default(),
             }),
             at: Timestamp::UNIX_EPOCH,
         })
@@ -384,7 +525,10 @@ mod tests {
         assert!(state.sync.in_flight);
 
         let cmds = update(&mut state, snapshot(vec![issue("A-1", "1", 0)]));
-        assert!(matches!(cmds.as_slice(), [Cmd::SaveBoard { .. }]));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveBoard { .. }, Cmd::WatchMrs(_)]
+        ));
         assert!(!state.sync.in_flight);
 
         update(
@@ -450,6 +594,7 @@ mod tests {
                         },
                     ],
                     backlog: None,
+                    mr_links: Default::default(),
                 }),
                 at: Timestamp::UNIX_EPOCH,
             }),
@@ -556,6 +701,7 @@ mod tests {
                         name: "Otter Sprint 42".into(),
                     }],
                     backlog: Some(backlog),
+                    mr_links: Default::default(),
                 }),
                 at: Timestamp::UNIX_EPOCH,
             }),
@@ -656,5 +802,156 @@ mod tests {
             assert_eq!(View::from_number(i + 1), Some(*view));
         }
         assert_eq!(View::from_number(0), None);
+    }
+
+    fn gitlab_snapshot(mrs: Vec<crate::domain::MergeRequest>) -> Msg {
+        Msg::Gitlab(GitlabEvent::Finished {
+            snapshot: Box::new(crate::gitlab::GitlabSnapshot {
+                me: crate::domain::GitlabUser {
+                    username: "me".into(),
+                    name: "Me".into(),
+                },
+                mrs,
+                warnings: vec![],
+            }),
+            at: Timestamp::UNIX_EPOCH,
+        })
+    }
+
+    fn jira_ref(id: &str, state: crate::domain::MrState) -> crate::domain::JiraMrRef {
+        crate::domain::JiraMrRef {
+            id: crate::domain::MrId(id.into()),
+            title: "From Jira".into(),
+            url: format!("https://git.example.com/{id}"),
+            state,
+            branch: "whatever".into(),
+        }
+    }
+
+    fn kan_board() -> State {
+        let mut state = State::new(Scope::All);
+        update(
+            &mut state,
+            snapshot(vec![
+                issue("KAN-1", "1", 0),
+                issue("KAN-2", "1", 1),
+                issue("KAN-3", "1", 2),
+            ]),
+        );
+        state
+    }
+
+    #[test]
+    fn links_combine_branch_mentions_and_jira_development_panel() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::{MrId, MrState};
+
+        let mut state = kan_board();
+        let mut with_links = JiraSnapshot {
+            me: Me {
+                account_id: "me".into(),
+                display_name: "Me".into(),
+            },
+            layout: layout(),
+            issues: vec![issue("KAN-1", "1", 0), issue("KAN-2", "1", 1)],
+            sprints: vec![],
+            backlog: None,
+            mr_links: Default::default(),
+        };
+        with_links.mr_links.insert(
+            "KAN-1".into(),
+            vec![
+                jira_ref("other/project!7", MrState::Opened),
+                jira_ref("group/api!3", MrState::Opened),
+            ],
+        );
+        let cmds = update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(with_links),
+                at: Timestamp::UNIX_EPOCH,
+            }),
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::WatchMrs(ids) if ids.len() == 2))
+        );
+
+        // GitLab knows group/api!3 (linked by Jira) and !4 (branch mentions A-1).
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                mr(3, "unrelated", "Refactor"),
+                mr(4, "KAN-1-export", "Export"),
+            ]),
+        );
+        let linked: Vec<(String, bool)> = state
+            .linked_mrs(&"KAN-1".into())
+            .iter()
+            .map(|mr| (mr.id.0.clone(), mr.partial))
+            .collect();
+        assert_eq!(
+            linked,
+            [
+                ("group/api!4".to_owned(), false),
+                ("group/api!3".to_owned(), false),
+                ("other/project!7".to_owned(), true),
+            ],
+            "full GitLab data replaces Jira stubs; open and recent first"
+        );
+        assert!(state.linked_mrs(&"KAN-2".into()).is_empty());
+        assert_eq!(
+            state.ticket_of(&MrId("group/api!4".into())),
+            Some(&"KAN-1".into())
+        );
+    }
+
+    #[test]
+    fn opening_a_ticket_fetches_review_threads_once() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        let cmds = update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 4));
+
+        update(&mut state, key('q'));
+        let again = update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert!(again.is_empty(), "already loading or loaded");
+    }
+
+    #[test]
+    fn merge_request_view_jumps_to_the_linked_ticket() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let mut review = mr(9, "KAN-3-fix", "Fix");
+        review.authored_by_me = false;
+        review.review_requested = true;
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-2-export", "Export"), review]),
+        );
+        update(&mut state, alt('2'));
+        update(&mut state, key('j'));
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
+
+        let cmds = update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert_eq!(state.view, View::Board);
+        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(selected(&state), Some("KAN-3"));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(_)]));
     }
 }

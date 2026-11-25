@@ -3,6 +3,7 @@ mod detail;
 pub mod input;
 mod merge_requests;
 mod modal;
+mod mr;
 mod statusbar;
 pub mod theme;
 mod titlebar;
@@ -25,24 +26,39 @@ pub fn view(frame: &mut Frame, state: &State) {
     titlebar::render(frame, title, state);
     match state.view {
         View::Board => board_view(frame, main, state),
-        View::MergeRequests => merge_requests::render(frame, main),
+        View::MergeRequests => merge_requests::render(frame, main, state),
     }
     statusbar::render(frame, status, state);
     modal::render(frame, state);
 }
 
+fn linked<'a>(state: &'a State, issue: &crate::domain::Issue) -> Vec<detail::LinkedMr<'a>> {
+    state
+        .linked_mrs(&issue.key)
+        .into_iter()
+        .map(|mr| (mr, state.gitlab.detail(&mr.id)))
+        .collect()
+}
+
 fn board_view(frame: &mut Frame, main: ratatui::layout::Rect, state: &State) {
     match (state.mode, state.selected_issue()) {
-        (Mode::Detail, Some(issue)) => {
-            detail::render(frame, main, issue, state.detail_scroll, true)
-        }
+        (Mode::Detail, Some(issue)) => detail::render(
+            frame,
+            main,
+            issue,
+            &linked(state, issue),
+            state.detail_scroll,
+            true,
+        ),
         _ if state.preview => {
             let [board_area, preview_area] =
                 Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)])
                     .areas(main);
             board::render(frame, board_area, state);
             match state.selected_issue() {
-                Some(issue) => detail::render(frame, preview_area, issue, 0, false),
+                Some(issue) => {
+                    detail::render(frame, preview_area, issue, &linked(state, issue), 0, false)
+                }
                 None => detail::render_empty(frame, preview_area),
             }
         }
@@ -91,6 +107,7 @@ mod tests {
                     issues,
                     sprints: vec![],
                     backlog: None,
+                    mr_links: Default::default(),
                 }),
                 at: Timestamp::from_second(1_700_000_000).unwrap(),
             }),
@@ -161,6 +178,71 @@ mod tests {
         let mut state = state();
         state.view = View::MergeRequests;
         assert_snapshot!(render(&state, 90, 12));
+    }
+
+    fn with_merge_requests(mut state: State) -> State {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{FailedJob, ReviewThread};
+        use crate::domain::{MrDetail, PipelineStatus};
+
+        let mut export = mr(482, "KAN-1-export", "Export invoices as CSV");
+        export.pipeline = Some(PipelineStatus::Success);
+        export.approved_by = vec!["ada".into()];
+        export.approvals_left = 1;
+        export.unresolved_threads = 2;
+        let mut review = mr(77, "KAN-4-fix", "Fix rounding");
+        review.authored_by_me = false;
+        review.review_requested = true;
+        review.pipeline = Some(PipelineStatus::Running);
+        review.author.name = "Grace".into();
+        state.apply_gitlab(crate::gitlab::GitlabSnapshot {
+            me: crate::domain::GitlabUser {
+                username: "me".into(),
+                name: "Me".into(),
+            },
+            mrs: vec![export.clone(), review],
+            warnings: vec![],
+        });
+        state.gitlab.enabled = true;
+        state.gitlab.details.insert(
+            export.id.clone(),
+            (
+                export.updated_at,
+                crate::app::state::DetailState::Ready(MrDetail {
+                    threads: vec![ReviewThread {
+                        author: "Ada".into(),
+                        location: Some("app/Export.php:41".into()),
+                        body: "This loads every invoice into memory.".into(),
+                    }],
+                    failed_jobs: vec![FailedJob {
+                        name: "phpstan".into(),
+                        stage: "lint".into(),
+                        web_url: None,
+                    }],
+                }),
+            ),
+        );
+        state
+    }
+
+    #[test]
+    fn card_shows_merge_request_badge_next_to_assignee() {
+        let state = with_merge_requests(state());
+        assert_snapshot!(render(&state, 110, 12));
+    }
+
+    #[test]
+    fn detail_lists_merge_request_threads_and_failed_jobs() {
+        let mut state = with_merge_requests(state());
+        state.mode = Mode::Detail;
+        assert_snapshot!(render(&state, 90, 22));
+    }
+
+    #[test]
+    fn merge_requests_view_lists_mine_and_reviews() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        assert_snapshot!(render(&state, 100, 14));
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! user pick a board from the list Jira returns, and writes each completed
 //! step to the config file straight away so quitting halfway keeps progress.
 
+mod gitlab;
 mod view;
 
 use std::time::Duration;
@@ -20,6 +21,7 @@ use crate::jira::dto::Board;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
 use crate::term::{input::InputTask, tui};
 use crate::ui;
+use gitlab::{GITLAB_FIELDS, GitlabField, GitlabForm};
 
 const TOKEN_ENV: &str = "KANSO_JIRA_TOKEN";
 
@@ -36,6 +38,7 @@ enum Step {
     Team,
     Backlog,
     Repo,
+    Gitlab,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +173,7 @@ enum Event {
     Connected(Result<(JiraClient, String), String>),
     Boards(Result<Vec<Board>, String>),
     Sprints(Result<Vec<String>, String>),
+    GitlabConnected(Result<String, String>),
     FutureSprints(Result<Vec<String>, String>),
 }
 
@@ -187,6 +191,7 @@ struct Wizard {
     team: TeamForm,
     backlog: BacklogPicker,
     repo: RepoForm,
+    gitlab: GitlabForm,
     client: Option<JiraClient>,
     signed_in_as: Option<String>,
     busy: Option<&'static str>,
@@ -282,6 +287,9 @@ impl Wizard {
         if missing.repos {
             steps.push(Step::Repo);
         }
+        if missing.gitlab {
+            steps.push(Step::Gitlab);
+        }
 
         let mut wizard = Self {
             step: steps.first().copied().unwrap_or(Step::Repo),
@@ -311,6 +319,14 @@ impl Wizard {
                 path: Input::default(),
                 error: None,
             },
+            gitlab: GitlabForm::new(
+                doc.str("gitlab", "host")
+                    .map(str::to_owned)
+                    .filter(|h| !h.is_empty())
+                    .or_else(|| gitlab::guess_host(&doc.repo_paths()))
+                    .unwrap_or_default(),
+                missing.gitlab && gitlab::glab_installed(),
+            ),
             client,
             signed_in_as: None,
             busy: None,
@@ -356,7 +372,8 @@ impl Wizard {
             Step::Board => self.board_key(key, doc, tx),
             Step::Team => self.team_key(key, doc, tx),
             Step::Backlog => self.backlog_key(key, doc, tx),
-            Step::Repo => self.repo_key(key, doc),
+            Step::Repo => self.repo_key(key, doc, tx),
+            Step::Gitlab => self.gitlab_key(key, doc, tx),
         }
     }
 
@@ -381,6 +398,11 @@ impl Wizard {
                 self.repo.error = None;
                 &mut self.repo.path
             }
+            Step::Gitlab => match self.gitlab.focus {
+                GitlabField::Host => &mut self.gitlab.host,
+                GitlabField::Secret => &mut self.gitlab.secret,
+                GitlabField::Storage => return,
+            },
         };
         ui::input::paste(input, text);
     }
@@ -565,6 +587,29 @@ impl Wizard {
                 self.boards.all.clear();
                 self.advance(tx)
             }
+            Event::GitlabConnected(Err(error)) => {
+                self.busy = None;
+                self.gitlab.error = Some(error);
+                Flow::Continue
+            }
+            Event::GitlabConnected(Ok(name)) => {
+                self.busy = None;
+                let (Some(host), Some(token)) = (
+                    gitlab::normalize_host(self.gitlab.host.value()),
+                    self.gitlab.secret_source(),
+                ) else {
+                    return Flow::Continue;
+                };
+                doc.set_str("gitlab", "host", &host);
+                doc.set_secret("gitlab", "token", &token);
+                if let Err(err) = doc.save() {
+                    self.gitlab.error =
+                        Some(format!("could not write {}: {err}", doc.path().display()));
+                    return Flow::Continue;
+                }
+                self.signed_in_as = Some(name);
+                self.advance(tx)
+            }
             Event::Sprints(result) => {
                 self.team.loading = false;
                 match result {
@@ -720,7 +765,12 @@ impl Wizard {
         Flow::Continue
     }
 
-    fn repo_key(&mut self, key: KeyEvent, doc: &mut ConfigDoc) -> Flow {
+    fn repo_key(
+        &mut self,
+        key: KeyEvent,
+        doc: &mut ConfigDoc,
+        tx: &UnboundedSender<Event>,
+    ) -> Flow {
         match key.code {
             KeyCode::Tab => {
                 if let Some(completed) = complete_dir(self.repo.path.value()) {
@@ -730,7 +780,7 @@ impl Wizard {
             KeyCode::Enter => {
                 let typed = self.repo.path.value().trim().to_owned();
                 if typed.is_empty() {
-                    return Flow::Done;
+                    return self.advance(tx);
                 }
                 match check_repo_dir(&typed) {
                     Ok(path) => {
@@ -741,7 +791,12 @@ impl Wizard {
                                 Some(format!("could not write {}: {err}", doc.path().display()));
                             return Flow::Continue;
                         }
-                        return Flow::Done;
+                        if self.gitlab.host.value().is_empty()
+                            && let Some(host) = gitlab::guess_host(&doc.repo_paths())
+                        {
+                            self.gitlab.host = Input::new(host);
+                        }
+                        return self.advance(tx);
                     }
                     Err(err) => self.repo.error = Some(err),
                 }
@@ -750,6 +805,81 @@ impl Wizard {
                 if let Some(request) = ui::input::request(key) {
                     self.repo.path.handle(request);
                     self.repo.error = None;
+                }
+            }
+        }
+        Flow::Continue
+    }
+    fn gitlab_key(
+        &mut self,
+        key: KeyEvent,
+        doc: &mut ConfigDoc,
+        tx: &UnboundedSender<Event>,
+    ) -> Flow {
+        let form = &mut self.gitlab;
+        let index = GITLAB_FIELDS
+            .iter()
+            .position(|f| *f == form.focus)
+            .unwrap_or(0);
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => {
+                form.focus = GITLAB_FIELDS[(index + 1) % GITLAB_FIELDS.len()]
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                form.focus = GITLAB_FIELDS[(index + GITLAB_FIELDS.len() - 1) % GITLAB_FIELDS.len()];
+            }
+            KeyCode::Enter => {
+                if form.host.value().trim().is_empty() {
+                    // An empty host is remembered as "GitLab off".
+                    doc.set_str("gitlab", "host", "");
+                    if let Err(err) = doc.save() {
+                        form.error =
+                            Some(format!("could not write {}: {err}", doc.path().display()));
+                        return Flow::Continue;
+                    }
+                    return self.advance(tx);
+                }
+                let Some(host) = gitlab::normalize_host(form.host.value()) else {
+                    form.error = Some(format!("{:?} is not a valid address", form.host.value()));
+                    form.focus = GitlabField::Host;
+                    return Flow::Continue;
+                };
+                let Some(source) = form.secret_source() else {
+                    form.error = Some("Fill in where the token comes from".into());
+                    form.focus = GitlabField::Secret;
+                    return Flow::Continue;
+                };
+                form.host = Input::new(host.clone());
+                form.error = None;
+                self.busy = Some("Checking your GitLab token…");
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        let token = source.resolve().map_err(|e| e.to_string())?;
+                        let client = crate::gitlab::GitlabClient::new(&host, token)
+                            .map_err(|e| e.to_string())?;
+                        let me = crate::gitlab::current_user(&client)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok(me.name)
+                    }
+                    .await;
+                    let _ = tx.send(Event::GitlabConnected(result));
+                });
+            }
+            _ if form.focus == GitlabField::Storage => match key.code {
+                KeyCode::Left => form.storage = form.storage.cycle(false),
+                KeyCode::Right | KeyCode::Char(' ') => form.storage = form.storage.cycle(true),
+                _ => {}
+            },
+            _ => {
+                let input = match form.focus {
+                    GitlabField::Host => &mut form.host,
+                    _ => &mut form.secret,
+                };
+                if let Some(request) = ui::input::request(key) {
+                    input.handle(request);
+                    form.error = None;
                 }
             }
         }
@@ -845,7 +975,8 @@ mod tests {
                 Step::Board,
                 Step::Team,
                 Step::Backlog,
-                Step::Repo
+                Step::Repo,
+                Step::Gitlab
             ]
         );
         assert_eq!(wizard.connect.focus, Field::Host);
@@ -920,6 +1051,14 @@ mod tests {
         assert_eq!(wizard.backlog.suggestion("forest"), 0);
         assert_eq!(wizard.backlog.suggestion(""), 0);
         wizard.backlog.cursor = 2;
+        insta::assert_snapshot!(render(&wizard, 80, 22));
+    }
+
+    #[test]
+    fn gitlab_step_defaults_to_the_glab_token() {
+        let mut wizard = fresh_wizard();
+        wizard.step = Step::Gitlab;
+        wizard.gitlab = GitlabForm::new("https://git.example.com".into(), true);
         insta::assert_snapshot!(render(&wizard, 80, 22));
     }
 

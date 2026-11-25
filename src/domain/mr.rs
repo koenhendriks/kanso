@@ -1,0 +1,197 @@
+use std::fmt;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// `group/project!iid`, unique across projects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MrId(pub String);
+
+impl MrId {
+    pub fn new(project: &str, iid: u64) -> Self {
+        Self(format!("{project}!{iid}"))
+    }
+}
+
+impl fmt::Display for MrId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MrState {
+    Opened,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PipelineStatus {
+    Running,
+    Pending,
+    Success,
+    Failed,
+    Canceled,
+    Skipped,
+    Manual,
+    Other,
+}
+
+impl PipelineStatus {
+    pub fn from_gitlab(status: &str) -> Self {
+        match status.to_ascii_uppercase().as_str() {
+            "RUNNING" => Self::Running,
+            "PENDING"
+            | "CREATED"
+            | "WAITING_FOR_RESOURCE"
+            | "PREPARING"
+            | "SCHEDULED"
+            | "WAITING_FOR_CALLBACK" => Self::Pending,
+            "SUCCESS" => Self::Success,
+            "FAILED" => Self::Failed,
+            "CANCELED" | "CANCELING" => Self::Canceled,
+            "SKIPPED" => Self::Skipped,
+            "MANUAL" => Self::Manual,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::Pending)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Pending => "pending",
+            Self::Success => "passed",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+            Self::Skipped => "skipped",
+            Self::Manual => "manual",
+            Self::Other => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitlabUser {
+    pub username: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeRequest {
+    pub id: MrId,
+    pub project: String,
+    pub iid: u64,
+    pub title: String,
+    pub source_branch: String,
+    pub state: MrState,
+    pub draft: bool,
+    pub pipeline: Option<PipelineStatus>,
+    pub approved: bool,
+    pub approvals_left: u32,
+    pub approved_by: Vec<String>,
+    pub unresolved_threads: u32,
+    pub conflicts: bool,
+    /// GitLab's own summary, e.g. "mergeable", "not_approved", "ci_still_running".
+    pub merge_status: String,
+    pub author: GitlabUser,
+    pub reviewers: Vec<GitlabUser>,
+    pub web_url: String,
+    pub updated_at: Timestamp,
+    pub authored_by_me: bool,
+    pub review_requested: bool,
+    /// Only known from Jira's development panel: state and link, but no
+    /// pipeline, approvals or threads (GitLab off or not fetched yet).
+    #[serde(default)]
+    pub partial: bool,
+}
+
+/// A merge request as Jira's development panel reports it for a ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JiraMrRef {
+    pub id: MrId,
+    pub title: String,
+    pub url: String,
+    pub state: MrState,
+    pub branch: String,
+}
+
+impl JiraMrRef {
+    pub fn project_and_iid(&self) -> Option<(&str, u64)> {
+        let (project, iid) = self.id.0.rsplit_once('!')?;
+        Some((project, iid.parse().ok()?))
+    }
+
+    /// Stand-in used until GitLab provides the full merge request.
+    pub fn to_partial(&self) -> Option<MergeRequest> {
+        let (project, iid) = self.project_and_iid()?;
+        Some(MergeRequest {
+            id: self.id.clone(),
+            project: project.to_owned(),
+            iid,
+            title: self.title.clone(),
+            source_branch: self.branch.clone(),
+            state: self.state,
+            draft: false,
+            pipeline: None,
+            approved: false,
+            approvals_left: 0,
+            approved_by: vec![],
+            unresolved_threads: 0,
+            conflicts: false,
+            merge_status: String::new(),
+            author: GitlabUser {
+                username: String::new(),
+                name: String::new(),
+            },
+            reviewers: vec![],
+            web_url: self.url.clone(),
+            updated_at: Timestamp::UNIX_EPOCH,
+            authored_by_me: false,
+            review_requested: false,
+            partial: true,
+        })
+    }
+}
+
+impl MergeRequest {
+    pub fn reference(&self) -> String {
+        format!("!{}", self.iid)
+    }
+
+    /// Approvals given and required, e.g. (1, 2). `None` when the project
+    /// requires none and nobody approved, so there is nothing to show.
+    pub fn approvals(&self) -> Option<(usize, usize)> {
+        let given = self.approved_by.len();
+        let required = given + self.approvals_left as usize;
+        (required > 0).then_some((given, required))
+    }
+}
+
+/// Review feedback and CI failures of one merge request, fetched on demand
+/// for the detail view and the Claude context.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MrDetail {
+    pub threads: Vec<ReviewThread>,
+    pub failed_jobs: Vec<FailedJob>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewThread {
+    pub author: String,
+    /// `path:line` for comments on the diff, `None` for general comments.
+    pub location: Option<String>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedJob {
+    pub name: String,
+    pub stage: String,
+    pub web_url: Option<String>,
+}

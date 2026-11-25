@@ -4,10 +4,21 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::theme;
-use crate::domain::Issue;
+use super::{mr, theme};
+use crate::app::state::DetailState;
+use crate::domain::{Issue, MergeRequest, MrState};
 
-pub fn render(frame: &mut Frame, area: Rect, issue: &Issue, scroll: u16, focused: bool) {
+/// A ticket's merge request with its review detail, when loaded.
+pub type LinkedMr<'a> = (&'a MergeRequest, Option<&'a DetailState>);
+
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    issue: &Issue,
+    mrs: &[LinkedMr],
+    scroll: u16,
+    focused: bool,
+) {
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(if focused {
@@ -69,6 +80,11 @@ pub fn render(frame: &mut Frame, area: Rect, issue: &Issue, scroll: u16, focused
     }
     lines.push(Line::default());
 
+    if !mrs.is_empty() {
+        lines.extend(merge_request_lines(mrs, focused));
+        lines.push(Line::default());
+    }
+
     let mut text = Text::from(lines);
     if issue.description_md.trim().is_empty() {
         text.push_line(Line::styled("No description.", theme::muted()));
@@ -83,6 +99,86 @@ pub fn render(frame: &mut Frame, area: Rect, issue: &Issue, scroll: u16, focused
             .block(block),
         area,
     );
+}
+
+/// Threads and failed jobs are only listed in the full detail view; the
+/// preview pane keeps to one status line per merge request.
+fn merge_request_lines(mrs: &[LinkedMr], full: bool) -> Vec<Line<'static>> {
+    let current = theme::current();
+    let mut lines = vec![Line::styled(
+        "Merge requests",
+        theme::bold().fg(current.accent),
+    )];
+    for (mr, detail) in mrs {
+        let mut head = vec![Span::raw("  ")];
+        head.extend(mr::badge(mr));
+        head.push(Span::raw(format!("  {}", mr.title)));
+        head.push(Span::styled(format!("  {}", mr.project), theme::muted()));
+        lines.push(Line::from(head));
+
+        let mut facts = vec![format!("branch {}", mr.source_branch)];
+        if mr.state == MrState::Opened && !mr.partial {
+            if let Some(pipeline) = mr.pipeline {
+                facts.push(format!("pipeline {}", pipeline.label()));
+            }
+            if let Some((given, required)) = mr.approvals() {
+                let by = if mr.approved_by.is_empty() {
+                    String::new()
+                } else {
+                    format!(" by {}", mr.approved_by.join(", "))
+                };
+                facts.push(format!("approvals {given}/{required}{by}"));
+            }
+            if mr.unresolved_threads > 0 {
+                facts.push(format!("{} open threads", mr.unresolved_threads));
+            }
+            if !mr.merge_status.is_empty() {
+                facts.push(mr.merge_status.replace('_', " "));
+            }
+        }
+        lines.push(Line::styled(
+            format!("    {}", facts.join(" · ")),
+            theme::muted(),
+        ));
+
+        if !full || mr.state != MrState::Opened {
+            continue;
+        }
+        match detail {
+            Some(DetailState::Loading) => {
+                lines.push(Line::styled("    loading review threads…", theme::muted()));
+            }
+            Some(DetailState::Failed(error)) => lines.push(Line::styled(
+                format!("    could not load review threads: {error}"),
+                Style::new().fg(current.red),
+            )),
+            Some(DetailState::Ready(detail)) => {
+                for thread in &detail.threads {
+                    let first_line = thread.body.lines().next().unwrap_or_default();
+                    let excerpt: String = first_line.chars().take(120).collect();
+                    let location = thread
+                        .location
+                        .as_ref()
+                        .map(|l| format!("{l}  "))
+                        .unwrap_or_default();
+                    lines.push(Line::from(vec![
+                        Span::styled("    ✎ ", Style::new().fg(current.accent)),
+                        Span::styled(format!("{} ", thread.author), theme::bold()),
+                        Span::styled(location, theme::muted()),
+                        Span::raw(excerpt),
+                    ]));
+                }
+                for job in &detail.failed_jobs {
+                    lines.push(Line::from(vec![
+                        Span::styled("    ✗ ", Style::new().fg(current.red)),
+                        Span::raw(format!("{} ({}) failed", job.name, job.stage)),
+                    ]));
+                }
+            }
+            None => {}
+        }
+    }
+    lines
 }
 
 pub fn render_empty(frame: &mut Frame, area: Rect) {

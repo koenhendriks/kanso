@@ -1,0 +1,18 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 14)"
+---
+" kanso   1 Board   2 Merge requests                                                              Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+" My merge requests 1                                                                                "
+" ▸ !482 ✓ 1/2 ✎2  Export invoices as CSV  group/api  KAN-1                                          "
+"                                                                                                    "
+" Waiting for my review 1                                                                            "
+"   !77 ● 0/1  Fix rounding  group/api  by Grace  KAN-4                                              "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"  j/k move  ⏎ go to ticket  o open in browser  alt+1 board  r refresh  q quit   synced 14 Nov 22:13 "

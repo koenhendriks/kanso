@@ -6,7 +6,9 @@ pub mod map;
 pub use client::{JiraClient, JiraError};
 
 use crate::config::JiraConfig;
-use crate::domain::{BoardLayout, Issue, Me, Sprint};
+use std::collections::HashMap;
+
+use crate::domain::{BoardLayout, Issue, IssueKey, JiraMrRef, Me, Sprint};
 
 #[derive(Debug, Clone)]
 pub struct JiraSnapshot {
@@ -17,6 +19,8 @@ pub struct JiraSnapshot {
     pub sprints: Vec<Sprint>,
     /// The configured backlog sprint, when it exists on the board.
     pub backlog: Option<Sprint>,
+    /// Merge requests Jira's development panel links to tickets.
+    pub mr_links: HashMap<IssueKey, Vec<JiraMrRef>>,
 }
 
 pub fn board_jql(filter_id: &str, config: &JiraConfig, sprint: Option<u64>) -> String {
@@ -112,7 +116,35 @@ pub async fn fetch_snapshot(
         issues,
         sprints,
         backlog,
+        mr_links: HashMap::new(),
     })
+}
+
+/// Merge requests linked to the given tickets in Jira's development panel
+/// (filled by the GitLab for Jira integration). `sources` caches the panel's
+/// integration names between calls, since they never change.
+pub async fn fetch_mr_links(
+    client: &JiraClient,
+    keys: &[String],
+    sources: &mut Vec<String>,
+) -> Result<HashMap<IssueKey, Vec<JiraMrRef>>, JiraError> {
+    let issues = client.issues_with_merge_requests(keys).await?;
+    if sources.is_empty()
+        && let Some(first) = issues.first()
+    {
+        *sources = client.merge_request_sources(&first.id).await?;
+    }
+    let mut links = HashMap::new();
+    for issue in issues {
+        let mut refs = Vec::new();
+        for source in sources.iter() {
+            for pr in client.merge_requests(&issue.id, source).await? {
+                refs.extend(map::merge_request_ref(pr));
+            }
+        }
+        links.insert(IssueKey(issue.key), refs);
+    }
+    Ok(links)
 }
 
 #[cfg(test)]

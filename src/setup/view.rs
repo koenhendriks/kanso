@@ -4,6 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
+use super::gitlab::{self, GitlabField};
 use super::{Field, Step, Storage, Wizard};
 use crate::ui::{SPINNER, input, theme};
 
@@ -27,6 +28,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
         Step::Board => " type to filter · ↑/↓ choose · ⏎ select · esc back ",
         Step::Team => " ⏎ continue (empty shows all sprints) · esc back ",
         Step::Backlog => " ↑/↓ choose · ⏎ select · esc back ",
+        Step::Gitlab => " tab next · ←/→ option · ⏎ continue (empty site skips) · esc back ",
         Step::Repo => " tab complete path · ⏎ add (empty skips) · esc back ",
     };
     let block = Block::bordered()
@@ -44,6 +46,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
         Step::Board => board(frame, inner, wizard),
         Step::Team => team(frame, inner, wizard),
         Step::Backlog => backlog(frame, inner, wizard),
+        Step::Gitlab => gitlab(frame, inner, wizard),
         Step::Repo => repo(frame, inner, wizard),
     }
 }
@@ -396,6 +399,99 @@ fn backlog(frame: &mut Frame, area: Rect, wizard: &Wizard) {
         }
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
+}
+
+fn gitlab(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let form = &wizard.gitlab;
+    let intro = heading(
+        "Connect to GitLab (optional)",
+        &[
+            "Kanso shows merge requests on the cards and in the Merge requests view (Alt+2), and hands review feedback to Claude. It needs a token with the read_api scope. Leave the site empty to skip; GitLab then stays off.",
+        ],
+    );
+    let [intro_area, fields_area, status_area] = Layout::vertical([
+        Constraint::Length(wrapped_height(&intro, area.width)),
+        Constraint::Length(6),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+
+    let default_command = form.default_command();
+    let (secret_label, secret_placeholder) = match form.storage {
+        Storage::Config => ("API token", "paste a token (glpat-...)".to_owned()),
+        Storage::Command => (
+            "Command",
+            default_command.unwrap_or_else(|| "e.g. pass show gitlab/token".into()),
+        ),
+        Storage::Env => ("Variable", "e.g. KANSO_GITLAB_TOKEN".to_owned()),
+    };
+    let rows = Layout::vertical([Constraint::Length(2); 3]).split(fields_area);
+    for (field, row) in gitlab::GITLAB_FIELDS.iter().zip(rows.iter()) {
+        let focused = form.focus == *field;
+        let label = match field {
+            GitlabField::Host => "Site",
+            GitlabField::Storage => "Token from",
+            GitlabField::Secret => secret_label,
+        };
+        let [label_area, value_area] =
+            Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)])
+                .areas(Rect { height: 1, ..*row });
+        let label_style = if focused {
+            theme::bold().fg(theme::accent())
+        } else {
+            Style::new()
+        };
+        frame.render_widget(
+            Line::styled(
+                format!("{}{label}", if focused { "▸ " } else { "  " }),
+                label_style,
+            ),
+            label_area,
+        );
+        match field {
+            GitlabField::Host => input::render(
+                frame,
+                value_area,
+                &form.host,
+                focused,
+                false,
+                "git.example.com",
+            ),
+            GitlabField::Secret => input::render(
+                frame,
+                value_area,
+                &form.secret,
+                focused,
+                form.storage == Storage::Config,
+                &secret_placeholder,
+            ),
+            GitlabField::Storage => {
+                let text = match form.storage {
+                    Storage::Config => "this config file (readable only by you)",
+                    Storage::Command => "the output of a command",
+                    Storage::Env => "an environment variable",
+                };
+                let style = if focused {
+                    theme::bold()
+                } else {
+                    theme::muted()
+                };
+                frame.render_widget(
+                    Line::from(vec![
+                        Span::styled("‹ ", theme::muted()),
+                        Span::styled(text, style),
+                        Span::styled(" ›", theme::muted()),
+                    ]),
+                    value_area,
+                );
+            }
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(status_line(wizard, form.error.as_ref())).wrap(Wrap { trim: true }),
+        status_area,
+    );
 }
 
 fn repo(frame: &mut Frame, area: Rect, wizard: &Wizard) {

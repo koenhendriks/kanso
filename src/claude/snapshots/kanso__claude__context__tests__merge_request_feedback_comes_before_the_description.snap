@@ -1,0 +1,29 @@
+---
+source: src/claude/context.rs
+expression: context
+---
+# KAN-9: Add CSV export
+
+Type: Story · Status: Status 1 · Assignee: Me Myself
+Jira: https://example.atlassian.net/browse/KAN-9
+
+## Merge request !482 (open): Add CSV export
+
+Project: group/api · Branch: KAN-9-add-csv-export
+URL: https://gitlab.example.com/group/api/-/merge_requests/482
+Status: pipeline failed · approvals 1/2 · 1 unresolved review threads
+
+### Unresolved review threads
+
+- Ada on `app/Export.php:41`: This loads every invoice into memory.
+  Stream it instead.
+
+### Failed pipeline jobs
+
+- phpunit in stage test
+
+## Description
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+
+[Truncated. Full ticket: https://example.atlassian.net/browse/KAN-9]

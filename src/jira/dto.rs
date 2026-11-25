@@ -128,5 +128,65 @@ pub struct Named {
     pub name: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct IdPage {
+    #[serde(default)]
+    pub issues: Vec<IssueId>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IssueId {
+    pub id: String,
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevSummary {
+    pub summary: DevSummaryInner,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevSummaryInner {
+    pub pullrequest: Option<DevSummaryPrs>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevSummaryPrs {
+    #[serde(default)]
+    pub by_instance_type: std::collections::HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevDetail {
+    #[serde(default)]
+    pub detail: Vec<DevDetailEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevDetailEntry {
+    #[serde(default)]
+    pub pull_requests: Vec<DevPullRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevPullRequest {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub status: String,
+    pub source: Option<DevBranch>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DevBranch {
+    #[serde(default)]
+    pub branch: String,
+}
+
 pub const ISSUE_FIELDS: &str =
     "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description";

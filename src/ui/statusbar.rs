@@ -30,10 +30,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     } else {
         let hints = match (state.view, state.mode) {
             (View::Board, Mode::Board) => {
-                "  ⏎ open  c claude  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
+                "  ⏎ open  c claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
             }
             (View::Board, Mode::Detail) => "",
-            _ => " alt+1 board  r refresh  q quit",
+            _ => " j/k move  ⏎ go to ticket  o open in browser  alt+1 board  r refresh  q quit",
         };
         if used + hints.chars().count() + 1 < left_area.width as usize {
             left.push(Span::styled(hints, theme::muted()));
@@ -71,7 +71,7 @@ fn board_summary(state: &State) -> Vec<Span<'static>> {
 
 fn sync_line(state: &State) -> Line<'static> {
     let sync = &state.sync;
-    if sync.in_flight {
+    if sync.in_flight || state.gitlab.sync.in_flight {
         let frame = SPINNER[state.spinner % SPINNER.len()];
         return Line::styled(format!(" {frame} syncing "), theme::muted());
     }
@@ -79,7 +79,17 @@ fn sync_line(state: &State) -> Line<'static> {
         let label = if sync.from_cache { "cached" } else { "synced" };
         format!("{label} {}", format_time(at))
     });
-    match (&sync.error, age) {
+    // Jira problems first: without Jira there is no board at all.
+    let error = sync.error.clone().or_else(|| {
+        state.gitlab.sync.error.as_ref().map(|e| {
+            if e.starts_with("GitLab") {
+                e.clone()
+            } else {
+                format!("GitLab: {e}")
+            }
+        })
+    });
+    match (&error, age) {
         (Some(error), Some(age)) => Line::from(vec![
             Span::styled(format!(" {age} · "), theme::muted()),
             Span::styled(format!("⚠ {error} "), Style::new().fg(theme::error())),
