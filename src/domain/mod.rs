@@ -8,6 +8,6 @@ pub mod session;
 
 pub use board::{BoardLayout, ColumnDef};
 pub use filter::Scope;
-pub use issue::{Issue, IssueKey, Me, Person, Sprint, Status, StatusCategory};
+pub use issue::{Issue, IssueKey, Me, Person, Sprint, Status, StatusCategory, Transition};
 pub use mr::{GitlabUser, JiraMrRef, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
 pub use session::ClaudeSession;

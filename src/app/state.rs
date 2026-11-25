@@ -9,7 +9,7 @@ use crate::domain::filter::is_mine;
 use crate::domain::link::link;
 use crate::domain::{
     BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
-    MrId, MrState, Scope, Sprint,
+    MrId, MrState, Scope, Sprint, Status, Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -30,7 +30,66 @@ impl PartialEq for TextField {
 impl Eq for TextField {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loadable<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    OpenDetail,
+    MoveTo,
+    Claude,
+    Worktree,
+    OpenJira,
+    OpenMr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub label: String,
+    /// Shortcut shown on the right; pressing it picks the item.
+    pub key: Option<char>,
+    pub action: MenuAction,
+    pub submenu: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submenu {
+    Move { cursor: usize },
+    Mrs { cursor: usize },
+}
+
+/// The dropdown Enter opens on a ticket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionMenu {
+    pub key: IssueKey,
+    pub items: Vec<MenuItem>,
+    pub cursor: usize,
+    pub submenu: Option<Submenu>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveTarget {
+    pub transition: Transition,
+    /// The board column the target status shows in; `None` takes the card
+    /// off the board.
+    pub column: Option<String>,
+    pub order: usize,
+}
+
+/// A move made here that Jira's search may not reflect yet.
+#[derive(Debug, Clone)]
+pub struct PendingMove {
+    pub from: Status,
+    pub to: Status,
+    pub since: std::time::Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
+    Actions(ActionMenu),
     AddRepo {
         key: IssueKey,
         input: TextField,
@@ -295,6 +354,9 @@ pub struct State {
     pub tmux_live: HashSet<String>,
     pub modal: Option<Modal>,
     pub notice: Option<Notice>,
+    /// Per ticket: the status the transitions were fetched for, and them.
+    pub transitions: HashMap<IssueKey, (String, Loadable<Vec<Transition>>)>,
+    pub pending_moves: HashMap<IssueKey, PendingMove>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -325,6 +387,8 @@ impl State {
             tmux_live: HashSet::new(),
             modal: None,
             notice: None,
+            transitions: HashMap::new(),
+            pending_moves: HashMap::new(),
             spinner: 0,
             dirty: true,
             quit: false,
@@ -470,6 +534,19 @@ impl State {
             .min()
     }
 
+    pub fn move_targets(&self, key: &IssueKey) -> Loadable<Vec<MoveTarget>> {
+        let Some(issue) = self.issues.get(key) else {
+            return Loadable::Failed("ticket is no longer on the board".into());
+        };
+        match self.transitions.get(key).map(|(_, t)| t) {
+            None | Some(Loadable::Loading) => Loadable::Loading,
+            Some(Loadable::Failed(error)) => Loadable::Failed(error.clone()),
+            Some(Loadable::Ready(transitions)) => {
+                Loadable::Ready(crate::app::menu::targets(self, transitions, &issue.status))
+            }
+        }
+    }
+
     pub fn animating(&self) -> bool {
         self.gitlab.sync.in_flight
             || self.sync.in_flight
@@ -493,12 +570,15 @@ impl State {
         self.sprints = snapshot.sprints;
         self.backlog = snapshot.backlog;
         self.gitlab.jira_links = snapshot.mr_links;
-        self.relink();
         self.issues = snapshot
             .issues
             .into_iter()
             .map(|issue| (issue.key.clone(), issue))
             .collect();
+        // After the issues are replaced: a fresh move made here outranks the
+        // status Jira's (lagging) search just reported.
+        crate::app::menu::keep_pending_moves(self);
+        self.relink();
         self.rebuild_board();
     }
 

@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 18)"
+---
+" kanso   1 Board   2 Merge requests                                                              Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"To Do 2                           Doing 1                          Done 1                           "
+"┏ KAN-1 ━━━━━━━━━━━━━━━━━━━ Bug ┓ ╭ KAN-3 ──────────────── Story ╮ ╭ KAN-4 ───────────────── Story ╮"
+"┃A╭ KAN-1 ─────────────────────╮╭ Move to ─────────────────╮     │ │Summary of KAN-4               │"
+"┃s│ Open details             ⏎ ││ 1 Doing                  │     │ │                               │"
+"┗━│ Move to ▸                t ││ 2 Blocked  off the board │─ -- ╯ ╰─────────────── !77 ● 0/1 · MM ╯"
+"╭ │ Start Claude             c │╰──────────────────────────╯                                        "
+"│S│ Worktree                 w ││                                                                   "
+"│ │ Open in Jira             o ││                                                                   "
+"╰─│ Open merge request !482  O │╯                                                                   "
+"  ╰────────────────────────────╯                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+" Board · All · 4 issues                                                         synced 14 Nov 22:13 "

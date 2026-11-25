@@ -4,7 +4,7 @@ use super::{adf, dto};
 use crate::config::JiraConfig;
 use crate::domain::{
     BoardLayout, ColumnDef, Issue, IssueKey, JiraMrRef, Me, MrId, MrState, Person, Status,
-    StatusCategory,
+    StatusCategory, Transition,
 };
 
 pub fn me(user: dto::User) -> Me {
@@ -62,21 +62,12 @@ pub fn layout(board: &dto::BoardConfiguration, config: &JiraConfig) -> BoardLayo
 
 pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
     let fields = raw.fields;
-    let category = match fields.status.status_category.key.as_str() {
-        "done" => StatusCategory::Done,
-        "indeterminate" => StatusCategory::InProgress,
-        _ => StatusCategory::ToDo,
-    };
     let url = format!("{}/browse/{}", host.trim_end_matches('/'), raw.key);
 
     Issue {
         key: IssueKey(raw.key),
         summary: fields.summary,
-        status: Status {
-            id: fields.status.id,
-            name: fields.status.name,
-            category,
-        },
+        status: status(fields.status),
         issue_type: fields.issuetype.map(|t| t.name).unwrap_or_default(),
         priority: fields.priority.map(|p| p.name),
         assignee: fields.assignee.map(person),
@@ -92,6 +83,31 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         url,
         rank,
         sprint: None,
+    }
+}
+
+pub fn transition(raw: dto::Transition) -> Transition {
+    Transition {
+        id: raw.id,
+        name: raw.name,
+        to: status(raw.to),
+        needs_input: raw
+            .fields
+            .values()
+            .any(|f| f.required && !f.has_default_value),
+    }
+}
+
+fn status(raw: dto::IssueStatus) -> Status {
+    let category = match raw.status_category.key.as_str() {
+        "done" => StatusCategory::Done,
+        "indeterminate" => StatusCategory::InProgress,
+        _ => StatusCategory::ToDo,
+    };
+    Status {
+        id: raw.id,
+        name: raw.name,
+        category,
     }
 }
 

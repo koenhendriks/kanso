@@ -1,0 +1,535 @@
+//! The action menu that Enter opens on a ticket, and moving tickets.
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::cmd::Cmd;
+use super::launch;
+use super::state::{
+    ActionMenu, Loadable, MenuAction, MenuItem, Modal, Mode, MoveTarget, Notice, PendingMove,
+    State, Submenu,
+};
+use crate::claude::Intent;
+use crate::domain::{IssueKey, Status, Transition};
+
+/// How long a move made here wins over what Jira's search still reports;
+/// its index can lag a few seconds behind a transition.
+pub const PENDING_MOVE_TTL: Duration = Duration::from_secs(60);
+
+pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
+    let Some(issue) = state.selected_issue() else {
+        return vec![];
+    };
+    let key = issue.key.clone();
+    let mrs = state.linked_mrs(&key);
+    let mut items = vec![
+        item("Open details", Some('⏎'), MenuAction::OpenDetail, false),
+        item("Move to", Some('t'), MenuAction::MoveTo, true),
+    ];
+    let claude = if state.sessions.contains_key(&key) {
+        "Resume Claude"
+    } else {
+        "Start Claude"
+    };
+    items.push(item(claude, Some('c'), MenuAction::Claude, false));
+    items.push(item("Worktree", Some('w'), MenuAction::Worktree, false));
+    items.push(item("Open in Jira", Some('o'), MenuAction::OpenJira, false));
+    match mrs.as_slice() {
+        [] => {}
+        [only] => items.push(item(
+            &format!("Open merge request {}", only.reference()),
+            Some('O'),
+            MenuAction::OpenMr,
+            false,
+        )),
+        _ => items.push(item(
+            "Open merge request",
+            Some('O'),
+            MenuAction::OpenMr,
+            true,
+        )),
+    }
+
+    state.modal = Some(Modal::Actions(ActionMenu {
+        key: key.clone(),
+        items,
+        cursor: 0,
+        submenu: with_move.then_some(Submenu::Move { cursor: 0 }),
+    }));
+    fetch_transitions(state, &key)
+}
+
+fn item(label: &str, key: Option<char>, action: MenuAction, submenu: bool) -> MenuItem {
+    MenuItem {
+        label: label.to_owned(),
+        key,
+        action,
+        submenu,
+    }
+}
+
+/// Transitions depend on the current status, so they are fetched again
+/// once the ticket has moved.
+fn fetch_transitions(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
+    let Some(status) = state.issues.get(key).map(|i| i.status.id.clone()) else {
+        return vec![];
+    };
+    let fresh = state
+        .transitions
+        .get(key)
+        .is_some_and(|(for_status, cached)| {
+            *for_status == status && !matches!(cached, Loadable::Failed(_))
+        });
+    if fresh {
+        return vec![];
+    }
+    state
+        .transitions
+        .insert(key.clone(), (status, Loadable::Loading));
+    vec![Cmd::FetchTransitions(key.clone())]
+}
+
+pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::Actions(menu)) = &mut state.modal else {
+        return vec![];
+    };
+    let issue = menu.key.clone();
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    if ctrl_c || key.code == KeyCode::Char('q') {
+        state.modal = None;
+        return vec![];
+    }
+
+    let submenu_len = match &menu.submenu {
+        Some(Submenu::Move { .. }) => match state.move_targets(&issue) {
+            Loadable::Ready(targets) => targets.len(),
+            _ => 0,
+        },
+        Some(Submenu::Mrs { .. }) => state.linked_mrs(&issue).len(),
+        None => 0,
+    };
+    let Some(Modal::Actions(menu)) = &mut state.modal else {
+        return vec![];
+    };
+
+    match (&mut menu.submenu, key.code) {
+        (
+            Some(Submenu::Move { cursor } | Submenu::Mrs { cursor }),
+            KeyCode::Char('j') | KeyCode::Down,
+        ) => {
+            *cursor = (*cursor + 1).min(submenu_len.saturating_sub(1));
+        }
+        (
+            Some(Submenu::Move { cursor } | Submenu::Mrs { cursor }),
+            KeyCode::Char('k') | KeyCode::Up,
+        ) => {
+            *cursor = cursor.saturating_sub(1);
+        }
+        (Some(_), KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => menu.submenu = None,
+        (Some(Submenu::Move { cursor } | Submenu::Mrs { cursor }), KeyCode::Char(c))
+            if c.is_ascii_digit() =>
+        {
+            let index = c.to_digit(10).unwrap_or(0) as usize;
+            if index >= 1 && index <= submenu_len {
+                *cursor = index - 1;
+                return choose_in_submenu(state);
+            }
+        }
+        (Some(_), KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right) => {
+            return choose_in_submenu(state);
+        }
+        (None, KeyCode::Char('j') | KeyCode::Down) => {
+            menu.cursor = (menu.cursor + 1).min(menu.items.len().saturating_sub(1));
+        }
+        (None, KeyCode::Char('k') | KeyCode::Up) => menu.cursor = menu.cursor.saturating_sub(1),
+        (None, KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left) => state.modal = None,
+        (None, KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right) => {
+            let action = menu.items[menu.cursor].action;
+            return activate(state, action);
+        }
+        (None, KeyCode::Char(c)) => {
+            if let Some(index) = menu.items.iter().position(|i| i.key == Some(c)) {
+                menu.cursor = index;
+                let action = menu.items[index].action;
+                return activate(state, action);
+            }
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
+    let Some(Modal::Actions(menu)) = &state.modal else {
+        return vec![];
+    };
+    let key = menu.key.clone();
+    let several_mrs = state.linked_mrs(&key).len() > 1;
+    let submenu = match action {
+        MenuAction::MoveTo => Some(Submenu::Move { cursor: 0 }),
+        MenuAction::OpenMr if several_mrs => Some(Submenu::Mrs { cursor: 0 }),
+        _ => None,
+    };
+    if let Some(submenu) = submenu {
+        if let Some(Modal::Actions(menu)) = &mut state.modal {
+            menu.submenu = Some(submenu);
+        }
+        return match submenu {
+            Submenu::Move { .. } => fetch_transitions(state, &key),
+            Submenu::Mrs { .. } => vec![],
+        };
+    }
+
+    state.modal = None;
+    match action {
+        MenuAction::OpenDetail => {
+            state.mode = Mode::Detail;
+            state.detail_scroll = 0;
+            super::update::fetch_details(state)
+        }
+        MenuAction::Claude => launch::start(state, Intent::Claude { resume: false }),
+        MenuAction::Worktree => launch::start(state, Intent::WorktreeOnly),
+        MenuAction::OpenJira => state
+            .issues
+            .get(&key)
+            .map(|issue| vec![Cmd::OpenUrl(issue.url.clone())])
+            .unwrap_or_default(),
+        MenuAction::OpenMr => state
+            .linked_mrs(&key)
+            .first()
+            .map(|mr| vec![Cmd::OpenUrl(mr.web_url.clone())])
+            .unwrap_or_default(),
+        MenuAction::MoveTo => vec![],
+    }
+}
+
+fn choose_in_submenu(state: &mut State) -> Vec<Cmd> {
+    let Some(Modal::Actions(menu)) = &state.modal else {
+        return vec![];
+    };
+    let key = menu.key.clone();
+    match menu.submenu {
+        Some(Submenu::Mrs { cursor }) => {
+            let url = state
+                .linked_mrs(&key)
+                .get(cursor)
+                .map(|mr| mr.web_url.clone());
+            state.modal = None;
+            url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default()
+        }
+        Some(Submenu::Move { cursor }) => {
+            let Loadable::Ready(targets) = state.move_targets(&key) else {
+                return vec![];
+            };
+            let Some(target) = targets.get(cursor).map(|t| t.transition.clone()) else {
+                return vec![];
+            };
+            state.modal = None;
+            move_to(state, &key, target)
+        }
+        None => vec![],
+    }
+}
+
+/// Moves the card right away and asks Jira to follow; `transitioned` puts
+/// it back if Jira refuses.
+fn move_to(state: &mut State, key: &IssueKey, transition: Transition) -> Vec<Cmd> {
+    let Some(issue) = state.issues.get_mut(key) else {
+        return vec![];
+    };
+    if transition.needs_input {
+        state.notice = Some(Notice::info(format!(
+            "Moving to {} needs more fields; opened {key} in Jira",
+            transition.to.name
+        )));
+        return vec![Cmd::OpenUrl(issue.url.clone())];
+    }
+    let from = std::mem::replace(&mut issue.status, transition.to.clone());
+    state.pending_moves.insert(
+        key.clone(),
+        PendingMove {
+            from,
+            to: transition.to.clone(),
+            since: Instant::now(),
+        },
+    );
+    state.transitions.remove(key);
+    state.rebuild_board();
+    state.notice = Some(Notice::info(format!(
+        "Moving {key} to {}…",
+        transition.to.name
+    )));
+    vec![Cmd::Transition {
+        key: key.clone(),
+        transition_id: transition.id,
+        to: transition.to.name,
+    }]
+}
+
+pub fn transitioned(state: &mut State, key: IssueKey, to: String, result: Result<(), String>) {
+    match result {
+        Ok(()) => state.notice = Some(Notice::info(format!("Moved {key} to {to}"))),
+        Err(error) => {
+            if let Some(pending) = state.pending_moves.remove(&key)
+                && let Some(issue) = state.issues.get_mut(&key)
+            {
+                issue.status = pending.from;
+                state.rebuild_board();
+            }
+            state.notice = Some(Notice::error(format!(
+                "Could not move {key} to {to}: {error}"
+            )));
+        }
+    }
+}
+
+/// Applied to each fresh Jira snapshot: a recent move here wins until Jira
+/// reports the same status.
+pub fn keep_pending_moves(state: &mut State) {
+    let pending = std::mem::take(&mut state.pending_moves);
+    for (key, mv) in pending {
+        let Some(issue) = state.issues.get_mut(&key) else {
+            continue;
+        };
+        if issue.status.id == mv.to.id || mv.since.elapsed() >= PENDING_MOVE_TTL {
+            continue;
+        }
+        issue.status = mv.to.clone();
+        state.pending_moves.insert(key, mv);
+    }
+}
+
+/// Where a ticket can go, in board column order, without its own status.
+pub fn targets(state: &State, transitions: &[Transition], current: &Status) -> Vec<MoveTarget> {
+    let columns = state
+        .layout
+        .as_ref()
+        .map(|l| l.columns.as_slice())
+        .unwrap_or(&[]);
+    let column_of = |status: &Status| {
+        columns.iter().position(|c| {
+            c.status_ids.contains(&status.id)
+                || c.status_names
+                    .iter()
+                    .any(|n| *n == status.name.to_lowercase())
+        })
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut targets: Vec<MoveTarget> = transitions
+        .iter()
+        .filter(|t| t.to.id != current.id && seen.insert(t.to.id.clone()))
+        .map(|t| {
+            let column = column_of(&t.to);
+            MoveTarget {
+                transition: t.clone(),
+                column: column.map(|i| columns[i].name.clone()),
+                order: column.unwrap_or(usize::MAX),
+            }
+        })
+        .collect();
+    targets.sort_by(|a, b| {
+        a.order.cmp(&b.order).then_with(|| {
+            a.transition
+                .to
+                .name
+                .to_lowercase()
+                .cmp(&b.transition.to.name.to_lowercase())
+        })
+    });
+    targets
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent};
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::app::msg::{Msg, SyncEvent};
+    use crate::app::update::update;
+    use crate::domain::board::tests::{issue, layout};
+    use crate::domain::{Me, Scope, StatusCategory};
+    use crate::jira::JiraSnapshot;
+
+    fn status(id: &str, name: &str) -> Status {
+        Status {
+            id: id.into(),
+            name: name.into(),
+            category: StatusCategory::InProgress,
+        }
+    }
+
+    fn transitions() -> Vec<Transition> {
+        let t = |id: &str, to: Status, needs_input| Transition {
+            id: id.into(),
+            name: format!("{} (2)", to.name),
+            to,
+            needs_input,
+        };
+        vec![
+            t("31", status("3", "Done"), false),
+            t("11", status("1", "To Do"), false),
+            t("21", status("2", "Doing"), false),
+            t("91", status("9", "Won't Do"), true),
+        ]
+    }
+
+    fn snapshot(issues: Vec<crate::domain::Issue>) -> Msg {
+        Msg::Sync(SyncEvent::Finished {
+            snapshot: Box::new(JiraSnapshot {
+                me: Me {
+                    account_id: "me".into(),
+                    display_name: "Me".into(),
+                },
+                layout: layout(),
+                issues,
+                sprints: vec![],
+                backlog: None,
+                mr_links: Default::default(),
+            }),
+            at: Timestamp::UNIX_EPOCH,
+        })
+    }
+
+    fn board() -> State {
+        let mut state = State::new(Scope::All);
+        update(
+            &mut state,
+            snapshot(vec![issue("KAN-1", "1", 0), issue("KAN-2", "1", 1)]),
+        );
+        state
+    }
+
+    fn press(state: &mut State, code: KeyCode) -> Vec<Cmd> {
+        update(state, Msg::Key(KeyEvent::from(code)))
+    }
+
+    fn loaded(state: &mut State) {
+        update(
+            state,
+            Msg::Transitions {
+                key: "KAN-1".into(),
+                result: Ok(transitions()),
+            },
+        );
+    }
+
+    #[test]
+    fn enter_opens_the_menu_and_prefetches_transitions() {
+        let mut state = board();
+        let cmds = press(&mut state, KeyCode::Enter);
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchTransitions(k)] if k.0 == "KAN-1"));
+        let Some(Modal::Actions(menu)) = &state.modal else {
+            panic!("menu should be open");
+        };
+        let labels: Vec<&str> = menu.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Open details",
+                "Move to",
+                "Start Claude",
+                "Worktree",
+                "Open in Jira"
+            ]
+        );
+
+        // Enter on the first item opens the detail view.
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.modal, None);
+        assert_eq!(state.mode, Mode::Detail);
+    }
+
+    #[test]
+    fn move_targets_follow_column_order_without_the_current_status() {
+        let mut state = board();
+        press(&mut state, KeyCode::Char('t'));
+        loaded(&mut state);
+        let Loadable::Ready(targets) = state.move_targets(&"KAN-1".into()) else {
+            panic!("loaded");
+        };
+        let names: Vec<(&str, Option<&str>)> = targets
+            .iter()
+            .map(|t| (t.transition.to.name.as_str(), t.column.as_deref()))
+            .collect();
+        // Board columns: To Do (status 1), Doing (2), Done (by name "status 3").
+        assert_eq!(
+            names,
+            [("Doing", Some("Doing")), ("Done", None), ("Won't Do", None)]
+        );
+    }
+
+    #[test]
+    fn moving_is_optimistic_and_rolls_back_on_refusal() {
+        let mut state = board();
+        press(&mut state, KeyCode::Char('t'));
+        loaded(&mut state);
+        let cmds = press(&mut state, KeyCode::Char('1'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Transition { transition_id, .. }] if transition_id == "21"
+        ));
+        assert_eq!(state.modal, None);
+        assert_eq!(state.issues[&"KAN-1".into()].status.name, "Doing");
+        assert_eq!(state.board.col, 1, "selection follows the card");
+
+        update(
+            &mut state,
+            Msg::Transitioned {
+                key: "KAN-1".into(),
+                to: "Doing".into(),
+                result: Err("Jira refused: not allowed".into()),
+            },
+        );
+        assert_eq!(state.issues[&"KAN-1".into()].status.id, "1");
+        assert_eq!(state.board.col, 0);
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+    }
+
+    #[test]
+    fn stale_sync_does_not_undo_a_fresh_move() {
+        let mut state = board();
+        press(&mut state, KeyCode::Char('t'));
+        loaded(&mut state);
+        press(&mut state, KeyCode::Char('1'));
+
+        // Jira's search still reports the old status right after the move.
+        update(
+            &mut state,
+            snapshot(vec![issue("KAN-1", "1", 0), issue("KAN-2", "1", 1)]),
+        );
+        assert_eq!(state.issues[&"KAN-1".into()].status.name, "Doing");
+
+        // Once Jira agrees, the pending move is done with.
+        let mut moved = issue("KAN-1", "2", 0);
+        moved.status.name = "Doing".into();
+        update(&mut state, snapshot(vec![moved, issue("KAN-2", "1", 1)]));
+        assert!(state.pending_moves.is_empty());
+    }
+
+    #[test]
+    fn transitions_with_required_fields_open_jira_instead() {
+        let mut state = board();
+        press(&mut state, KeyCode::Char('t'));
+        loaded(&mut state);
+        let cmds = press(&mut state, KeyCode::Char('3'));
+        assert!(matches!(cmds.as_slice(), [Cmd::OpenUrl(url)] if url.ends_with("KAN-1")));
+        assert_eq!(state.issues[&"KAN-1".into()].status.id, "1", "not moved");
+    }
+
+    #[test]
+    fn shortcut_letters_and_escape() {
+        let mut state = board();
+        press(&mut state, KeyCode::Enter);
+        let cmds = press(&mut state, KeyCode::Char('o'));
+        assert!(matches!(cmds.as_slice(), [Cmd::OpenUrl(_)]));
+        assert_eq!(state.modal, None);
+
+        press(&mut state, KeyCode::Char('t'));
+        press(&mut state, KeyCode::Esc);
+        assert!(matches!(&state.modal, Some(Modal::Actions(m)) if m.submenu.is_none()));
+        press(&mut state, KeyCode::Esc);
+        assert_eq!(state.modal, None);
+    }
+}

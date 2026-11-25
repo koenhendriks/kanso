@@ -1,17 +1,19 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
-use crate::app::state::{LaunchProgress, Modal, State, TextField};
+use crate::app::state::{ActionMenu, LaunchProgress, Loadable, Modal, State, Submenu, TextField};
 
-pub fn render(frame: &mut Frame, state: &State) {
+/// `anchor` is the focused card, which the action menu drops down from.
+pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
     let Some(modal) = &state.modal else {
         return;
     };
     match modal {
+        Modal::Actions(menu) => render_menu(frame, state, menu, anchor),
         Modal::AddRepo {
             key, input, error, ..
         } => render_add_repo(frame, key, input, error.as_ref()),
@@ -75,6 +77,196 @@ pub fn render(frame: &mut Frame, state: &State) {
             popup(frame, "Claude Code", lines, "", false);
         }
         Modal::Launch(progress) => render_progress(frame, progress, state.spinner),
+    }
+}
+
+const MENU_KEY_COLUMN: usize = 3;
+
+fn render_menu(frame: &mut Frame, state: &State, menu: &ActionMenu, anchor: Option<Rect>) {
+    let screen = frame.area();
+    let labels: Vec<String> = menu
+        .items
+        .iter()
+        .map(|item| format!("{}{}", item.label, if item.submenu { " ▸" } else { "" }))
+        .collect();
+    let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(10) + MENU_KEY_COLUMN + 4;
+    let height = menu.items.len() + 2;
+    // Just under the card's title line, slightly indented, as a dropdown.
+    let (x, y) = match anchor {
+        Some(card) => (card.x + 2, card.y + 1),
+        None => (
+            screen.width.saturating_sub(width as u16) / 2,
+            screen.height.saturating_sub(height as u16) / 2,
+        ),
+    };
+    let rect = clamp(Rect::new(x, y, width as u16, height as u16), screen);
+
+    let lines: Vec<Line> = menu
+        .items
+        .iter()
+        .zip(&labels)
+        .enumerate()
+        .map(|(i, (item, label))| {
+            let selected = i == menu.cursor;
+            let open = selected && menu.submenu.is_some();
+            let style = if selected {
+                Style::new()
+                    .fg(theme::on_accent())
+                    .bg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else if open {
+                theme::bold()
+            } else {
+                Style::new()
+            };
+            let key = item.key.map(|k| k.to_string()).unwrap_or_default();
+            let pad = width - 2 - label.chars().count() - 1 - MENU_KEY_COLUMN;
+            Line::from(vec![
+                Span::styled(format!(" {label}{}", " ".repeat(pad)), style),
+                Span::styled(
+                    format!("{key:>w$} ", w = MENU_KEY_COLUMN - 1),
+                    if selected { style } else { theme::muted() },
+                ),
+            ])
+        })
+        .collect();
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(theme::accent()))
+                .title(Line::styled(format!(" {} ", menu.key), theme::bold())),
+        ),
+        rect,
+    );
+
+    let Some(submenu) = menu.submenu else {
+        return;
+    };
+    let lines = match submenu {
+        Submenu::Move { cursor } => move_lines(state, &menu.key, cursor),
+        Submenu::Mrs { cursor } => state
+            .linked_mrs(&menu.key)
+            .iter()
+            .enumerate()
+            .map(|(i, mr)| {
+                let mut spans = vec![Span::raw(format!(" {} ", i + 1))];
+                spans.extend(super::mr::badge(mr));
+                spans.push(Span::styled(format!("  {} ", mr.project), theme::muted()));
+                highlight(Line::from(spans), i == cursor)
+            })
+            .collect(),
+    };
+    let sub_width = lines.iter().map(Line::width).max().unwrap_or(10).max(16) as u16 + 2;
+    let sub_height = lines.len() as u16 + 2;
+    let row = rect.y + 1 + menu.cursor as u16;
+    let right = rect.right();
+    let x = if right + sub_width <= screen.right() {
+        right
+    } else {
+        rect.x.saturating_sub(sub_width)
+    };
+    let sub = clamp(
+        Rect::new(x, row.saturating_sub(1), sub_width, sub_height),
+        screen,
+    );
+    let title = match submenu {
+        Submenu::Move { .. } => " Move to ",
+        Submenu::Mrs { .. } => " Merge requests ",
+    };
+    frame.render_widget(Clear, sub);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(theme::accent()))
+                .title(Line::styled(title, theme::bold())),
+        ),
+        sub,
+    );
+}
+
+fn move_lines(state: &State, key: &crate::domain::IssueKey, cursor: usize) -> Vec<Line<'static>> {
+    match state.move_targets(key) {
+        Loadable::Loading => vec![Line::styled(
+            format!(" {} loading… ", SPINNER[state.spinner % SPINNER.len()]),
+            theme::muted(),
+        )],
+        Loadable::Failed(error) => vec![Line::styled(
+            format!(" ⚠ {error} "),
+            Style::new().fg(theme::error()),
+        )],
+        Loadable::Ready(targets) if targets.is_empty() => {
+            vec![Line::styled(" no other status ", theme::muted())]
+        }
+        Loadable::Ready(targets) => {
+            let name_width = targets
+                .iter()
+                .map(|t| t.transition.to.name.chars().count())
+                .max()
+                .unwrap_or(0);
+            targets
+                .iter()
+                .enumerate()
+                .map(|(i, target)| {
+                    let name = &target.transition.to.name;
+                    let hint = match &target.column {
+                        Some(column) if !column.eq_ignore_ascii_case(name) => format!("  {column}"),
+                        Some(_) => String::new(),
+                        None => "  off the board".into(),
+                    };
+                    let browser = if target.transition.needs_input {
+                        " ↗"
+                    } else {
+                        ""
+                    };
+                    let number = if i < 9 {
+                        format!(" {} ", i + 1)
+                    } else {
+                        "   ".into()
+                    };
+                    highlight(
+                        Line::from(vec![
+                            Span::styled(number, theme::muted()),
+                            Span::styled(
+                                format!("{name:<name_width$}"),
+                                theme::status(target.transition.to.category),
+                            ),
+                            Span::styled(format!("{hint}{browser} "), theme::muted()),
+                        ]),
+                        i == cursor,
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+fn highlight(line: Line<'static>, selected: bool) -> Line<'static> {
+    if !selected {
+        return line;
+    }
+    let style = Style::new()
+        .fg(theme::on_accent())
+        .bg(theme::accent())
+        .add_modifier(Modifier::BOLD);
+    Line::from(
+        line.spans
+            .into_iter()
+            .map(|span| Span::styled(span.content, style))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn clamp(rect: Rect, screen: Rect) -> Rect {
+    let width = rect.width.min(screen.width);
+    let height = rect.height.min(screen.height);
+    Rect {
+        x: rect.x.min(screen.right().saturating_sub(width)),
+        y: rect.y.min(screen.bottom().saturating_sub(height)),
+        width,
+        height,
     }
 }
 

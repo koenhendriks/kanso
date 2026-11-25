@@ -11,8 +11,9 @@ use crate::claude::launch::{LaunchSpec, Launcher};
 use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig};
 use crate::domain::{ClaudeSession, Issue};
-use crate::domain::{MergeRequest, MrId};
+use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
+use crate::jira::JiraClient;
 use crate::jira::JiraSnapshot;
 use crate::store::{LanePrefs, Store};
 
@@ -46,6 +47,13 @@ pub enum Cmd {
         at: Timestamp,
     },
     FetchMrDetail(Box<MergeRequest>),
+    FetchTransitions(IssueKey),
+    Transition {
+        key: IssueKey,
+        transition_id: String,
+        /// Target status name, for the notice once Jira answers.
+        to: String,
+    },
     /// Tells the GitLab sync which Jira-linked merge requests to fetch.
     WatchMrs(Vec<MrId>),
 }
@@ -60,6 +68,7 @@ pub struct Executor {
     pub tx: UnboundedSender<Msg>,
     pub launch_task: Option<JoinHandle<()>>,
     pub gitlab: Option<GitlabClient>,
+    pub jira: JiraClient,
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
 }
 
@@ -141,6 +150,31 @@ impl Executor {
                         id: mr.id.clone(),
                         result,
                     });
+                });
+            }
+            Cmd::FetchTransitions(key) => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = jira
+                        .transitions(&key.0)
+                        .await
+                        .map(|list| list.into_iter().map(crate::jira::map::transition).collect())
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::Transitions { key, result });
+                });
+            }
+            Cmd::Transition {
+                key,
+                transition_id,
+                to,
+            } => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = jira
+                        .transition(&key.0, &transition_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::Transitioned { key, to, result });
                 });
             }
             Cmd::WatchMrs(ids) => {

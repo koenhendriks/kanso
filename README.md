@@ -9,7 +9,8 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 - Milestone 1, read-only Jira board with local cache: done
 - Milestone 2, Claude Code launcher with git worktrees: done
 - Milestone 3, GitLab merge requests: done
-- Next: ticket transitions, in-app chat with Claude, settings screen, notifications
+- Ticket status changes from the board (part of milestone 4): done
+- Next: search, Jira comments, in-app chat with Claude, settings screen, notifications
 
 ## Getting started
 
@@ -82,7 +83,8 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `Alt+1` / `Alt+2` | switch view: Board / Merge requests (shown as tabs in the title bar) |
 | `h j k l` / arrows | move between columns and cards |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
-| `Enter` | open ticket detail (`Esc` / `q` to go back) |
+| `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details) |
+| `t` | the action menu with "Move to" open; pick a status with `j`/`k` and `Enter`, or its number |
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |
 | `S` | toggle your team's sprint / all active sprints |

@@ -24,12 +24,15 @@ pub fn view(frame: &mut Frame, state: &State) {
     .areas(frame.area());
 
     titlebar::render(frame, title, state);
-    match state.view {
+    let anchor = match state.view {
         View::Board => board_view(frame, main, state),
-        View::MergeRequests => merge_requests::render(frame, main, state),
-    }
+        View::MergeRequests => {
+            merge_requests::render(frame, main, state);
+            None
+        }
+    };
     statusbar::render(frame, status, state);
-    modal::render(frame, state);
+    modal::render(frame, state, anchor);
 }
 
 fn linked<'a>(state: &'a State, issue: &crate::domain::Issue) -> Vec<detail::LinkedMr<'a>> {
@@ -40,27 +43,36 @@ fn linked<'a>(state: &'a State, issue: &crate::domain::Issue) -> Vec<detail::Lin
         .collect()
 }
 
-fn board_view(frame: &mut Frame, main: ratatui::layout::Rect, state: &State) {
+/// Returns the focused card's area, where the action menu opens.
+fn board_view(
+    frame: &mut Frame,
+    main: ratatui::layout::Rect,
+    state: &State,
+) -> Option<ratatui::layout::Rect> {
     match (state.mode, state.selected_issue()) {
-        (Mode::Detail, Some(issue)) => detail::render(
-            frame,
-            main,
-            issue,
-            &linked(state, issue),
-            state.detail_scroll,
-            true,
-        ),
+        (Mode::Detail, Some(issue)) => {
+            detail::render(
+                frame,
+                main,
+                issue,
+                &linked(state, issue),
+                state.detail_scroll,
+                true,
+            );
+            None
+        }
         _ if state.preview => {
             let [board_area, preview_area] =
                 Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)])
                     .areas(main);
-            board::render(frame, board_area, state);
+            let anchor = board::render(frame, board_area, state);
             match state.selected_issue() {
                 Some(issue) => {
                     detail::render(frame, preview_area, issue, &linked(state, issue), 0, false)
                 }
                 None => detail::render_empty(frame, preview_area),
             }
+            anchor
         }
         _ => board::render(frame, main, state),
     }
@@ -243,6 +255,46 @@ mod tests {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
         assert_snapshot!(render(&state, 100, 14));
+    }
+
+    #[test]
+    fn action_menu_drops_down_from_the_card_with_move_submenu() {
+        use crate::app::state::Loadable;
+        use crate::domain::{Status, StatusCategory, Transition};
+
+        let mut state = with_merge_requests(state());
+        crate::app::update::update(
+            &mut state,
+            crate::app::msg::Msg::Key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char('t'),
+            )),
+        );
+        let to = |id: &str, name: &str, category| Status {
+            id: id.into(),
+            name: name.into(),
+            category,
+        };
+        state.transitions.insert(
+            "KAN-1".into(),
+            (
+                "1".into(),
+                Loadable::Ready(vec![
+                    Transition {
+                        id: "21".into(),
+                        name: "Start".into(),
+                        to: to("2", "Doing", StatusCategory::InProgress),
+                        needs_input: false,
+                    },
+                    Transition {
+                        id: "41".into(),
+                        name: "Block".into(),
+                        to: to("4", "Blocked", StatusCategory::ToDo),
+                        needs_input: false,
+                    },
+                ]),
+            ),
+        );
+        assert_snapshot!(render(&state, 100, 18));
     }
 
     #[test]

@@ -14,11 +14,12 @@ const MIN_COLUMN_WIDTH: u16 = 24;
 const COLUMN_GAP: u16 = 1;
 const CARD_HEIGHT: u16 = 4;
 
-pub fn render(frame: &mut Frame, area: Rect, state: &State) {
+/// Returns where the focused card was drawn, for anchoring its menu.
+pub fn render(frame: &mut Frame, area: Rect, state: &State) -> Option<Rect> {
     let columns = &state.board.columns;
     if columns.is_empty() {
         render_placeholder(frame, area, state);
-        return;
+        return None;
     }
 
     let fit = ((area.width + COLUMN_GAP) / (MIN_COLUMN_WIDTH + COLUMN_GAP)).max(1) as usize;
@@ -30,6 +31,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let areas = Layout::horizontal(vec![Constraint::Fill(1); visible])
         .spacing(COLUMN_GAP)
         .split(area);
+    let mut focused = None;
     for (slot, column_area) in areas.iter().enumerate() {
         render_column(
             frame,
@@ -41,6 +43,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                 slot + 1 == visible && first + visible < columns.len(),
             ),
             &heights,
+            &mut focused,
         );
     }
 
@@ -62,6 +65,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         );
         y += 1 + height;
     }
+    focused
 }
 
 /// First index of a window of `visible` items that keeps `cursor` in view.
@@ -153,6 +157,7 @@ fn render_column(
     index: usize,
     (more_left, more_right): (bool, bool),
     heights: &[u16],
+    focused: &mut Option<Rect>,
 ) {
     let column = &state.board.columns[index];
     let active = index == state.board.col;
@@ -170,8 +175,14 @@ fn render_column(
             height: (*height).min(body.bottom() - top),
             ..body
         };
-        let (above, below) =
-            render_cards(frame, rect, state, column, column.lane_range(lane), active);
+        let (above, below) = render_cards(
+            frame,
+            rect,
+            state,
+            (column, column.lane_range(lane)),
+            active,
+            focused,
+        );
         hidden_above |= above;
         hidden_below |= below;
         y += height;
@@ -210,9 +221,9 @@ fn render_cards(
     frame: &mut Frame,
     area: Rect,
     state: &State,
-    column: &ColumnView,
-    range: Range<usize>,
+    (column, range): (&ColumnView, Range<usize>),
     active: bool,
+    focused: &mut Option<Rect>,
 ) -> (bool, bool) {
     let keys = &column.keys[range.clone()];
     if keys.is_empty() {
@@ -243,9 +254,13 @@ fn render_cards(
             .sessions
             .contains_key(key)
             .then(|| state.session_is_live(key));
+        let card_area = Rect { y, height, ..area };
+        if selected && active {
+            *focused = Some(card_area);
+        }
         render_card(
             frame,
-            Rect { y, height, ..area },
+            card_area,
             issue,
             (selected, active),
             session,

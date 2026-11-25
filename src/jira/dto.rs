@@ -188,5 +188,30 @@ pub struct DevBranch {
     pub branch: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct Transitions {
+    #[serde(default)]
+    pub transitions: Vec<Transition>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Transition {
+    pub id: String,
+    pub name: String,
+    pub to: IssueStatus,
+    #[serde(default)]
+    pub fields: std::collections::HashMap<String, TransitionField>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionField {
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub has_default_value: bool,
+}
+
 pub const ISSUE_FIELDS: &str =
     "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description";

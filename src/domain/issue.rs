@@ -85,6 +85,17 @@ pub struct Issue {
     pub sprint: Option<Sprint>,
 }
 
+/// A status change Jira allows from an issue's current status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transition {
+    pub id: String,
+    pub name: String,
+    pub to: Status,
+    /// The transition has a screen with required fields, which Kanso cannot
+    /// fill in; it is done in the browser instead.
+    pub needs_input: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Me {
     pub account_id: String,

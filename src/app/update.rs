@@ -1,8 +1,9 @@
 use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
+use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
-use super::state::{DetailState, LaneKind, Modal, Mode, Notice, State, View};
+use super::state::{DetailState, LaneKind, Loadable, Modal, Mode, Notice, State, View};
 use crate::claude::Intent;
 use crate::domain::Scope;
 use crate::domain::{MergeRequest, MrState};
@@ -19,6 +20,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.notice = None;
             if matches!(state.modal, Some(Modal::AddRepo { .. })) {
                 return launch::add_repo_key(state, key);
+            }
+            if matches!(state.modal, Some(Modal::Actions(_))) {
+                return menu::key(state, key);
             }
             if state.modal.is_some() {
                 return keymap::modal_action(key)
@@ -70,6 +74,21 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 };
                 state.gitlab.details.insert(id, (mr.updated_at, detail));
             }
+            vec![]
+        }
+        Msg::Transitions { key, result } => {
+            if let Some((_, cached)) = state.transitions.get_mut(&key) {
+                *cached = match result {
+                    Ok(list) => Loadable::Ready(list),
+                    Err(error) => Loadable::Failed(error),
+                };
+                state.dirty = true;
+            }
+            vec![]
+        }
+        Msg::Transitioned { key, to, result } => {
+            menu::transitioned(state, key, to, result);
+            state.dirty = true;
             vec![]
         }
         Msg::Launch(event) => {
@@ -152,6 +171,8 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 return fetch_details(state);
             }
         }
+        (Mode::Board, Action::Menu) => return menu::open(state, false),
+        (Mode::Board, Action::MoveMenu) => return menu::open(state, true),
         (Mode::Board, Action::Back) => state.preview = false,
         (Mode::Board, Action::TogglePreview) => state.preview = !state.preview,
         (Mode::Board, Action::ToggleScope) => {
@@ -220,7 +241,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 
 /// Fetches review threads and failed jobs for the open merge requests of
 /// the selected ticket that are not already loaded.
-fn fetch_details(state: &mut State) -> Vec<Cmd> {
+pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
     let Some(key) = state.board.selected_key().cloned() else {
         return vec![];
     };
@@ -506,10 +527,13 @@ mod tests {
     #[test]
     fn enter_opens_detail_and_escape_returns() {
         let mut state = board_state();
-        update(
-            &mut state,
-            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        );
+        // Enter opens the action menu, whose first item is the detail view.
+        for _ in 0..2 {
+            update(
+                &mut state,
+                Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            );
+        }
         assert_eq!(state.mode, Mode::Detail);
         update(&mut state, key('q'));
         assert_eq!(state.mode, Mode::Board);
@@ -915,17 +939,14 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
-        let cmds = update(
-            &mut state,
-            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        );
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        update(&mut state, enter()); // action menu
+        let cmds = update(&mut state, enter()); // "Open details"
         assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 4));
 
         update(&mut state, key('q'));
-        let again = update(
-            &mut state,
-            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        );
+        update(&mut state, enter());
+        let again = update(&mut state, enter());
         assert!(again.is_empty(), "already loading or loaded");
     }
 

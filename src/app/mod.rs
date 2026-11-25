@@ -1,6 +1,7 @@
 pub mod cmd;
 pub mod keymap;
 mod launch;
+mod menu;
 pub mod msg;
 pub mod state;
 pub mod update;
@@ -82,7 +83,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let refresh = Arc::new(Notify::new());
     let jira_sync = sync::spawn_jira(
-        client,
+        client.clone(),
         config.jira.clone(),
         Duration::from_secs(config.sync.jira_interval_secs),
         refresh.clone(),
@@ -142,6 +143,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         tx: tx.clone(),
         launch_task: None,
         gitlab,
+        jira: client,
         referenced_mrs,
     };
 

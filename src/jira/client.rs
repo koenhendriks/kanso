@@ -18,6 +18,8 @@ pub enum JiraError {
     Forbidden(String),
     #[error("Jira returned 404 for {0}")]
     NotFound(String),
+    #[error("Jira refused: {0}")]
+    Rejected(String),
     #[error("Jira rate limit hit")]
     RateLimited(Option<Duration>),
     #[error("Jira returned {status} for {path}: {body}")]
@@ -48,6 +50,25 @@ fn network_message(err: &reqwest::Error) -> &'static str {
     } else {
         "network error talking to Jira"
     }
+}
+
+/// Jira explains rejected requests in `errorMessages` and per-field `errors`.
+fn error_message(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let mut messages: Vec<String> = value
+        .get("errorMessages")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| m.as_str().map(str::to_owned))
+        .collect();
+    if let Some(errors) = value.get("errors").and_then(|e| e.as_object()) {
+        messages.extend(
+            errors
+                .values()
+                .filter_map(|m| m.as_str().map(str::to_owned)),
+        );
+    }
+    (!messages.is_empty()).then(|| messages.join("; "))
 }
 
 #[derive(Clone)]
@@ -92,34 +113,77 @@ impl JiraClient {
             .send()
             .await
             .map_err(JiraError::Network)?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let retry_after = response
-                .headers()
-                .get(header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(Duration::from_secs);
-            let body = response.text().await.unwrap_or_default();
-            return Err(match status {
-                StatusCode::UNAUTHORIZED => JiraError::Unauthorized,
-                StatusCode::FORBIDDEN => JiraError::Forbidden(path.to_owned()),
-                StatusCode::NOT_FOUND => JiraError::NotFound(path.to_owned()),
-                StatusCode::TOO_MANY_REQUESTS => JiraError::RateLimited(retry_after),
-                _ => JiraError::Http {
-                    status,
-                    path: path.to_owned(),
-                    body: body.chars().take(300).collect(),
-                },
-            });
-        }
-
-        let bytes = response.bytes().await.map_err(JiraError::Network)?;
+        let bytes = Self::check(response, path)
+            .await?
+            .bytes()
+            .await
+            .map_err(JiraError::Network)?;
         serde_json::from_slice(&bytes).map_err(|source| JiraError::Decode {
             path: path.to_owned(),
             source,
         })
+    }
+
+    async fn post(&self, path: &str, body: &serde_json::Value) -> Result<(), JiraError> {
+        let response = self
+            .http
+            .post(format!("{}{path}", self.host))
+            .basic_auth(&self.email, Some(self.token.expose_secret()))
+            .header(header::ACCEPT, "application/json")
+            .json(body)
+            .send()
+            .await
+            .map_err(JiraError::Network)?;
+        Self::check(response, path).await.map(drop)
+    }
+
+    async fn check(
+        response: reqwest::Response,
+        path: &str,
+    ) -> Result<reqwest::Response, JiraError> {
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        let body = response.text().await.unwrap_or_default();
+        Err(match status {
+            StatusCode::UNAUTHORIZED => JiraError::Unauthorized,
+            StatusCode::FORBIDDEN => JiraError::Forbidden(path.to_owned()),
+            StatusCode::NOT_FOUND => JiraError::NotFound(path.to_owned()),
+            StatusCode::TOO_MANY_REQUESTS => JiraError::RateLimited(retry_after),
+            StatusCode::BAD_REQUEST if let Some(message) = error_message(&body) => {
+                JiraError::Rejected(message)
+            }
+            _ => JiraError::Http {
+                status,
+                path: path.to_owned(),
+                body: body.chars().take(300).collect(),
+            },
+        })
+    }
+
+    pub async fn transitions(&self, key: &str) -> Result<Vec<dto::Transition>, JiraError> {
+        let page: dto::Transitions = self
+            .get(
+                &format!("/rest/api/3/issue/{key}/transitions"),
+                &[("expand", "transitions.fields")],
+            )
+            .await?;
+        Ok(page.transitions)
+    }
+
+    pub async fn transition(&self, key: &str, transition_id: &str) -> Result<(), JiraError> {
+        self.post(
+            &format!("/rest/api/3/issue/{key}/transitions"),
+            &serde_json::json!({ "transition": { "id": transition_id } }),
+        )
+        .await
     }
 
     pub async fn myself(&self) -> Result<dto::User, JiraError> {
@@ -378,5 +442,45 @@ mod tests {
         .unwrap();
         let err = client.myself().await.unwrap_err();
         assert_eq!(err.to_string(), "cannot connect to Jira");
+    }
+
+    #[tokio::test]
+    async fn transitions_list_and_post() {
+        use wiremock::matchers::body_json;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/A-1/transitions"))
+            .and(query_param("expand", "transitions.fields"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "transitions": [{
+                    "id": "21", "name": "Start",
+                    "to": {"id": "3", "name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+                    "fields": {"resolution": {"required": true, "hasDefaultValue": false}}
+                }]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue/A-1/transitions"))
+            .and(body_json(json!({"transition": {"id": "21"}})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue/A-2/transitions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "errorMessages": [], "errors": {"resolution": "Resolution is required."}
+            })))
+            .mount(&server)
+            .await;
+
+        let client = client(&server).await;
+        let transitions = client.transitions("A-1").await.unwrap();
+        assert_eq!(transitions[0].to.name, "In Progress");
+        client.transition("A-1", "21").await.unwrap();
+        let err = client.transition("A-2", "21").await.unwrap_err();
+        assert_eq!(err.to_string(), "Jira refused: Resolution is required.");
     }
 }

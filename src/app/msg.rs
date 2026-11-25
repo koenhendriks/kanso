@@ -6,7 +6,7 @@ use crossterm::event::KeyEvent;
 use jiff::Timestamp;
 
 use crate::claude::launch::{LaunchSpec, Launcher};
-use crate::domain::{ClaudeSession, IssueKey, MrDetail, MrId};
+use crate::domain::{ClaudeSession, IssueKey, MrDetail, MrId, Transition};
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
@@ -23,6 +23,15 @@ pub enum Msg {
     MrDetail {
         id: MrId,
         result: Result<MrDetail, String>,
+    },
+    Transitions {
+        key: IssueKey,
+        result: Result<Vec<Transition>, String>,
+    },
+    Transitioned {
+        key: IssueKey,
+        to: String,
+        result: Result<(), String>,
     },
     Launch(LaunchEvent),
     TmuxLive(HashSet<String>),

@@ -25,6 +25,8 @@ pub enum Action {
     Worktree,
     OpenInBrowser,
     OpenMr,
+    Menu,
+    MoveMenu,
     /// Alt+number: the view at that position in `View::ALL`.
     SwitchView(usize),
 }
@@ -112,7 +114,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('q') => Some(Quit),
             KeyCode::Char('h') | KeyCode::Left => Some(Left),
             KeyCode::Char('l') | KeyCode::Right => Some(Right),
-            KeyCode::Enter => Some(Open),
+            KeyCode::Enter => Some(Menu),
+            KeyCode::Char('t') => Some(MoveMenu),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(TogglePreview),
             KeyCode::Char('m') => Some(ToggleScope),
