@@ -1,0 +1,119 @@
+mod board;
+mod detail;
+mod statusbar;
+mod theme;
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout};
+
+use crate::app::state::{Mode, State};
+
+pub fn view(frame: &mut Frame, state: &State) {
+    let [main, status] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+
+    match (state.mode, state.selected_issue()) {
+        (Mode::Detail, Some(issue)) => {
+            detail::render(frame, main, issue, state.detail_scroll, true)
+        }
+        _ if state.preview => {
+            let [board_area, preview_area] =
+                Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)])
+                    .areas(main);
+            board::render(frame, board_area, state);
+            match state.selected_issue() {
+                Some(issue) => detail::render(frame, preview_area, issue, 0, false),
+                None => detail::render_empty(frame, preview_area),
+            }
+        }
+        _ => board::render(frame, main, state),
+    }
+
+    statusbar::render(frame, status, state);
+}
+
+#[cfg(test)]
+mod tests {
+    use insta::assert_snapshot;
+    use jiff::Timestamp;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+    use crate::app::msg::{Msg, SyncEvent};
+    use crate::app::update::update;
+    use crate::domain::board::tests::{issue, layout};
+    use crate::domain::{Issue, Me, Scope};
+    use crate::jira::JiraSnapshot;
+
+    fn state() -> State {
+        let mut issues: Vec<Issue> = vec![
+            issue("KAN-1", "1", 0),
+            issue("KAN-2", "1", 1),
+            issue("KAN-3", "2", 2),
+            issue("KAN-4", "3", 3),
+        ];
+        issues[0].summary = "Allow exporting invoices as CSV so finance can reconcile".into();
+        issues[0].issue_type = "Bug".into();
+        issues[0].priority = Some("High".into());
+        issues[0].labels = vec!["billing".into()];
+        issues[0].description_md = "## Goal\n\nExport **all** invoices.\n\n- one\n- two".into();
+        issues[2].assignee = None;
+
+        let mut state = State::new(Scope::All);
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(JiraSnapshot {
+                    me: Me {
+                        account_id: "me".into(),
+                        display_name: "Me".into(),
+                    },
+                    layout: layout(),
+                    issues,
+                }),
+                at: Timestamp::from_second(1_700_000_000).unwrap(),
+            }),
+        );
+        state
+    }
+
+    fn render(state: &State, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| view(frame, state)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    #[test]
+    fn board() {
+        assert_snapshot!(render(&state(), 90, 16));
+    }
+
+    #[test]
+    fn board_with_preview() {
+        let mut state = state();
+        state.preview = true;
+        assert_snapshot!(render(&state, 110, 18));
+    }
+
+    #[test]
+    fn detail() {
+        let mut state = state();
+        state.mode = Mode::Detail;
+        assert_snapshot!(render(&state, 70, 16));
+    }
+
+    #[test]
+    fn narrow_terminal_scrolls_columns_to_the_cursor() {
+        let mut state = state();
+        state.board.col = 2;
+        assert_snapshot!(render(&state, 40, 10));
+    }
+
+    #[test]
+    fn empty_board_before_first_sync() {
+        let mut state = State::new(Scope::Mine);
+        state.sync.in_flight = true;
+        assert_snapshot!(render(&state, 50, 6));
+    }
+}

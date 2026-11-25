@@ -1,0 +1,263 @@
+use std::time::Duration;
+
+use reqwest::{StatusCode, header};
+use secrecy::{ExposeSecret, SecretString};
+use serde::de::DeserializeOwned;
+
+use super::dto;
+
+const PAGE_SIZE: u32 = 100;
+/// Guards against a server that keeps handing out page tokens.
+const MAX_PAGES: usize = 50;
+
+#[derive(Debug, thiserror::Error)]
+pub enum JiraError {
+    #[error("Jira rejected the credentials (check email and API token)")]
+    Unauthorized,
+    #[error("Jira denied access to {0}")]
+    Forbidden(String),
+    #[error("Jira returned 404 for {0}")]
+    NotFound(String),
+    #[error("Jira rate limit hit")]
+    RateLimited(Option<Duration>),
+    #[error("Jira returned {status} for {path}: {body}")]
+    Http {
+        status: StatusCode,
+        path: String,
+        body: String,
+    },
+    #[error("{}", network_message(.0))]
+    Network(#[source] reqwest::Error),
+    #[error("unexpected response from Jira for {path}: {source}")]
+    Decode {
+        path: String,
+        #[source]
+        source: serde_json::Error,
+    },
+}
+
+/// reqwest's own message embeds the full URL, which is noise in a status bar.
+/// The complete error still goes to the log.
+fn network_message(err: &reqwest::Error) -> &'static str {
+    if err.is_timeout() {
+        "Jira timed out"
+    } else if err.is_connect() {
+        "cannot connect to Jira"
+    } else if err.is_decode() || err.is_body() {
+        "Jira sent an incomplete response"
+    } else {
+        "network error talking to Jira"
+    }
+}
+
+#[derive(Clone)]
+pub struct JiraClient {
+    http: reqwest::Client,
+    host: String,
+    email: String,
+    token: SecretString,
+}
+
+impl JiraClient {
+    pub fn new(host: &str, email: &str, token: SecretString) -> Result<Self, JiraError> {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("kanso/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(JiraError::Network)?;
+        Ok(Self {
+            http,
+            host: host.trim_end_matches('/').to_owned(),
+            email: email.to_owned(),
+            token,
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, JiraError> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.host))
+            .basic_auth(&self.email, Some(self.token.expose_secret()))
+            .header(header::ACCEPT, "application/json")
+            .query(query)
+            .send()
+            .await
+            .map_err(JiraError::Network)?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let body = response.text().await.unwrap_or_default();
+            return Err(match status {
+                StatusCode::UNAUTHORIZED => JiraError::Unauthorized,
+                StatusCode::FORBIDDEN => JiraError::Forbidden(path.to_owned()),
+                StatusCode::NOT_FOUND => JiraError::NotFound(path.to_owned()),
+                StatusCode::TOO_MANY_REQUESTS => JiraError::RateLimited(retry_after),
+                _ => JiraError::Http {
+                    status,
+                    path: path.to_owned(),
+                    body: body.chars().take(300).collect(),
+                },
+            });
+        }
+
+        let bytes = response.bytes().await.map_err(JiraError::Network)?;
+        serde_json::from_slice(&bytes).map_err(|source| JiraError::Decode {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    pub async fn myself(&self) -> Result<dto::User, JiraError> {
+        self.get("/rest/api/3/myself", &[]).await
+    }
+
+    pub async fn board_configuration(
+        &self,
+        board_id: u64,
+    ) -> Result<dto::BoardConfiguration, JiraError> {
+        self.get(
+            &format!("/rest/agile/1.0/board/{board_id}/configuration"),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn search(&self, jql: &str) -> Result<Vec<dto::Issue>, JiraError> {
+        let page_size = PAGE_SIZE.to_string();
+        let mut issues = Vec::new();
+        let mut token: Option<String> = None;
+
+        for _ in 0..MAX_PAGES {
+            let mut query = vec![
+                ("jql", jql),
+                ("fields", dto::ISSUE_FIELDS),
+                ("maxResults", page_size.as_str()),
+            ];
+            if let Some(token) = &token {
+                query.push(("nextPageToken", token));
+            }
+            let page: dto::SearchPage = self.get("/rest/api/3/search/jql", &query).await?;
+            issues.extend(page.issues);
+
+            match page.next_page_token {
+                Some(next) if page.is_last != Some(true) => token = Some(next),
+                _ => return Ok(issues),
+            }
+        }
+        tracing::warn!(pages = MAX_PAGES, "Jira search stopped at the page limit");
+        Ok(issues)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::matchers::{header_exists, method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+
+    fn issue_json(key: &str) -> serde_json::Value {
+        json!({
+            "key": key,
+            "fields": {
+                "summary": "s",
+                "status": {"id": "1", "name": "To Do", "statusCategory": {"key": "new"}},
+                "issuetype": {"name": "Task"},
+                "priority": null,
+                "assignee": null,
+                "reporter": null,
+                "updated": "2026-11-20T10:30:00.000+0100",
+                "description": null
+            }
+        })
+    }
+
+    async fn client(server: &MockServer) -> JiraClient {
+        JiraClient::new(&server.uri(), "me@example.com", SecretString::from("t")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn search_follows_page_tokens() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/search/jql"))
+            .and(query_param_is_missing("nextPageToken"))
+            .and(header_exists("authorization"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issues": [issue_json("A-1")],
+                "nextPageToken": "p2",
+                "isLast": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/search/jql"))
+            .and(query_param("nextPageToken", "p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issues": [issue_json("A-2")],
+                "isLast": true
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let issues = client(&server).await.search("project = A").await.unwrap();
+        let keys: Vec<_> = issues.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["A-1", "A-2"]);
+    }
+
+    #[tokio::test]
+    async fn maps_status_codes_to_errors() {
+        let server = MockServer::start().await;
+        Mock::given(path("/rest/api/3/myself"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/agile/1.0/board/7/configuration"))
+            .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "12"))
+            .mount(&server)
+            .await;
+
+        let client = client(&server).await;
+        assert!(matches!(
+            client.myself().await,
+            Err(JiraError::Unauthorized)
+        ));
+        assert!(matches!(
+            client.board_configuration(7).await,
+            Err(JiraError::RateLimited(Some(d))) if d == Duration::from_secs(12)
+        ));
+    }
+
+    #[tokio::test]
+    async fn unreachable_host_gives_a_short_message() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let client = JiraClient::new(
+            &format!("http://127.0.0.1:{port}"),
+            "me@example.com",
+            SecretString::from("t"),
+        )
+        .unwrap();
+        let err = client.myself().await.unwrap_err();
+        assert_eq!(err.to_string(), "cannot connect to Jira");
+    }
+}

@@ -1,0 +1,32 @@
+# Copy to ~/.config/kanso/config.toml
+
+[jira]
+host = "https://example.atlassian.net"
+email = "you@example.com"
+# Secrets can come from an environment variable, a command, or (discouraged) a plain string:
+#   token = { env = "KANSO_JIRA_TOKEN" }
+#   token = { cmd = "pass show jira/token" }
+#   token = "plain-text-token"
+token = { env = "KANSO_JIRA_TOKEN" }
+# The number in the board URL: .../jira/software/projects/PROJ/boards/42
+board_id = 42
+# Limit to the active sprint. Set to false for kanban boards, which have no sprints.
+only_active_sprint = true
+# Done tickets last updated more than this many days ago are left off the board.
+done_days = 14
+# Extra JQL, combined with AND.
+# jql_extra = "component = API"
+# Board columns to hide, e.g. the kanban backlog.
+hidden_columns = []
+
+# Replace the board's own columns. Statuses are matched by name, case-insensitively.
+# [[jira.columns]]
+# name = "In Review"
+# statuses = ["In Review", "Code Review"]
+
+[sync]
+jira_interval_secs = 60
+
+[ui]
+# mine | all
+default_scope = "mine"

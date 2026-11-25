@@ -1,0 +1,10 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 50, 6)"
+---
+"                                                  "
+"                                                  "
+"                  Loading board…                  "
+"                                                  "
+"                                                  "
+" kanso  Mine · 0 issues                 ⣾ syncing "

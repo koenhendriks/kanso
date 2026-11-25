@@ -1,0 +1,91 @@
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub account_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardConfiguration {
+    pub name: String,
+    pub filter: BoardFilter,
+    pub column_config: ColumnConfig,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BoardFilter {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ColumnConfig {
+    pub columns: Vec<Column>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Column {
+    pub name: String,
+    #[serde(default)]
+    pub statuses: Vec<StatusRef>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StatusRef {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    #[serde(default)]
+    pub issues: Vec<Issue>,
+    pub next_page_token: Option<String>,
+    #[serde(default)]
+    pub is_last: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Issue {
+    pub key: String,
+    pub fields: IssueFields,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IssueFields {
+    pub summary: String,
+    pub status: IssueStatus,
+    pub issuetype: Option<Named>,
+    pub priority: Option<Named>,
+    pub assignee: Option<User>,
+    pub reporter: Option<User>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub components: Vec<Named>,
+    pub updated: String,
+    pub description: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueStatus {
+    pub id: String,
+    pub name: String,
+    pub status_category: StatusCategoryRef,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StatusCategoryRef {
+    pub key: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Named {
+    pub name: String,
+}
+
+pub const ISSUE_FIELDS: &str =
+    "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description";

@@ -1,0 +1,315 @@
+use super::cmd::Cmd;
+use super::keymap::{self, Action};
+use super::msg::{Msg, SyncEvent};
+use super::state::{Mode, State};
+
+const BOARD_PAGE: usize = 5;
+const DETAIL_PAGE: u16 = 10;
+/// Lines the detail view renders above the description (title, meta, spacing).
+const DETAIL_HEADER_LINES: usize = 6;
+
+pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    match msg {
+        Msg::Key(key) => match keymap::action(state.mode, key) {
+            Some(action) => {
+                state.dirty = true;
+                act(state, action)
+            }
+            None => vec![],
+        },
+        Msg::Resize => {
+            state.dirty = true;
+            vec![]
+        }
+        Msg::Tick => {
+            if state.sync.in_flight {
+                state.spinner = state.spinner.wrapping_add(1);
+                state.dirty = true;
+            }
+            vec![]
+        }
+        Msg::Quit => {
+            state.quit = true;
+            vec![]
+        }
+        Msg::Sync(event) => {
+            state.dirty = true;
+            sync(state, event)
+        }
+    }
+}
+
+fn act(state: &mut State, action: Action) -> Vec<Cmd> {
+    match (state.mode, action) {
+        (_, Action::Quit) => state.quit = true,
+        (_, Action::Refresh) => return vec![Cmd::Refresh],
+
+        (Mode::Board, Action::Left) => state.board.col = state.board.col.saturating_sub(1),
+        (Mode::Board, Action::Right) => {
+            state.board.col =
+                (state.board.col + 1).min(state.board.columns.len().saturating_sub(1));
+        }
+        (Mode::Board, Action::Up) => move_row(state, |row, _| row.saturating_sub(1)),
+        (Mode::Board, Action::Down) => move_row(state, |row, last| (row + 1).min(last)),
+        (Mode::Board, Action::HalfPageUp) => {
+            move_row(state, |row, _| row.saturating_sub(BOARD_PAGE))
+        }
+        (Mode::Board, Action::HalfPageDown) => {
+            move_row(state, |row, last| (row + BOARD_PAGE).min(last))
+        }
+        (Mode::Board, Action::Top) => move_row(state, |_, _| 0),
+        (Mode::Board, Action::Bottom) => move_row(state, |_, last| last),
+        (Mode::Board, Action::Open) => {
+            if state.selected_issue().is_some() {
+                state.mode = Mode::Detail;
+                state.detail_scroll = 0;
+            }
+        }
+        (Mode::Board, Action::Back) => state.preview = false,
+        (Mode::Board, Action::TogglePreview) => state.preview = !state.preview,
+        (Mode::Board, Action::ToggleScope) => {
+            state.scope = state.scope.toggled();
+            state.rebuild_board();
+        }
+
+        (Mode::Detail, Action::Back) => state.mode = Mode::Board,
+        (Mode::Detail, Action::Up) => state.detail_scroll = state.detail_scroll.saturating_sub(1),
+        (Mode::Detail, Action::Down) => scroll_detail(state, 1),
+        (Mode::Detail, Action::HalfPageUp) => {
+            state.detail_scroll = state.detail_scroll.saturating_sub(DETAIL_PAGE);
+        }
+        (Mode::Detail, Action::HalfPageDown) => scroll_detail(state, DETAIL_PAGE),
+        (Mode::Detail, Action::Top) => state.detail_scroll = 0,
+        (Mode::Detail, Action::Bottom) => scroll_detail(state, u16::MAX),
+
+        _ => {}
+    }
+    vec![]
+}
+
+fn move_row(state: &mut State, f: impl Fn(usize, usize) -> usize) {
+    let col = state.board.col;
+    if let Some(column) = state.board.columns.get_mut(col)
+        && !column.keys.is_empty()
+    {
+        column.row = f(column.row, column.keys.len() - 1);
+    }
+}
+
+fn scroll_detail(state: &mut State, by: u16) {
+    let max = state
+        .selected_issue()
+        .map(|i| i.description_md.lines().count() + DETAIL_HEADER_LINES)
+        .unwrap_or(0);
+    let max = u16::try_from(max).unwrap_or(u16::MAX);
+    state.detail_scroll = state.detail_scroll.saturating_add(by).min(max);
+}
+
+fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
+    match event {
+        SyncEvent::Started => {
+            state.sync.in_flight = true;
+            vec![]
+        }
+        SyncEvent::Finished { snapshot, at } => {
+            state.sync.in_flight = false;
+            state.sync.error = None;
+            state.sync.last_ok = Some(at);
+            state.sync.from_cache = false;
+            state.apply_snapshot((*snapshot).clone());
+            if state.mode == Mode::Detail && state.selected_issue().is_none() {
+                state.mode = Mode::Board;
+            }
+            vec![Cmd::SaveBoard { snapshot, at }]
+        }
+        SyncEvent::Failed { error, retry_in } => {
+            state.sync.in_flight = false;
+            state.sync.error = Some(format!("{error} (retry in {}s)", retry_in.as_secs()));
+            vec![]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use jiff::Timestamp;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::domain::board::tests::{issue, layout};
+    use crate::domain::{Issue, IssueKey, Me, Person, Scope};
+    use crate::jira::JiraSnapshot;
+
+    fn key(c: char) -> Msg {
+        Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    fn snapshot(issues: Vec<Issue>) -> Msg {
+        Msg::Sync(SyncEvent::Finished {
+            snapshot: Box::new(JiraSnapshot {
+                me: Me {
+                    account_id: "me".into(),
+                    display_name: "Me".into(),
+                },
+                layout: layout(),
+                issues,
+            }),
+            at: Timestamp::UNIX_EPOCH,
+        })
+    }
+
+    fn assigned_to(mut issue: Issue, account: &str) -> Issue {
+        issue.assignee = Some(Person {
+            account_id: account.into(),
+            display_name: account.into(),
+        });
+        issue
+    }
+
+    fn board_state() -> State {
+        let mut state = State::new(Scope::All);
+        update(
+            &mut state,
+            snapshot(vec![
+                issue("A-1", "1", 0),
+                issue("A-2", "1", 1),
+                issue("A-3", "1", 2),
+                issue("B-1", "2", 3),
+            ]),
+        );
+        state
+    }
+
+    fn selected(state: &State) -> Option<&str> {
+        state.board.selected_key().map(|k| k.0.as_str())
+    }
+
+    #[test]
+    fn vim_keys_move_the_cursor_within_bounds() {
+        let mut state = board_state();
+        assert_eq!(selected(&state), Some("A-1"));
+
+        for msg in [key('j'), key('j'), key('j')] {
+            update(&mut state, msg);
+        }
+        assert_eq!(selected(&state), Some("A-3"));
+
+        update(&mut state, key('l'));
+        assert_eq!(selected(&state), Some("B-1"));
+        update(&mut state, key('l'));
+        update(&mut state, key('l'));
+        assert_eq!(state.board.col, 2, "stops at the last column");
+        assert_eq!(selected(&state), None, "Done column is empty");
+
+        update(&mut state, key('h'));
+        update(&mut state, key('h'));
+        assert_eq!(selected(&state), Some("A-3"), "column remembers its row");
+        update(&mut state, key('g'));
+        assert_eq!(selected(&state), Some("A-1"));
+        update(&mut state, key('G'));
+        assert_eq!(selected(&state), Some("A-3"));
+    }
+
+    #[test]
+    fn refresh_keeps_selection_on_the_same_ticket() {
+        let mut state = board_state();
+        update(&mut state, key('j'));
+        assert_eq!(selected(&state), Some("A-2"));
+
+        // A-2 moved to the second column and a new ticket was ranked first.
+        update(
+            &mut state,
+            snapshot(vec![
+                issue("A-0", "1", 0),
+                issue("A-1", "1", 1),
+                issue("A-2", "2", 2),
+                issue("A-3", "1", 3),
+                issue("B-1", "2", 4),
+            ]),
+        );
+        assert_eq!(selected(&state), Some("A-2"));
+        assert_eq!(state.board.col, 1);
+    }
+
+    #[test]
+    fn refresh_that_removes_selected_ticket_clamps_row() {
+        let mut state = board_state();
+        update(&mut state, key('G'));
+        update(
+            &mut state,
+            snapshot(vec![issue("A-1", "1", 0), issue("A-2", "1", 1)]),
+        );
+        assert_eq!(selected(&state), Some("A-2"));
+    }
+
+    #[test]
+    fn scope_toggle_filters_on_assignee() {
+        let mut state = State::new(Scope::Mine);
+        update(
+            &mut state,
+            snapshot(vec![
+                assigned_to(issue("A-1", "1", 0), "me"),
+                assigned_to(issue("A-2", "1", 1), "someone-else"),
+            ]),
+        );
+        assert_eq!(state.visible_issue_count(), 1);
+        update(&mut state, key('m'));
+        assert_eq!(state.scope, Scope::All);
+        assert_eq!(state.visible_issue_count(), 2);
+    }
+
+    #[test]
+    fn enter_opens_detail_and_escape_returns() {
+        let mut state = board_state();
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert_eq!(state.mode, Mode::Detail);
+        update(&mut state, key('q'));
+        assert_eq!(state.mode, Mode::Board);
+        assert!(!state.quit, "q in detail goes back instead of quitting");
+        update(&mut state, key('q'));
+        assert!(state.quit);
+    }
+
+    #[test]
+    fn sync_results_update_status_and_persist() {
+        let mut state = State::new(Scope::All);
+        update(&mut state, Msg::Sync(SyncEvent::Started));
+        assert!(state.sync.in_flight);
+
+        let cmds = update(&mut state, snapshot(vec![issue("A-1", "1", 0)]));
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveBoard { .. }]));
+        assert!(!state.sync.in_flight);
+
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Failed {
+                error: "could not reach Jira".into(),
+                retry_in: Duration::from_secs(30),
+            }),
+        );
+        assert_eq!(
+            state.sync.error.as_deref(),
+            Some("could not reach Jira (retry in 30s)")
+        );
+        assert_eq!(
+            state.board.selected_key(),
+            Some(&IssueKey::from("A-1")),
+            "board survives errors"
+        );
+    }
+
+    #[test]
+    fn r_requests_a_refresh() {
+        let mut state = board_state();
+        assert!(matches!(
+            update(&mut state, key('r')).as_slice(),
+            [Cmd::Refresh]
+        ));
+    }
+}

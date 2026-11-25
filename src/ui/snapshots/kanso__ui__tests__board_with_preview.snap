@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 18)"
+---
+"To Do 2                            Doing 1                         ›╭ KAN-1 ──────────────────────────── Bug ╮"
+"┏ KAN-1 ━━━━━━━━━━━━━━━━━━━━ Bug ┓ ╭ KAN-3 ───────────────── Story ╮│Allow exporting invoices as CSV so      │"
+"┃Allow exporting invoices as CSV ┃ │Summary of KAN-3               ││finance can reconcile                   │"
+"┃so finance can reconcile        ┃ │                               ││                                        │"
+"┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━ MM ┛ ╰─────────────────────────── -- ╯│Status 1 · High priority · Me Myself    │"
+"╭ KAN-2 ────────────────── Story ╮                                  │billing                                 │"
+"│Summary of KAN-2                │                                  │                                        │"
+"│                                │                                  │## Goal                                 │"
+"╰──────────────────────────── MM ╯                                  │                                        │"
+"                                                                    │Export all invoices.                    │"
+"                                                                    │                                        │"
+"                                                                    │- one                                   │"
+"                                                                    │- two                                   │"
+"                                                                    │                                        │"
+"                                                                    │                                        │"
+"                                                                    │                                        │"
+"                                                                    ╰────────────────────────────────────────╯"
+" Board  All · 4 issues  ⏎ open  p preview  m mine/all  r refresh  q quit                  synced 14 Nov 22:13 "

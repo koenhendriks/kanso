@@ -1,0 +1,114 @@
+use jiff::Timestamp;
+
+use super::{adf, dto};
+use crate::config::JiraConfig;
+use crate::domain::{BoardLayout, ColumnDef, Issue, IssueKey, Me, Person, Status, StatusCategory};
+
+pub fn me(user: dto::User) -> Me {
+    Me {
+        account_id: user.account_id,
+        display_name: user.display_name,
+    }
+}
+
+fn person(user: dto::User) -> Person {
+    Person {
+        account_id: user.account_id,
+        display_name: user.display_name,
+    }
+}
+
+pub fn layout(board: &dto::BoardConfiguration, config: &JiraConfig) -> BoardLayout {
+    let hidden = |name: &str| {
+        config
+            .hidden_columns
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(name))
+    };
+
+    let columns = if config.columns.is_empty() {
+        board
+            .column_config
+            .columns
+            .iter()
+            .filter(|c| !hidden(&c.name))
+            .map(|c| ColumnDef {
+                name: c.name.clone(),
+                status_ids: c.statuses.iter().map(|s| s.id.clone()).collect(),
+                status_names: vec![],
+            })
+            .collect()
+    } else {
+        config
+            .columns
+            .iter()
+            .filter(|c| !hidden(&c.name))
+            .map(|c| ColumnDef {
+                name: c.name.clone(),
+                status_ids: vec![],
+                status_names: c.statuses.iter().map(|s| s.to_lowercase()).collect(),
+            })
+            .collect()
+    };
+
+    BoardLayout {
+        name: board.name.clone(),
+        columns,
+    }
+}
+
+pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
+    let fields = raw.fields;
+    let category = match fields.status.status_category.key.as_str() {
+        "done" => StatusCategory::Done,
+        "indeterminate" => StatusCategory::InProgress,
+        _ => StatusCategory::ToDo,
+    };
+    let url = format!("{}/browse/{}", host.trim_end_matches('/'), raw.key);
+
+    Issue {
+        key: IssueKey(raw.key),
+        summary: fields.summary,
+        status: Status {
+            id: fields.status.id,
+            name: fields.status.name,
+            category,
+        },
+        issue_type: fields.issuetype.map(|t| t.name).unwrap_or_default(),
+        priority: fields.priority.map(|p| p.name),
+        assignee: fields.assignee.map(person),
+        reporter: fields.reporter.map(person),
+        labels: fields.labels,
+        components: fields.components.into_iter().map(|c| c.name).collect(),
+        description_md: fields
+            .description
+            .as_ref()
+            .map(adf::to_markdown)
+            .unwrap_or_default(),
+        updated: parse_timestamp(&fields.updated).unwrap_or(Timestamp::UNIX_EPOCH),
+        url,
+        rank,
+    }
+}
+
+/// Jira writes offsets without a colon (`+0100`), which RFC 3339 parsers reject.
+pub fn parse_timestamp(value: &str) -> Option<Timestamp> {
+    value.parse::<Timestamp>().ok().or_else(|| {
+        jiff::fmt::strtime::parse("%Y-%m-%dT%H:%M:%S%.f%z", value)
+            .and_then(|t| t.to_timestamp())
+            .ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_jira_timestamps() {
+        let ts = parse_timestamp("2026-11-20T10:30:00.123+0100").unwrap();
+        assert_eq!(ts.to_string(), "2026-11-20T09:30:00.123Z");
+        assert!(parse_timestamp("2026-11-20T09:30:00Z").is_some());
+        assert!(parse_timestamp("yesterday").is_none());
+    }
+}

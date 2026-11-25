@@ -1,0 +1,80 @@
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+use super::theme;
+use crate::app::state::{Mode, State};
+
+const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+
+pub fn render(frame: &mut Frame, area: Rect, state: &State) {
+    let board_name = state.layout.as_ref().map_or("kanso", |l| l.name.as_str());
+    let mut left = vec![
+        Span::styled(
+            format!(" {board_name} "),
+            Style::new().fg(Color::Black).bg(theme::ACCENT),
+        ),
+        Span::raw(" "),
+        Span::styled(state.scope.label(), theme::bold()),
+        Span::styled(
+            format!(" · {} issues", state.visible_issue_count()),
+            theme::muted(),
+        ),
+    ];
+
+    let sync = sync_line(state);
+    let sync_width = (sync.width() as u16).min(area.width * 2 / 3);
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(sync_width)]).areas(area);
+
+    let hints = match state.mode {
+        Mode::Board => "  ⏎ open  p preview  m mine/all  r refresh  q quit",
+        Mode::Detail => "",
+    };
+    let used: usize = left.iter().map(Span::width).sum();
+    if used + hints.chars().count() + 1 < left_area.width as usize {
+        left.push(Span::styled(hints, theme::muted()));
+    }
+
+    frame.render_widget(Line::from(left), left_area);
+    frame.render_widget(sync.right_aligned(), right_area);
+}
+
+fn sync_line(state: &State) -> Line<'static> {
+    let sync = &state.sync;
+    if sync.in_flight {
+        let frame = SPINNER[state.spinner % SPINNER.len()];
+        return Line::styled(format!(" {frame} syncing "), theme::muted());
+    }
+    let age = sync.last_ok.map(|at| {
+        let label = if sync.from_cache { "cached" } else { "synced" };
+        format!("{label} {}", format_time(at))
+    });
+    match (&sync.error, age) {
+        (Some(error), Some(age)) => Line::from(vec![
+            Span::styled(format!(" {age} · "), theme::muted()),
+            Span::styled(format!("⚠ {error} "), Style::new().fg(theme::ERROR)),
+        ]),
+        (Some(error), None) => Line::styled(format!(" ⚠ {error} "), Style::new().fg(theme::ERROR)),
+        (None, Some(age)) => Line::styled(format!(" {age} "), theme::muted()),
+        (None, None) => Line::default(),
+    }
+}
+
+fn format_time(at: Timestamp) -> String {
+    let tz = if cfg!(test) {
+        TimeZone::UTC
+    } else {
+        TimeZone::system()
+    };
+    let zoned = at.to_zoned_datetime(tz.clone());
+    let today = Timestamp::now().to_zoned_datetime(tz).date();
+    if zoned.date() == today {
+        zoned.strftime("%H:%M").to_string()
+    } else {
+        zoned.strftime("%d %b %H:%M").to_string()
+    }
+}

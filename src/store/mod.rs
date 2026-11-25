@@ -1,0 +1,218 @@
+use std::path::Path;
+
+use jiff::Timestamp;
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::domain::{BoardLayout, Issue, Me};
+use crate::jira::JiraSnapshot;
+
+/// Bump when the stored JSON shapes change incompatibly. Older caches are
+/// dropped and refetched rather than migrated: it is only a cache.
+const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("cache database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("cache database connection closed")]
+    Closed,
+    #[error("cache entry could not be decoded: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl From<tokio_rusqlite::Error<StoreError>> for StoreError {
+    fn from(err: tokio_rusqlite::Error<StoreError>) -> Self {
+        match err {
+            tokio_rusqlite::Error::Error(e) => e,
+            tokio_rusqlite::Error::Close((_, e)) => Self::Sqlite(e),
+            _ => Self::Closed,
+        }
+    }
+}
+
+impl From<tokio_rusqlite::Error<rusqlite::Error>> for StoreError {
+    fn from(err: tokio_rusqlite::Error<rusqlite::Error>) -> Self {
+        match err {
+            tokio_rusqlite::Error::Error(e) | tokio_rusqlite::Error::Close((_, e)) => {
+                Self::Sqlite(e)
+            }
+            _ => Self::Closed,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedBoard {
+    pub snapshot: JiraSnapshot,
+    pub fetched_at: Timestamp,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    conn: tokio_rusqlite::Connection,
+}
+
+impl Store {
+    pub async fn open(path: &Path) -> Result<Self, StoreError> {
+        let conn = tokio_rusqlite::Connection::open(path).await?;
+        Self::init(conn).await
+    }
+
+    #[cfg(test)]
+    pub async fn open_in_memory() -> Result<Self, StoreError> {
+        Self::init(tokio_rusqlite::Connection::open_in_memory().await?).await
+    }
+
+    async fn init(conn: tokio_rusqlite::Connection) -> Result<Self, StoreError> {
+        conn.call(|conn| {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+            if version != SCHEMA_VERSION {
+                conn.execute_batch(
+                    "DROP TABLE IF EXISTS issues;
+                     DROP TABLE IF EXISTS kv;",
+                )?;
+            }
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS issues (
+                     key TEXT PRIMARY KEY,
+                     json TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS kv (
+                     k TEXT PRIMARY KEY,
+                     v TEXT NOT NULL
+                 );",
+            )?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok::<_, rusqlite::Error>(())
+        })
+        .await?;
+        Ok(Self { conn })
+    }
+
+    pub async fn load_board(&self) -> Result<Option<CachedBoard>, StoreError> {
+        let board = self
+            .conn
+            .call(|conn| {
+                let Some(me) = kv_get::<Me>(conn, "jira.me")? else {
+                    return Ok(None);
+                };
+                let Some(layout) = kv_get::<BoardLayout>(conn, "jira.layout")? else {
+                    return Ok(None);
+                };
+                let Some(fetched_at) = kv_get::<Timestamp>(conn, "jira.fetched_at")? else {
+                    return Ok(None);
+                };
+                let mut stmt = conn.prepare("SELECT json FROM issues")?;
+                let issues = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .map(|json| Ok(serde_json::from_str::<Issue>(&json?)?))
+                    .collect::<Result<Vec<_>, StoreError>>()?;
+                Ok::<_, StoreError>(Some(CachedBoard {
+                    snapshot: JiraSnapshot { me, layout, issues },
+                    fetched_at,
+                }))
+            })
+            .await?;
+        Ok(board)
+    }
+
+    pub async fn save_board(
+        &self,
+        snapshot: JiraSnapshot,
+        fetched_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute("DELETE FROM issues", [])?;
+                {
+                    let mut insert =
+                        tx.prepare("INSERT INTO issues (key, json) VALUES (?1, ?2)")?;
+                    for issue in &snapshot.issues {
+                        insert.execute(params![issue.key.0, serde_json::to_string(issue)?])?;
+                    }
+                }
+                kv_set(&tx, "jira.me", &snapshot.me)?;
+                kv_set(&tx, "jira.layout", &snapshot.layout)?;
+                kv_set(&tx, "jira.fetched_at", &fetched_at)?;
+                tx.commit()?;
+                Ok::<_, StoreError>(())
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+fn kv_get<T: DeserializeOwned>(
+    conn: &rusqlite::Connection,
+    key: &str,
+) -> Result<Option<T>, StoreError> {
+    let json: Option<String> = conn
+        .query_row("SELECT v FROM kv WHERE k = ?1", [key], |row| row.get(0))
+        .optional()?;
+    Ok(json.map(|j| serde_json::from_str(&j)).transpose()?)
+}
+
+fn kv_set<T: Serialize>(
+    conn: &rusqlite::Connection,
+    key: &str,
+    value: &T,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO kv (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        params![key, serde_json::to_string(value)?],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::board::tests::{issue, layout};
+
+    fn snapshot(keys: &[&str]) -> JiraSnapshot {
+        JiraSnapshot {
+            me: Me {
+                account_id: "me".into(),
+                display_name: "Me".into(),
+            },
+            layout: layout(),
+            issues: keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| issue(k, "1", i as u32))
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_store_has_no_board() {
+        let store = Store::open_in_memory().await.unwrap();
+        assert!(store.load_board().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn save_replaces_previous_snapshot() {
+        let store = Store::open_in_memory().await.unwrap();
+        let at = Timestamp::from_second(1_800_000_000).unwrap();
+        store
+            .save_board(snapshot(&["A-1", "A-2"]), at)
+            .await
+            .unwrap();
+        store.save_board(snapshot(&["A-3"]), at).await.unwrap();
+
+        let cached = store.load_board().await.unwrap().unwrap();
+        assert_eq!(cached.fetched_at, at);
+        assert_eq!(cached.snapshot.layout, layout());
+        let keys: Vec<_> = cached
+            .snapshot
+            .issues
+            .iter()
+            .map(|i| i.key.0.as_str())
+            .collect();
+        assert_eq!(keys, ["A-3"]);
+    }
+}

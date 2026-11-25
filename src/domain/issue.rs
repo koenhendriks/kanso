@@ -1,0 +1,90 @@
+use std::fmt;
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct IssueKey(pub String);
+
+impl fmt::Display for IssueKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for IssueKey {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusCategory {
+    ToDo,
+    InProgress,
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub id: String,
+    pub name: String,
+    pub category: StatusCategory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub account_id: String,
+    pub display_name: String,
+}
+
+impl Person {
+    /// "Ada Lovelace" -> "AL"; used where a card has no room for the full name.
+    pub fn initials(&self) -> String {
+        self.display_name
+            .split_whitespace()
+            .filter_map(|part| part.chars().next())
+            .flat_map(char::to_uppercase)
+            .take(2)
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub key: IssueKey,
+    pub summary: String,
+    pub status: Status,
+    pub issue_type: String,
+    pub priority: Option<String>,
+    pub assignee: Option<Person>,
+    pub reporter: Option<Person>,
+    pub labels: Vec<String>,
+    pub components: Vec<String>,
+    pub description_md: String,
+    pub updated: Timestamp,
+    pub url: String,
+    /// Position in the board's rank order at the time of the last sync.
+    pub rank: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Me {
+    pub account_id: String,
+    pub display_name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_take_first_two_words() {
+        let person = Person {
+            account_id: "1".into(),
+            display_name: "ada king lovelace".into(),
+        };
+        assert_eq!(person.initials(), "AK");
+    }
+}

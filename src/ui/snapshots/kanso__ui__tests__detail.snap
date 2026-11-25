@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 70, 16)"
+---
+"╭ KAN-1 ──────────────────────────────────────────────────────── Bug ╮"
+"│Allow exporting invoices as CSV so finance can reconcile            │"
+"│                                                                    │"
+"│Status 1 · High priority · Me Myself                                │"
+"│billing                                                             │"
+"│                                                                    │"
+"│## Goal                                                             │"
+"│                                                                    │"
+"│Export all invoices.                                                │"
+"│                                                                    │"
+"│- one                                                               │"
+"│- two                                                               │"
+"│                                                                    │"
+"│                                                                    │"
+"╰───────────────────────────────── esc back · j/k scroll · r refresh ╯"
+" Board  All · 4 issues                            synced 14 Nov 22:13 "

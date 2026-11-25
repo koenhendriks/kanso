@@ -1,0 +1,70 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::state::Mode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Quit,
+    Left,
+    Right,
+    Up,
+    Down,
+    Top,
+    Bottom,
+    HalfPageDown,
+    HalfPageUp,
+    Open,
+    Back,
+    TogglePreview,
+    ToggleScope,
+    Refresh,
+}
+
+pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
+    use Action::*;
+
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl {
+        return match key.code {
+            KeyCode::Char('c') => Some(Quit),
+            KeyCode::Char('d') => Some(HalfPageDown),
+            KeyCode::Char('u') => Some(HalfPageUp),
+            _ => None,
+        };
+    }
+
+    let common = match key.code {
+        KeyCode::Char('j') | KeyCode::Down => Some(Down),
+        KeyCode::Char('k') | KeyCode::Up => Some(Up),
+        KeyCode::Char('g') | KeyCode::Home => Some(Top),
+        KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+        KeyCode::PageDown => Some(HalfPageDown),
+        KeyCode::PageUp => Some(HalfPageUp),
+        KeyCode::Char('r') => Some(Refresh),
+        _ => None,
+    };
+    if common.is_some() {
+        return common;
+    }
+
+    match mode {
+        Mode::Board => match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('h') | KeyCode::Left => Some(Left),
+            KeyCode::Char('l') | KeyCode::Right => Some(Right),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Esc => Some(Back),
+            KeyCode::Char('p') => Some(TogglePreview),
+            KeyCode::Char('m') => Some(ToggleScope),
+            _ => None,
+        },
+        Mode::Detail => match key.code {
+            KeyCode::Char('q')
+            | KeyCode::Esc
+            | KeyCode::Char('h')
+            | KeyCode::Left
+            | KeyCode::Backspace => Some(Back),
+            _ => None,
+        },
+    }
+}

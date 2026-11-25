@@ -1,0 +1,98 @@
+mod model;
+mod secret;
+
+use std::path::{Path, PathBuf};
+
+pub use model::*;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("no config file at {0}; copy config.example.toml there to get started")]
+    Missing(PathBuf),
+    #[error("could not read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("invalid config in {path}: {source}")]
+    Parse {
+        path: PathBuf,
+        source: Box<toml::de::Error>,
+    },
+    #[error("{0}")]
+    Invalid(String),
+    #[error("secret: {0}")]
+    Secret(String),
+}
+
+pub fn load(path: &Path) -> Result<Config, ConfigError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ConfigError::Missing(path.to_owned()));
+        }
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let config: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })?;
+    validate(&config)?;
+    Ok(config)
+}
+
+fn validate(config: &Config) -> Result<(), ConfigError> {
+    let host = &config.jira.host;
+    if !(host.starts_with("https://") || host.starts_with("http://")) {
+        return Err(ConfigError::Invalid(format!(
+            "jira.host must start with https:// (got {host:?})"
+        )));
+    }
+    if config.sync.jira_interval_secs < 10 {
+        return Err(ConfigError::Invalid(
+            "sync.jira_interval_secs must be at least 10".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_config_parses() {
+        let config: Config = toml::from_str(include_str!("../../config.example.toml")).unwrap();
+        validate(&config).unwrap();
+        assert_eq!(config.sync.jira_interval_secs, 60);
+    }
+
+    #[test]
+    fn minimal_config_gets_defaults() {
+        let config: Config = toml::from_str(
+            r#"
+            [jira]
+            host = "https://example.atlassian.net"
+            email = "me@example.com"
+            token = { env = "X" }
+            board_id = 1
+            "#,
+        )
+        .unwrap();
+        assert!(config.jira.only_active_sprint);
+        assert_eq!(config.jira.done_days, 14);
+        assert_eq!(config.ui.default_scope, ScopeConfig::Mine);
+    }
+
+    #[test]
+    fn rejects_host_without_scheme() {
+        let mut config: Config = toml::from_str(include_str!("../../config.example.toml")).unwrap();
+        config.jira.host = "example.atlassian.net".into();
+        assert!(validate(&config).is_err());
+    }
+}
