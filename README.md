@@ -23,6 +23,26 @@ On first start Kanso asks for what it needs: your Jira site, email and an [API t
 
 The board is cached in `~/.cache/kanso/cache.sqlite`, so later starts show it immediately and refresh in the background. Logs go to `~/.local/state/kanso/kanso.log` (`KANSO_LOG=kanso=debug` for more).
 
+## Onboarding
+
+The first start walks through everything Kanso needs. Each step is saved as soon as it succeeds.
+
+**1. Connect to Jira.** Your site (`yourcompany`, the domain, or a pasted board URL all work), email and API token. The token can live in the config file, come from a command such as `pass show jira`, or from an environment variable. Kanso tests the login before saving anything.
+
+![Connect to Jira](docs/images/onboarding-1-connect.png)
+
+**2. Pick your board.** Every board your account can see, filterable by name, project key or id.
+
+![Pick your board](docs/images/onboarding-2-board.png)
+
+**3. Your team (optional).** On sprint boards, the active sprints are listed and the ones matching your team are marked as you type. Skipped for kanban boards.
+
+![Your team](docs/images/onboarding-3-team.png)
+
+**4. Add a repository (optional).** The checkout Kanso creates worktrees in when you press `c`. Tab completes paths; leave it empty to skip and Kanso asks again the first time you need it.
+
+![Add a repository](docs/images/onboarding-4-repo.png)
+
 ## Teams and sprints
 
 When several teams share a board, their sprint names usually say which team they belong to ("Otter Sprint 42", "Birch Sprint 42"). Set `team = "otter"` under `[jira]` (the setup asks for it) and Kanso shows the active sprints whose name contains your team. `S` switches to all active sprints and back. If no active sprint matches, the board shows every sprint and the status bar says so.
