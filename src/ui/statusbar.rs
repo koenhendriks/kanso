@@ -5,10 +5,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use super::theme;
+use super::{SPINNER, theme};
 use crate::app::state::{Mode, State};
-
-const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let board_name = state.layout.as_ref().map_or("kanso", |l| l.name.as_str());
@@ -30,13 +28,24 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(sync_width)]).areas(area);
 
-    let hints = match state.mode {
-        Mode::Board => "  ⏎ open  p preview  m mine/all  r refresh  q quit",
-        Mode::Detail => "",
-    };
     let used: usize = left.iter().map(Span::width).sum();
-    if used + hints.chars().count() + 1 < left_area.width as usize {
-        left.push(Span::styled(hints, theme::muted()));
+    if let Some(notice) = &state.notice {
+        let style = if notice.error {
+            Style::new().fg(theme::ERROR)
+        } else {
+            Style::new().fg(theme::ACCENT)
+        };
+        left.push(Span::styled(format!("  {}", notice.text), style));
+    } else {
+        let hints = match state.mode {
+            Mode::Board => {
+                "  ⏎ open  c claude  w worktree  o browser  p preview  m mine/all  r refresh  q quit"
+            }
+            Mode::Detail => "",
+        };
+        if used + hints.chars().count() + 1 < left_area.width as usize {
+            left.push(Span::styled(hints, theme::muted()));
+        }
     }
 
     frame.render_widget(Line::from(left), left_area);

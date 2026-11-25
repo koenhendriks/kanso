@@ -29,6 +29,11 @@ impl Paths {
         self.cache_dir.join("cache.sqlite")
     }
 
+    /// Per-ticket files handed to Claude, e.g. `sessions/KAN-1/context.md`.
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.cache_dir.join("sessions")
+    }
+
     pub fn log_file(&self) -> PathBuf {
         self.state_dir.join("kanso.log")
     }

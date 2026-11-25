@@ -1,5 +1,6 @@
 mod board;
 mod detail;
+mod modal;
 mod statusbar;
 mod theme;
 
@@ -7,6 +8,8 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 
 use crate::app::state::{Mode, State};
+
+pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
 pub fn view(frame: &mut Frame, state: &State) {
     let [main, status] =
@@ -30,6 +33,7 @@ pub fn view(frame: &mut Frame, state: &State) {
     }
 
     statusbar::render(frame, status, state);
+    modal::render(frame, state);
 }
 
 #[cfg(test)]

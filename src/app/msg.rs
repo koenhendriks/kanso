@@ -1,8 +1,12 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crossterm::event::KeyEvent;
 use jiff::Timestamp;
 
+use crate::claude::launch::{LaunchSpec, Launcher};
+use crate::domain::{ClaudeSession, IssueKey};
 use crate::jira::JiraSnapshot;
 
 #[derive(Debug)]
@@ -12,6 +16,8 @@ pub enum Msg {
     Tick,
     Quit,
     Sync(SyncEvent),
+    Launch(LaunchEvent),
+    TmuxLive(HashSet<String>),
 }
 
 #[derive(Debug)]
@@ -24,5 +30,33 @@ pub enum SyncEvent {
     Failed {
         error: String,
         retry_in: Duration,
+    },
+}
+
+#[derive(Debug)]
+pub enum LaunchEvent {
+    Log(String),
+    Failed(String),
+    Ready {
+        spec: Box<LaunchSpec>,
+        session: Box<ClaudeSession>,
+        launcher: Launcher,
+        warnings: Vec<String>,
+    },
+    WorktreeReady {
+        key: IssueKey,
+        path: PathBuf,
+        warnings: Vec<String>,
+    },
+    Focused {
+        key: IssueKey,
+    },
+    TmuxStarted {
+        key: IssueKey,
+        target: String,
+    },
+    Exited {
+        key: IssueKey,
+        code: Option<i32>,
     },
 }

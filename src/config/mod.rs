@@ -58,6 +58,20 @@ fn validate(config: &Config) -> Result<(), ConfigError> {
             "sync.jira_interval_secs must be at least 10".into(),
         ));
     }
+    let mut names = std::collections::HashSet::new();
+    for repo in &config.repos {
+        if !names.insert(repo.name.as_str()) {
+            return Err(ConfigError::Invalid(format!(
+                "repo name {:?} is used more than once",
+                repo.name
+            )));
+        }
+    }
+    if !config.worktree.branch_template.contains("{key}") {
+        return Err(ConfigError::Invalid(
+            "worktree.branch_template must contain {key}, otherwise branches cannot be linked back to tickets".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -70,6 +84,15 @@ mod tests {
         let config: Config = toml::from_str(include_str!("../../config.example.toml")).unwrap();
         validate(&config).unwrap();
         assert_eq!(config.sync.jira_interval_secs, 60);
+        assert_eq!(config.repos[0].matches.components, ["API"]);
+        assert_eq!(config.claude.launcher, LauncherConfig::Auto);
+    }
+
+    #[test]
+    fn expands_tilde_paths() {
+        let home = directories::BaseDirs::new().unwrap().home_dir().to_owned();
+        assert_eq!(expand_tilde("~/Code/api"), home.join("Code/api"));
+        assert_eq!(expand_tilde("/srv/api"), PathBuf::from("/srv/api"));
     }
 
     #[test]

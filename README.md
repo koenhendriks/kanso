@@ -6,7 +6,9 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 
 ## Status
 
-Milestone 1 (read-only Jira board with local cache) is in place. GitLab, Claude Code launching and the settings screen follow in later milestones.
+- Milestone 1, read-only Jira board with local cache: done
+- Milestone 2, Claude Code launcher with git worktrees: done
+- Next: GitLab merge requests, ticket transitions, settings screen, notifications
 
 ## Getting started
 
@@ -14,7 +16,7 @@ Milestone 1 (read-only Jira board with local cache) is in place. GitLab, Claude 
 cargo install --path .
 mkdir -p ~/.config/kanso
 cp config.example.toml ~/.config/kanso/config.toml
-$EDITOR ~/.config/kanso/config.toml        # Jira host, email, board id
+$EDITOR ~/.config/kanso/config.toml        # Jira host, email, board id, [[repos]]
 export KANSO_JIRA_TOKEN=...                # https://id.atlassian.com/manage-profile/security/api-tokens
 kanso config check                         # validates config and tests the Jira connection
 kanso
@@ -32,6 +34,22 @@ The board is cached in `~/.cache/kanso/cache.sqlite`, so later starts show it im
 | `p` | toggle preview pane |
 | `m` | toggle Mine / All |
 | `r` | refresh now |
+| `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
+| `w` | create or reuse the ticket's worktree without starting Claude |
+| `o` | open the ticket in the browser |
 | `q`, `Ctrl-c` | quit |
+
+## Claude Code sessions
+
+Pressing `c` on a ticket:
+
+1. picks the repo from `[[repos]]` (by Jira project, component or label; a picker appears when several match),
+2. creates or reuses a branch and worktree named after the ticket (`{key}-{slug}`), running any `post_worktree` commands,
+3. writes the ticket to `~/.cache/kanso/sessions/<KEY>/context.md` and passes it to Claude with `--append-system-prompt-file`,
+4. starts `claude` with a session id that Kanso remembers, so the next `c` can resume the same conversation.
+
+Inside tmux, Claude opens in a new tmux window (or split, see `claude.launcher`) and Kanso stays on screen; pressing `c` again switches to that window. Outside tmux, Kanso hands the terminal to Claude and comes back when Claude exits. Cards with a session show `◆`, highlighted while its tmux window is open.
+
+`kanso context PROJ-123` prints the context document Claude gets.
 
 If Kanso is ever killed in a way that leaves your terminal in a strange state, run `reset`.

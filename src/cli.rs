@@ -19,6 +19,8 @@ pub enum Command {
     /// Inspect the configuration
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Print the ticket context Kanso hands to Claude, e.g. `kanso context PROJ-123`
+    Context { key: String },
 }
 
 #[derive(Debug, Subcommand)]

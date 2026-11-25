@@ -100,11 +100,23 @@ fn render_column(
         }
         let card_area = Rect { y, height, ..body };
         let selected = slot == column.row;
-        render_card(frame, card_area, issue, selected, active);
+        let session = state
+            .sessions
+            .contains_key(key)
+            .then(|| state.session_is_live(key));
+        render_card(frame, card_area, issue, selected, active, session);
     }
 }
 
-fn render_card(frame: &mut Frame, area: Rect, issue: &Issue, selected: bool, active_column: bool) {
+/// `session` is `Some(live)` when the ticket has a Claude session.
+fn render_card(
+    frame: &mut Frame,
+    area: Rect,
+    issue: &Issue,
+    selected: bool,
+    active_column: bool,
+    session: Option<bool>,
+) {
     let focused = selected && active_column;
     let border = if focused {
         Style::new().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
@@ -124,7 +136,7 @@ fn render_card(frame: &mut Frame, area: Rect, issue: &Issue, selected: bool, act
         .map(|a| a.initials())
         .unwrap_or_else(|| "--".into());
 
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(if focused {
             BorderType::Thick
         } else {
@@ -145,6 +157,14 @@ fn render_card(frame: &mut Frame, area: Rect, issue: &Issue, selected: bool, act
         .title_bottom(
             Line::from(Span::styled(format!(" {assignee} "), theme::muted())).right_aligned(),
         );
+    if let Some(live) = session {
+        let style = if live {
+            theme::bold().fg(theme::ACCENT)
+        } else {
+            theme::muted()
+        };
+        block = block.title_bottom(Line::from(Span::styled(" ◆ ", style)));
+    }
 
     let summary_style = if focused { theme::bold() } else { Style::new() };
     frame.render_widget(

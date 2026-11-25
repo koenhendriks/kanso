@@ -28,7 +28,11 @@ pub fn render(frame: &mut Frame, area: Rect, issue: &Issue, scroll: u16, focused
         );
     if focused {
         block = block.title_bottom(
-            Line::styled(" esc back · j/k scroll · r refresh ", theme::muted()).right_aligned(),
+            Line::styled(
+                " esc back · j/k scroll · c claude · w worktree · o browser ",
+                theme::muted(),
+            )
+            .right_aligned(),
         );
     }
 

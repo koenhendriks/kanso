@@ -1,9 +1,66 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 
-use crate::domain::{BoardLayout, Issue, IssueKey, Me, Scope};
+use crate::claude::Intent;
+use crate::config::RepoConfig;
+use crate::domain::{BoardLayout, ClaudeSession, Issue, IssueKey, Me, Scope};
 use crate::jira::JiraSnapshot;
+
+const MAX_LAUNCH_LOG_LINES: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Modal {
+    PickRepo {
+        key: IssueKey,
+        /// Indices into `State::repos`.
+        options: Vec<usize>,
+        cursor: usize,
+        intent: Intent,
+    },
+    ResumeOrNew {
+        key: IssueKey,
+    },
+    Launch(LaunchProgress),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchProgress {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl LaunchProgress {
+    pub fn push(&mut self, line: String) {
+        if self.lines.len() == MAX_LAUNCH_LOG_LINES {
+            self.lines.remove(0);
+        }
+        self.lines.push(line);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub error: bool,
+}
+
+impl Notice {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: false,
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: true,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -51,6 +108,12 @@ pub struct State {
     pub preview: bool,
     pub detail_scroll: u16,
     pub sync: SyncStatus,
+    pub repos: Vec<RepoConfig>,
+    pub sessions: HashMap<IssueKey, ClaudeSession>,
+    /// tmux window and pane ids that currently exist.
+    pub tmux_live: HashSet<String>,
+    pub modal: Option<Modal>,
+    pub notice: Option<Notice>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -68,6 +131,11 @@ impl State {
             preview: false,
             detail_scroll: 0,
             sync: SyncStatus::default(),
+            repos: Vec::new(),
+            sessions: HashMap::new(),
+            tmux_live: HashSet::new(),
+            modal: None,
+            notice: None,
             spinner: 0,
             dirty: true,
             quit: false,
@@ -78,6 +146,17 @@ impl State {
         self.board
             .selected_key()
             .and_then(|key| self.issues.get(key))
+    }
+
+    pub fn animating(&self) -> bool {
+        self.sync.in_flight || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
+    }
+
+    pub fn session_is_live(&self, key: &IssueKey) -> bool {
+        self.sessions
+            .get(key)
+            .and_then(|s| s.tmux_target.as_ref())
+            .is_some_and(|t| self.tmux_live.contains(t))
     }
 
     pub fn visible_issue_count(&self) -> usize {

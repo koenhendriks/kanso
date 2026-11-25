@@ -1,0 +1,17 @@
+---
+source: src/claude/context.rs
+expression: "build(&ticket, 10_000)"
+---
+# KAN-7: Add CSV export
+
+Type: Story · Status: Status 1 · Priority: High · Assignee: Me Myself
+Labels: billing
+Jira: https://example.atlassian.net/browse/KAN-7
+
+## Description
+
+Finance needs a CSV.
+
+## Acceptance criteria
+
+- has headers

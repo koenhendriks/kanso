@@ -5,11 +5,12 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::domain::{BoardLayout, Issue, Me};
+use crate::domain::{BoardLayout, ClaudeSession, Issue, Me};
 use crate::jira::JiraSnapshot;
 
-/// Bump when the stored JSON shapes change incompatibly. Older caches are
-/// dropped and refetched rather than migrated: it is only a cache.
+/// Bump when the cached JSON shapes change incompatibly. Cache tables are
+/// dropped and refetched rather than migrated. The `sessions` table is not a
+/// cache (it maps tickets to Claude conversations) and is never dropped.
 const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +84,10 @@ impl Store {
                  CREATE TABLE IF NOT EXISTS kv (
                      k TEXT PRIMARY KEY,
                      v TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS sessions (
+                     key TEXT PRIMARY KEY,
+                     json TEXT NOT NULL
                  );",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -139,6 +144,46 @@ impl Store {
                 kv_set(&tx, "jira.layout", &snapshot.layout)?;
                 kv_set(&tx, "jira.fetched_at", &fetched_at)?;
                 tx.commit()?;
+                Ok::<_, StoreError>(())
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+impl Store {
+    pub async fn load_sessions(&self) -> Result<Vec<ClaudeSession>, StoreError> {
+        let sessions = self
+            .conn
+            .call(|conn| {
+                let mut stmt = conn.prepare("SELECT json FROM sessions")?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, StoreError>(rows)
+            })
+            .await?;
+        // One unreadable row (e.g. from a newer Kanso) should not hide the rest.
+        Ok(sessions
+            .iter()
+            .filter_map(|json| match serde_json::from_str(json) {
+                Ok(session) => Some(session),
+                Err(err) => {
+                    tracing::warn!(%err, "skipping unreadable session row");
+                    None
+                }
+            })
+            .collect())
+    }
+
+    pub async fn save_session(&self, session: ClaudeSession) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO sessions (key, json) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET json = excluded.json",
+                    params![session.key.0, serde_json::to_string(&session)?],
+                )?;
                 Ok::<_, StoreError>(())
             })
             .await?;
@@ -214,5 +259,25 @@ mod tests {
             .map(|i| i.key.0.as_str())
             .collect();
         assert_eq!(keys, ["A-3"]);
+    }
+
+    #[tokio::test]
+    async fn sessions_round_trip_and_upsert() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut session = ClaudeSession {
+            key: "KAN-1".into(),
+            repo: "api".into(),
+            cwd: "/code/api".into(),
+            branch: Some("KAN-1-x".into()),
+            session_id: "uuid".into(),
+            tmux_target: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            last_used_at: Timestamp::UNIX_EPOCH,
+        };
+        store.save_session(session.clone()).await.unwrap();
+        session.tmux_target = Some("@4".into());
+        store.save_session(session.clone()).await.unwrap();
+
+        assert_eq!(store.load_sessions().await.unwrap(), [session]);
     }
 }

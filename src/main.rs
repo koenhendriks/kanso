@@ -1,7 +1,9 @@
 mod app;
+mod claude;
 mod cli;
 mod config;
 mod domain;
+mod git;
 mod jira;
 mod paths;
 mod store;
@@ -28,6 +30,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Config(ConfigCommand::Check)) => check_config(&paths).await,
+        Some(Command::Context { key }) => print_context(&paths, &key).await,
         None => {
             paths
                 .create_dirs()
@@ -52,6 +55,39 @@ async fn check_config(paths: &Paths) -> Result<()> {
         config.jira.board_id,
         board.name,
         board.column_config.columns.len()
+    );
+    Ok(())
+}
+
+async fn print_context(paths: &Paths, key: &str) -> Result<()> {
+    let config = config::load(&paths.config)?;
+    let key = key.to_uppercase();
+    let cached = match store::Store::open(&paths.cache_db()).await {
+        Ok(store) => store
+            .load_board()
+            .await
+            .ok()
+            .flatten()
+            .and_then(|board| board.snapshot.issues.into_iter().find(|i| i.key.0 == key)),
+        Err(_) => None,
+    };
+    let issue = match cached {
+        Some(issue) => issue,
+        None => {
+            let token = config.jira.token.resolve().wrap_err("jira.token")?;
+            let client = jira::JiraClient::new(&config.jira.host, &config.jira.email, token)?;
+            let raw = client
+                .search(&format!("key = \"{key}\""))
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| color_eyre::eyre::eyre!("{key} not found in Jira"))?;
+            jira::map::issue(raw, 0, client.host())
+        }
+    };
+    print!(
+        "{}",
+        claude::context::build(&issue, config.claude.context_budget_chars)
     );
     Ok(())
 }

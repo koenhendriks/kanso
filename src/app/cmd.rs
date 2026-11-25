@@ -1,8 +1,16 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use tokio::sync::Notify;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
 
+use super::msg::{LaunchEvent, Msg};
+use crate::claude::launch::{LaunchSpec, Launcher};
+use crate::claude::{self, Intent, Prepared, tmux};
+use crate::config::Config;
+use crate::domain::{ClaudeSession, Issue};
 use crate::jira::JiraSnapshot;
 use crate::store::Store;
 
@@ -13,15 +21,34 @@ pub enum Cmd {
         snapshot: Box<JiraSnapshot>,
         at: Timestamp,
     },
+    Launch {
+        issue: Box<Issue>,
+        repo: String,
+        intent: Intent,
+        previous: Option<Box<ClaudeSession>>,
+    },
+    CancelLaunch,
+    /// Handled by the app loop itself, which owns the terminal.
+    RunForeground(Box<LaunchSpec>),
+    SpawnTmux {
+        spec: Box<LaunchSpec>,
+        launcher: Launcher,
+    },
+    SaveSession(Box<ClaudeSession>),
+    OpenUrl(String),
 }
 
 pub struct Executor {
     pub store: Option<Store>,
     pub refresh: Arc<Notify>,
+    pub config: Arc<Config>,
+    pub sessions_dir: PathBuf,
+    pub tx: UnboundedSender<Msg>,
+    pub launch_task: Option<JoinHandle<()>>,
 }
 
 impl Executor {
-    pub fn run(&self, cmd: Cmd) {
+    pub fn run(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Refresh => self.refresh.notify_one(),
             Cmd::SaveBoard { snapshot, at } => {
@@ -34,6 +61,106 @@ impl Executor {
                     }
                 });
             }
+            Cmd::SaveSession(session) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_session(*session).await {
+                        tracing::warn!(%err, "could not save Claude session");
+                    }
+                });
+            }
+            Cmd::Launch {
+                issue,
+                repo,
+                intent,
+                previous,
+            } => self.launch(*issue, &repo, intent, previous.map(|p| *p)),
+            Cmd::CancelLaunch => {
+                // kill_on_drop on every child means aborting also stops git.
+                if let Some(task) = self.launch_task.take() {
+                    task.abort();
+                }
+            }
+            Cmd::SpawnTmux { spec, launcher } => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let event = match tmux::spawn(&spec, launcher).await {
+                        Ok(target) => LaunchEvent::TmuxStarted {
+                            key: spec.key.clone(),
+                            target,
+                        },
+                        Err(err) => LaunchEvent::Failed(err),
+                    };
+                    let _ = tx.send(Msg::Launch(event));
+                });
+            }
+            Cmd::OpenUrl(url) => {
+                if let Err(err) = open::that_detached(&url) {
+                    tracing::warn!(%err, url, "could not open browser");
+                }
+            }
+            Cmd::RunForeground(_) => {
+                unreachable!("RunForeground is intercepted by the app loop")
+            }
         }
+    }
+
+    fn launch(
+        &mut self,
+        issue: Issue,
+        repo: &str,
+        intent: Intent,
+        previous: Option<ClaudeSession>,
+    ) {
+        let tx = self.tx.clone();
+        let Some(repo) = self.config.repos.iter().find(|r| r.name == repo).cloned() else {
+            let _ = tx.send(Msg::Launch(LaunchEvent::Failed(format!(
+                "repo {repo:?} is no longer in the config"
+            ))));
+            return;
+        };
+        let request = claude::Request {
+            issue,
+            repo,
+            worktree: self.config.worktree.clone(),
+            claude: self.config.claude.clone(),
+            sessions_dir: self.sessions_dir.clone(),
+            intent,
+            previous,
+            launcher: Launcher::resolve(self.config.claude.launcher, tmux::in_tmux()),
+        };
+        if let Some(task) = self.launch_task.take() {
+            task.abort();
+        }
+        self.launch_task = Some(tokio::spawn(async move {
+            let key = request.issue.key.clone();
+            let log_tx = tx.clone();
+            let log = move |line: String| {
+                let _ = log_tx.send(Msg::Launch(LaunchEvent::Log(line)));
+            };
+            let event = match claude::prepare(request, &log).await {
+                Ok(Prepared::Claude {
+                    spec,
+                    session,
+                    launcher,
+                    warnings,
+                }) => LaunchEvent::Ready {
+                    spec,
+                    session,
+                    launcher,
+                    warnings,
+                },
+                Ok(Prepared::Worktree(workspace)) => LaunchEvent::WorktreeReady {
+                    key,
+                    path: workspace.cwd,
+                    warnings: workspace.warnings,
+                },
+                Ok(Prepared::Focused) => LaunchEvent::Focused { key },
+                Err(err) => LaunchEvent::Failed(err),
+            };
+            let _ = tx.send(Msg::Launch(event));
+        }));
     }
 }

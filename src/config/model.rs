@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::Deserialize;
 
 use super::secret::SecretSource;
@@ -6,9 +8,117 @@ use super::secret::SecretSource;
 pub struct Config {
     pub jira: JiraConfig,
     #[serde(default)]
+    pub repos: Vec<RepoConfig>,
+    #[serde(default)]
+    pub worktree: WorktreeConfig,
+    #[serde(default)]
+    pub claude: ClaudeConfig,
+    #[serde(default)]
     pub sync: SyncConfig,
     #[serde(default)]
     pub ui: UiConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RepoConfig {
+    pub name: String,
+    pub path: String,
+    #[serde(default, rename = "match")]
+    pub matches: RepoMatch,
+    #[serde(default)]
+    pub default: bool,
+    /// Overrides `worktree.strategy` for this repo.
+    #[serde(default)]
+    pub strategy: Option<WorktreeStrategy>,
+    /// Shell commands run inside a freshly created worktree.
+    #[serde(default)]
+    pub post_worktree: Vec<String>,
+}
+
+impl RepoConfig {
+    pub fn path(&self) -> PathBuf {
+        expand_tilde(&self.path)
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct RepoMatch {
+    pub projects: Vec<String>,
+    pub components: Vec<String>,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorktreeStrategy {
+    #[default]
+    Worktree,
+    Checkout,
+    None,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WorktreeConfig {
+    pub strategy: WorktreeStrategy,
+    /// Empty means `<repo parent>/<repo dir name>.worktrees`.
+    pub root: String,
+    pub branch_template: String,
+}
+
+impl Default for WorktreeConfig {
+    fn default() -> Self {
+        Self {
+            strategy: WorktreeStrategy::Worktree,
+            root: String::new(),
+            branch_template: "{key}-{slug}".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LauncherConfig {
+    #[default]
+    Auto,
+    Suspend,
+    TmuxWindow,
+    TmuxSplit,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ClaudeConfig {
+    pub binary: String,
+    pub launcher: LauncherConfig,
+    pub extra_args: Vec<String>,
+    pub initial_prompt: String,
+    pub context_budget_chars: usize,
+}
+
+impl Default for ClaudeConfig {
+    fn default() -> Self {
+        Self {
+            binary: "claude".into(),
+            launcher: LauncherConfig::Auto,
+            extra_args: vec![],
+            initial_prompt: "We're working on {key}: {summary}. The ticket is in your system \
+                prompt. Check the current state of this branch, then propose a plan before \
+                changing code."
+                .into(),
+            context_budget_chars: 12_000,
+        }
+    }
+}
+
+pub fn expand_tilde(path: &str) -> PathBuf {
+    let home = || directories::BaseDirs::new().map(|d| d.home_dir().to_owned());
+    match path.strip_prefix("~/") {
+        Some(rest) => home().map_or_else(|| PathBuf::from(path), |h| h.join(rest)),
+        None if path == "~" => home().unwrap_or_else(|| PathBuf::from(path)),
+        None => PathBuf::from(path),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

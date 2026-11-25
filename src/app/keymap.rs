@@ -18,6 +18,35 @@ pub enum Action {
     TogglePreview,
     ToggleScope,
     Refresh,
+    Claude,
+    Worktree,
+    OpenInBrowser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModalAction {
+    Up,
+    Down,
+    Confirm,
+    Cancel,
+    Resume,
+    New,
+}
+
+pub fn modal_action(key: KeyEvent) -> Option<ModalAction> {
+    use ModalAction::*;
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return Some(Cancel);
+    }
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => Some(Down),
+        KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => Some(Up),
+        KeyCode::Enter => Some(Confirm),
+        KeyCode::Esc | KeyCode::Char('q') => Some(Cancel),
+        KeyCode::Char('r') => Some(Resume),
+        KeyCode::Char('n') => Some(New),
+        _ => None,
+    }
 }
 
 pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
@@ -41,6 +70,9 @@ pub fn action(mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::PageDown => Some(HalfPageDown),
         KeyCode::PageUp => Some(HalfPageUp),
         KeyCode::Char('r') => Some(Refresh),
+        KeyCode::Char('c') => Some(Claude),
+        KeyCode::Char('w') => Some(Worktree),
+        KeyCode::Char('o') => Some(OpenInBrowser),
         _ => None,
     };
     if common.is_some() {

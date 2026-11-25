@@ -24,6 +24,34 @@ hidden_columns = []
 # name = "In Review"
 # statuses = ["In Review", "Code Review"]
 
+# Local checkouts Kanso can open tickets in. When several match a ticket you get a picker.
+[[repos]]
+name = "api"
+path = "~/Code/api"
+# A repo matches a ticket on any of: Jira project key, component, or label.
+match = { projects = ["PROJ"], components = ["API"], labels = [] }
+default = true
+# Run inside a new worktree, e.g. to copy untracked config or install dependencies.
+post_worktree = ["cp ../api/.env .env"]
+
+[worktree]
+# worktree: a git worktree per ticket | checkout: switch branches in the repo | none: just open the repo
+strategy = "worktree"
+# Empty means <repo parent>/<repo>.worktrees, e.g. ~/Code/api.worktrees/PROJ-123-fix-login
+root = ""
+# Must contain {key}; {slug} is the ticket summary in lowercase-with-dashes.
+branch_template = "{key}-{slug}"
+
+[claude]
+binary = "claude"
+# auto: a tmux window when running inside tmux, otherwise suspend Kanso while Claude runs
+# suspend | tmux-window | tmux-split
+launcher = "auto"
+extra_args = []
+# {key} and {summary} are replaced. The full ticket goes into Claude's system prompt.
+# initial_prompt = "We're working on {key}: {summary}. ..."
+context_budget_chars = 12000
+
 [sync]
 jira_interval_secs = 60
 

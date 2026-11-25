@@ -1,7 +1,9 @@
 use super::cmd::Cmd;
 use super::keymap::{self, Action};
+use super::launch;
 use super::msg::{Msg, SyncEvent};
 use super::state::{Mode, State};
+use crate::claude::Intent;
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
@@ -10,19 +12,25 @@ const DETAIL_HEADER_LINES: usize = 6;
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     match msg {
-        Msg::Key(key) => match keymap::action(state.mode, key) {
-            Some(action) => {
-                state.dirty = true;
-                act(state, action)
+        Msg::Key(key) => {
+            state.dirty = true;
+            state.notice = None;
+            if state.modal.is_some() {
+                return keymap::modal_action(key)
+                    .map(|action| launch::modal_key(state, action))
+                    .unwrap_or_default();
             }
-            None => vec![],
-        },
+            match keymap::action(state.mode, key) {
+                Some(action) => act(state, action),
+                None => vec![],
+            }
+        }
         Msg::Resize => {
             state.dirty = true;
             vec![]
         }
         Msg::Tick => {
-            if state.sync.in_flight {
+            if state.animating() {
                 state.spinner = state.spinner.wrapping_add(1);
                 state.dirty = true;
             }
@@ -36,6 +44,17 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             sync(state, event)
         }
+        Msg::Launch(event) => {
+            state.dirty = true;
+            launch::event(state, event)
+        }
+        Msg::TmuxLive(live) => {
+            if live != state.tmux_live {
+                state.tmux_live = live;
+                state.dirty = true;
+            }
+            vec![]
+        }
     }
 }
 
@@ -43,6 +62,14 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     match (state.mode, action) {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
+        (_, Action::Claude) => return launch::start(state, Intent::Claude { resume: false }),
+        (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly),
+        (_, Action::OpenInBrowser) => {
+            return state
+                .selected_issue()
+                .map(|issue| vec![Cmd::OpenUrl(issue.url.clone())])
+                .unwrap_or_default();
+        }
 
         (Mode::Board, Action::Left) => state.board.col = state.board.col.saturating_sub(1),
         (Mode::Board, Action::Right) => {
