@@ -234,6 +234,8 @@ pub struct GitlabState {
     /// GitLab has more merged ones than `merged` holds.
     pub merged_more: bool,
     pub merged_loading: bool,
+    /// Each section is grouped by project (p in the Merge requests view).
+    pub by_project: bool,
 }
 
 /// Merged merge requests shown at first, and added per "load more".
@@ -299,6 +301,13 @@ impl GitlabState {
         sections.push(("Waiting for my review".to_owned(), waiting));
         sections.push(("Approved by me".to_owned(), approved));
         sections.push(("Recently merged".to_owned(), merged));
+        if self.by_project {
+            // A stable sort keeps the most recent first within each project,
+            // and rows() follows the same order, so the cursor matches.
+            for (_, mrs) in &mut sections {
+                mrs.sort_by(|a, b| a.project.cmp(&b.project));
+            }
+        }
         sections
     }
 

@@ -63,7 +63,16 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
             };
             lines.push(Line::styled(text, theme::muted()));
         }
-        for mr in list {
+        let mut project: Option<&str> = None;
+        for mr in &list {
+            if gitlab.by_project && project != Some(mr.project.as_str()) {
+                project = Some(mr.project.as_str());
+                let count = list.iter().filter(|m| m.project == mr.project).count();
+                lines.push(Line::from(vec![
+                    Span::styled(format!("   {} ", mr.project), theme::bold()),
+                    Span::styled(count.to_string(), theme::muted()),
+                ]));
+            }
             let selected = index == gitlab.cursor;
             if selected {
                 selected_line = lines.len();
@@ -353,7 +362,10 @@ fn row(state: &State, mr: &MergeRequest, selected: bool) -> Line<'static> {
     let mut spans = vec![Span::styled(marker, title_style)];
     spans.extend(mr::badge(mr));
     spans.push(Span::styled(format!("  {}", mr.title), title_style));
-    spans.push(Span::styled(format!("  {}", mr.project), theme::muted()));
+    // Grouped by project, the header above already names it.
+    if !state.gitlab.by_project {
+        spans.push(Span::styled(format!("  {}", mr.project), theme::muted()));
+    }
     if !mr.authored_by_me {
         spans.push(Span::styled(
             format!("  by {}", mr.author.name),

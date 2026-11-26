@@ -27,6 +27,7 @@ pub enum Action {
     OpenMr,
     Menu,
     MoveMenu,
+    GroupByProject,
     /// Alt+number: the view at that position in `View::ALL`.
     SwitchView(usize),
 }
@@ -90,6 +91,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
             KeyCode::Esc => Some(Back),
+            KeyCode::Char('p') => Some(GroupByProject),
             _ => None,
         };
     }

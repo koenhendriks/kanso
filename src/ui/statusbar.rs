@@ -34,7 +34,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             }
             (View::Board, Mode::Detail) => "",
             _ => {
-                " j/k move  l threads  ⏎ go to ticket  o open in browser  alt+1 board  r refresh  q quit"
+                " j/k move  l threads  p by project  ⏎ go to ticket  o browser  alt+1 board  r refresh  q quit"
             }
         };
         if used + hints.chars().count() + 1 < left_area.width as usize {

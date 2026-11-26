@@ -298,6 +298,18 @@ pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
 
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
+        Action::GroupByProject => {
+            // Regrouping reorders the rows; keep the same merge request selected.
+            let selected = state.gitlab.selected().map(|mr| mr.id.clone());
+            state.gitlab.by_project = !state.gitlab.by_project;
+            if let Some(id) = selected
+                && let Some(row) = state.gitlab.rows().iter().position(|mr| mr.id == id)
+            {
+                state.gitlab.cursor = row;
+            }
+            state.lane_prefs.mrs_by_project = state.gitlab.by_project;
+            return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
+        }
         Action::Refresh => {
             let limit = state.gitlab.merged_limit.max(MERGED_PAGE);
             let mut cmds = vec![Cmd::Refresh];
@@ -1437,5 +1449,50 @@ mod tests {
             cmds.as_slice(),
             [Cmd::Refresh, Cmd::FetchMerged(10)]
         ));
+    }
+
+    #[test]
+    fn p_groups_each_section_by_project_and_keeps_the_selection() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let in_project = |iid, project: &str| {
+            let mut m = mr(iid, "KAN-1-x", "x");
+            m.project = project.into();
+            m.id = MrId::new(project, iid);
+            m
+        };
+        // Most recent first (mr() uses the iid as update time): 4, 3, 2, 1.
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                in_project(1, "team/infra"),
+                in_project(2, "team/riverfront"),
+                in_project(3, "team/infra"),
+                in_project(4, "team/riverfront"),
+            ]),
+        );
+        update(&mut state, alt('2'));
+        let order =
+            |state: &State| -> Vec<u64> { state.gitlab.rows().iter().map(|mr| mr.iid).collect() };
+        assert_eq!(order(&state), [4, 3, 2, 1]);
+        update(&mut state, key('j'));
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
+
+        let cmds = update(&mut state, key('p'));
+        assert_eq!(
+            order(&state),
+            [3, 1, 4, 2],
+            "infra first, newest first within"
+        );
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveLanePrefs(p)] if p.mrs_by_project
+        ));
+
+        update(&mut state, key('p'));
+        assert_eq!(order(&state), [4, 3, 2, 1]);
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
     }
 }

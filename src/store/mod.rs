@@ -240,6 +240,8 @@ impl Store {
 pub struct LanePrefs {
     pub unassigned_collapsed: bool,
     pub backlog_collapsed: bool,
+    /// The Merge requests view groups each section by project.
+    pub mrs_by_project: bool,
 }
 
 impl Store {

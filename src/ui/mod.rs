@@ -311,6 +311,18 @@ mod tests {
     }
 
     #[test]
+    fn merge_requests_grouped_by_project() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        let mut infra = crate::domain::link::tests::mr(12, "KAN-2-ci", "Speed up CI");
+        infra.project = "group/infra".into();
+        infra.id = crate::domain::MrId::new("group/infra", 12);
+        state.gitlab.mrs.insert(infra.id.clone(), infra);
+        state.gitlab.by_project = true;
+        assert_snapshot!(render(&state, 100, 20));
+    }
+
+    #[test]
     fn recently_merged_with_load_more() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;

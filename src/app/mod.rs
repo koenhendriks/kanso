@@ -60,7 +60,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     state.backlog_name = config.jira.backlog_sprint();
     if let Some(store) = &store {
         match store.load_lane_prefs().await {
-            Ok(prefs) => state.lane_prefs = prefs,
+            Ok(prefs) => {
+                state.gitlab.by_project = prefs.mrs_by_project;
+                state.lane_prefs = prefs;
+            }
             Err(err) => tracing::warn!(%err, "could not load lane preferences"),
         }
         match store.load_board().await {
