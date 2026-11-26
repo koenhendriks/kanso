@@ -20,8 +20,12 @@ pub enum Msg {
     Quit,
     Sync(SyncEvent),
     Gitlab(GitlabEvent),
+    /// `updated_at`, `updated` and `status` below say which version a
+    /// request was made for; an answer for an older one is dropped, so a
+    /// slow reply never overwrites a newer one.
     MrDetail {
         id: MrId,
+        updated_at: Timestamp,
         result: Result<MrDetail, String>,
     },
     Issue {
@@ -30,10 +34,12 @@ pub enum Msg {
     },
     Comments {
         key: IssueKey,
+        updated: Timestamp,
         result: Result<crate::domain::Comments, String>,
     },
     Transitions {
         key: IssueKey,
+        status: String,
         result: Result<Vec<Transition>, String>,
     },
     Transitioned {

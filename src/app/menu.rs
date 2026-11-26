@@ -99,8 +99,11 @@ fn fetch_transitions(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
     }
     state
         .transitions
-        .insert(key.clone(), (status, Loadable::Loading));
-    vec![Cmd::FetchTransitions(key.clone())]
+        .insert(key.clone(), (status.clone(), Loadable::Loading));
+    vec![Cmd::FetchTransitions {
+        key: key.clone(),
+        status,
+    }]
 }
 
 pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
@@ -600,21 +603,28 @@ mod tests {
         update(state, Msg::Key(KeyEvent::from(code)))
     }
 
+    /// Transitions of KAN-1 from the status it has now.
+    fn transitions_loaded(state: &State) -> Msg {
+        Msg::Transitions {
+            key: "KAN-1".into(),
+            status: state.issues[&"KAN-1".into()].status.id.clone(),
+            result: Ok(transitions()),
+        }
+    }
+
     fn loaded(state: &mut State) {
-        update(
-            state,
-            Msg::Transitions {
-                key: "KAN-1".into(),
-                result: Ok(transitions()),
-            },
-        );
+        let msg = transitions_loaded(state);
+        update(state, msg);
     }
 
     #[test]
     fn enter_opens_the_menu_and_prefetches_transitions() {
         let mut state = board();
         let cmds = press(&mut state, KeyCode::Enter);
-        assert!(matches!(cmds.as_slice(), [Cmd::FetchTransitions(k)] if k.0 == "KAN-1"));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::FetchTransitions { key, status }] if key.0 == "KAN-1" && status == "1"
+        ));
         let Some(Modal::Actions(menu)) = &state.modal else {
             panic!("menu should be open");
         };
@@ -688,16 +698,11 @@ mod tests {
         let mut state = board();
         let cmds = press(&mut state, KeyCode::Char('H'));
         assert!(
-            matches!(cmds.as_slice(), [Cmd::FetchTransitions(_)]),
+            matches!(cmds.as_slice(), [Cmd::FetchTransitions { .. }]),
             "waits for the transitions"
         );
-        let cmds = update(
-            &mut state,
-            Msg::Transitions {
-                key: "KAN-1".into(),
-                result: Ok(transitions()),
-            },
-        );
+        let msg = transitions_loaded(&state);
+        let cmds = update(&mut state, msg);
         assert!(cmds.is_empty());
         assert!(
             state
@@ -719,15 +724,21 @@ mod tests {
         // The move dropped the transitions: the next L waits for new ones.
         assert!(matches!(
             press(&mut state, KeyCode::Char('L')).as_slice(),
-            [Cmd::FetchTransitions(_)]
+            [Cmd::FetchTransitions { status, .. }] if status == "2"
         ));
-        let cmds = update(
-            &mut state,
-            Msg::Transitions {
-                key: "KAN-1".into(),
-                result: Ok(transitions()),
-            },
-        );
+
+        // An answer still on its way from before the move leads from the
+        // old status: it is dropped, and the step keeps waiting.
+        let stale = Msg::Transitions {
+            key: "KAN-1".into(),
+            status: "1".into(),
+            result: Ok(transitions()),
+        };
+        assert!(update(&mut state, stale).is_empty());
+        assert!(state.queued_step.is_some());
+
+        let msg = transitions_loaded(&state);
+        let cmds = update(&mut state, msg);
         // The fixture's Done column takes "status 3" by name, which no
         // transition leads to: the step explains instead of guessing.
         assert!(cmds.is_empty());

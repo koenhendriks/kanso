@@ -682,6 +682,8 @@ Status: done. Beyond the steps below, links also come from Jira's development pa
 
 ### M4: Acting on tickets + in-TUI chat
 
+Status: done. Differences from the steps below: scope cycles Mine + unassigned / Mine / All with a separate team toggle (`S`); the chat is a pane beside the board or in the merge request panel rather than a tab, opened with `a`, and continues in Claude Code with `Ctrl-o` (a plain `C` would be typed into its input); errors show as notices in the status bar and in the place that failed to load, and every one is logged.
+
 1. Transitions: picker (`t`) and `H/L`, optimistic update with rollback, screen-required fallback to browser.
 2. `/` fuzzy filter with `nucleo-matcher`; `m` scope cycling (Mine/Team/All) with team resolved from config.
 3. Jira comments in detail view.

@@ -67,11 +67,18 @@ pub enum Cmd {
         project: String,
         job_id: u64,
     },
-    FetchTransitions(IssueKey),
+    /// Where a ticket can move from `status`, the status it has now.
+    FetchTransitions {
+        key: IssueKey,
+        status: String,
+    },
     /// A ticket that is not on the board.
     FetchIssue(IssueKey),
-    /// The latest comments of a ticket, for its detail.
-    FetchComments(IssueKey),
+    /// The latest comments of a ticket, for its detail, as of its `updated`.
+    FetchComments {
+        key: IssueKey,
+        updated: Timestamp,
+    },
     /// An image from a description of a merge request in `project`.
     FetchImage {
         project: String,
@@ -319,6 +326,7 @@ impl Executor {
                     let result = request.finish(result);
                     let _ = tx.send(Msg::MrDetail {
                         id: mr.id.clone(),
+                        updated_at: mr.updated_at,
                         result,
                     });
                 });
@@ -397,24 +405,32 @@ impl Executor {
                     });
                 });
             }
-            Cmd::FetchComments(key) => {
+            Cmd::FetchComments { key, updated } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
                     let request = Request::start(format!("comments of {key}"));
                     let result = request
                         .finish(jira.comments(&key.0, COMMENTS_SHOWN).await)
                         .map(crate::jira::map::comments);
-                    let _ = tx.send(Msg::Comments { key, result });
+                    let _ = tx.send(Msg::Comments {
+                        key,
+                        updated,
+                        result,
+                    });
                 });
             }
-            Cmd::FetchTransitions(key) => {
+            Cmd::FetchTransitions { key, status } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
                     let request = Request::start(format!("transitions of {key}"));
                     let result = request
                         .finish(jira.transitions(&key.0).await)
                         .map(|list| list.into_iter().map(crate::jira::map::transition).collect());
-                    let _ = tx.send(Msg::Transitions { key, result });
+                    let _ = tx.send(Msg::Transitions {
+                        key,
+                        status,
+                        result,
+                    });
                 });
             }
             Cmd::Transition {

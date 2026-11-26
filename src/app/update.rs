@@ -118,15 +118,25 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             gitlab_event(state, event)
         }
-        Msg::MrDetail { id, result } => {
+        Msg::MrDetail {
+            id,
+            updated_at,
+            result,
+        } => {
             state.dirty = true;
             match state.gitlab.get(&id).map(|mr| mr.updated_at) {
-                Some(updated) => {
+                Some(current) if current == updated_at => {
                     let detail = match result {
                         Ok(detail) => DetailState::Ready(detail),
                         Err(error) => DetailState::Failed(error),
                     };
-                    state.gitlab.details.insert(id, (updated, detail));
+                    state.gitlab.details.insert(id, (current, detail));
+                }
+                // It changed on GitLab while this was on its way; the sync
+                // that noticed dropped these details, and the newer ones are
+                // asked for when shown.
+                Some(_) => {
+                    tracing::debug!(%id, "dropping details of an older version");
                 }
                 None => {
                     // Gone from every list meanwhile; dropping the entry lets
@@ -168,22 +178,31 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             vec![]
         }
-        Msg::Comments { key, result } => {
+        Msg::Comments {
+            key,
+            updated,
+            result,
+        } => {
             match state.comments.get_mut(&key) {
-                Some((_, comments)) => {
+                Some((asked_for, comments)) if *asked_for == updated => {
                     *comments = match result {
                         Ok(loaded) => Loadable::Ready(loaded),
                         Err(error) => Loadable::Failed(error),
                     };
                     state.dirty = true;
                 }
-                None => tracing::debug!(%key, "dropping comments nobody waits for"),
+                // A newer request replaced this one, or nobody waits.
+                _ => tracing::debug!(%key, "dropping comments of an older request"),
             }
             vec![]
         }
-        Msg::Transitions { key, result } => {
+        Msg::Transitions {
+            key,
+            status,
+            result,
+        } => {
             match state.transitions.get_mut(&key) {
-                Some((_, cached)) => {
+                Some((asked_for, cached)) if *asked_for == status => {
                     *cached = match result {
                         Ok(list) => Loadable::Ready(list),
                         Err(error) => Loadable::Failed(error),
@@ -191,9 +210,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     state.dirty = true;
                     menu::step_when_loaded(state, &key)
                 }
-                // The ticket moved meanwhile, which drops its transitions.
-                None => {
-                    tracing::debug!(%key, "dropping transitions nobody waits for");
+                // The ticket moved meanwhile: these lead from where it was.
+                _ => {
+                    tracing::debug!(%key, %status, "dropping transitions of an older status");
                     vec![]
                 }
             }
@@ -455,7 +474,7 @@ fn fetch_comments(state: &mut State, retry_failed: bool) -> Vec<Cmd> {
     state
         .comments
         .insert(key.clone(), (updated, Loadable::Loading));
-    vec![Cmd::FetchComments(key)]
+    vec![Cmd::FetchComments { key, updated }]
 }
 
 fn fetch_mr_details(state: &mut State) -> Vec<Cmd> {
@@ -1718,7 +1737,7 @@ mod tests {
         let cmds = update(&mut state, enter()); // "Open details"
         assert!(matches!(
             cmds.as_slice(),
-            [Cmd::FetchMrDetail(mr), Cmd::FetchComments(key)] if mr.iid == 4 && key.0 == "KAN-1"
+            [Cmd::FetchMrDetail(mr), Cmd::FetchComments { key, .. }] if mr.iid == 4 && key.0 == "KAN-1"
         ));
 
         update(&mut state, key('q'));
@@ -1765,7 +1784,7 @@ mod tests {
             "the merge request links to the fetched ticket"
         );
         assert!(
-            matches!(cmds.as_slice(), [Cmd::FetchComments(key)] if key.0 == "OPS-7"),
+            matches!(cmds.as_slice(), [Cmd::FetchComments { key, .. }] if key.0 == "OPS-7"),
             "its threads were requested when the merge request was selected; only its comments are new: {cmds:?}"
         );
 
@@ -1816,7 +1835,7 @@ mod tests {
         assert_eq!(state.mode(), Mode::Detail);
         assert_eq!(selected(&state), Some("KAN-3"));
         assert!(
-            matches!(cmds.as_slice(), [Cmd::FetchComments(key)] if key.0 == "KAN-3"),
+            matches!(cmds.as_slice(), [Cmd::FetchComments { key, .. }] if key.0 == "KAN-3"),
             "threads were already requested when the merge request was selected; only the comments are new: {cmds:?}"
         );
         assert!(
@@ -2431,11 +2450,13 @@ mod tests {
         );
         update(&mut state, alt('2'));
         let id = MrId::new("group/api", 4);
+        let version = state.gitlab.get(&id).unwrap().updated_at;
         let description = "Before\n\n![image](/uploads/a1/before.png)\n\nAfter\n\n![After](/uploads/b2/after.png){width=400}";
         let cmds = update(
             &mut state,
             Msg::MrDetail {
                 id: id.clone(),
+                updated_at: version,
                 result: Ok(MrDetail {
                     description: description.into(),
                     threads: vec![],
@@ -2549,6 +2570,87 @@ mod tests {
     }
 
     #[test]
+    fn late_answers_for_an_older_version_are_dropped() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::MrDetail;
+        use crate::domain::{Comment, Comments};
+
+        // Merge request details: the MR changes while they load.
+        let mut state = kan_board();
+        let version = |iid: u64, at: i64| {
+            let mut m = mr(iid, "KAN-1-export", "Export");
+            m.updated_at = Timestamp::from_second(at).unwrap();
+            m
+        };
+        update(&mut state, gitlab_snapshot(vec![version(4, 10)]));
+        update(&mut state, alt('2'));
+        let cmds = update(&mut state, gitlab_snapshot(vec![version(4, 20)]));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::FetchMrDetail(m) if m.updated_at.as_second() == 20)),
+            "the newer version is asked for"
+        );
+        let id = MrId::new("group/api", 4);
+        let answer = |at: i64, description: &str| Msg::MrDetail {
+            id: id.clone(),
+            updated_at: Timestamp::from_second(at).unwrap(),
+            result: Ok(MrDetail {
+                description: description.into(),
+                ..MrDetail::default()
+            }),
+        };
+        update(&mut state, answer(10, "old"));
+        assert_eq!(state.gitlab.detail(&id), Some(&DetailState::Loading));
+        update(&mut state, answer(20, "new"));
+        assert!(matches!(
+            state.gitlab.detail(&id),
+            Some(DetailState::Ready(d)) if d.description == "new"
+        ));
+
+        // Comments: a new comment changes the ticket while they load.
+        let mut state = kan_board();
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        let key = IssueKey::from("KAN-1");
+        let first = state.issues[&key].updated;
+        let mut changed = state.issues[&key].clone();
+        changed.updated = Timestamp::from_second(first.as_second() + 60).unwrap();
+        let later = changed.updated;
+        let mut issues: Vec<Issue> = state.issues.values().cloned().collect();
+        issues.retain(|i| i.key != key);
+        issues.push(changed);
+        let cmds = update(&mut state, snapshot(issues));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::FetchComments { updated, .. } if *updated == later))
+        );
+        let comments = |at: Timestamp, body: &str| Msg::Comments {
+            key: key.clone(),
+            updated: at,
+            result: Ok(Comments {
+                latest: vec![Comment {
+                    author: "Ada".into(),
+                    created: None,
+                    body_md: body.into(),
+                }],
+                total: 1,
+            }),
+        };
+        update(&mut state, comments(later, "new"));
+        update(&mut state, comments(first, "old, arriving last"));
+        assert!(matches!(
+            &state.comments[&key],
+            (_, Loadable::Ready(c)) if c.latest[0].body_md == "new"
+        ));
+    }
+
+    #[test]
     fn merged_ones_from_unwatched_projects_load_their_details() {
         use crate::domain::link::tests::mr;
         use crate::domain::mr::MrDetail;
@@ -2573,10 +2675,12 @@ mod tests {
         assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 2069));
 
         let id = MrId::new("acmecorp/cliff", 2069);
+        let version = state.gitlab.get(&id).unwrap().updated_at;
         update(
             &mut state,
             Msg::MrDetail {
                 id: id.clone(),
+                updated_at: version,
                 result: Ok(MrDetail {
                     description: "Panels".into(),
                     ..MrDetail::default()
@@ -2855,6 +2959,7 @@ mod tests {
             &mut state,
             Msg::MrDetail {
                 id: MrId::new("group/api", 2),
+                updated_at: Timestamp::from_second(20).unwrap(),
                 result: Ok(MrDetail::default()),
             },
         );
