@@ -8,48 +8,45 @@ use ratatui::text::{Line, Span};
 use super::{SPINNER, theme};
 use crate::app::state::{Mode, State, View};
 
+/// Shortcuts on the left, always: when the line is too narrow they are cut
+/// off at the end rather than dropped. Notices and sync state sit on the right.
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let mut left = match state.view {
-        View::Board => board_summary(state),
-        View::MergeRequests => vec![Span::raw(" ")],
+    let hints = match (state.view, state.mode) {
+        (View::Board, Mode::Board) => {
+            " ⏎ menu  c claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
+        }
+        (View::Board, Mode::Detail) => {
+            " j/k scroll  l threads  c claude  w worktree  o browser  O mr  esc back"
+        }
+        _ => {
+            " j/k move  ⏎ panel  t ticket  p by project  o browser  alt+1 board  r refresh  q quit"
+        }
     };
 
-    let sync = sync_line(state);
-    let sync_width = (sync.width() as u16).min(area.width * 2 / 3);
-    let [left_area, right_area] =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(sync_width)]).areas(area);
-
-    let used: usize = left.iter().map(Span::width).sum();
+    let mut right = Vec::new();
     if let Some(notice) = &state.notice {
         let style = if notice.error {
             Style::new().fg(theme::error())
         } else {
             Style::new().fg(theme::accent())
         };
-        left.push(Span::styled(format!("  {}", notice.text), style));
-    } else {
-        let hints = match (state.view, state.mode) {
-            (View::Board, Mode::Board) => {
-                "  ⏎ open  c claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
-            }
-            (View::Board, Mode::Detail) => "",
-            _ => {
-                " j/k move  ⏎ panel  t ticket  p by project  o browser  alt+1 board  r refresh  q quit"
-            }
-        };
-        if used + hints.chars().count() + 1 < left_area.width as usize {
-            left.push(Span::styled(hints, theme::muted()));
-        }
+        right.push(Span::styled(format!(" {} ", notice.text), style));
     }
+    right.extend(sync_line(state).spans);
+    let right = Line::from(right);
+    let right_width = (right.width() as u16).min(area.width * 2 / 3);
+    let [left_area, right_area] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(area);
 
-    frame.render_widget(Line::from(left), left_area);
-    frame.render_widget(sync.right_aligned(), right_area);
+    frame.render_widget(Line::styled(hints, theme::muted()), left_area);
+    frame.render_widget(right.right_aligned(), right_area);
 }
 
-fn board_summary(state: &State) -> Vec<Span<'static>> {
+/// Board name, sprint, scope and count; shown in the title bar.
+pub fn board_summary(state: &State) -> Vec<Span<'static>> {
     let board_name = state.layout.as_ref().map_or("Board", |l| l.name.as_str());
     let mut spans = vec![
-        Span::styled(format!(" {board_name}"), theme::bold()),
+        Span::styled(board_name.to_owned(), theme::bold()),
         Span::styled(" · ", theme::muted()),
     ];
     if let Some((sprint, warning)) = state.sprint_label() {

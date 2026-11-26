@@ -4,7 +4,7 @@ pub mod input;
 mod merge_requests;
 mod modal;
 mod mr;
-mod statusbar;
+pub mod statusbar;
 pub mod theme;
 mod thread;
 mod titlebar;

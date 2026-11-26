@@ -41,6 +41,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         tabs.push(Span::styled(view.title(), title));
         tabs.push(Span::raw("  "));
     }
+    // What the board shows, up here so the bottom line keeps room for the
+    // shortcuts.
+    if state.view == View::Board && state.layout.is_some() {
+        tabs.push(Span::styled("│ ", theme::border()));
+        tabs.extend(super::statusbar::board_summary(state));
+    }
 
     let user = state
         .me

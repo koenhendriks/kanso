@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 16)"
 ---
-" kanso   1 Board   2 Merge requests                                                    Me "
+" kanso   1 Board   2 Merge requests  │ Board · Mine + unassigned · 4 issues            Me "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "To Do 3 ↓                     Doing 0                        Done 1                       "
 "┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓                                ╭ KAN-4 ───────────── Story ╮"
@@ -17,4 +17,4 @@ expression: "render(&state, 90, 16)"
 "╰─────────────────────── MM ╯                                                             "
 "                                                                                          "
 "                                                                                          "
-" Board · Mine + unassigned · 4 issues                                 synced 14 Nov 22:13 "
+" ⏎ menu  c claude  O mr  w worktree  o browser  p preview  m scope  S synced 14 Nov 22:13 "
