@@ -7,7 +7,7 @@ use crate::claude::Intent;
 use crate::config::RepoConfig;
 use crate::domain::filter::is_mine;
 use crate::domain::link::link;
-use crate::domain::mr::ReviewThread;
+use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{
     BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
     MrId, MrState, Person, Scope, Sprint, Status, Transition,
@@ -237,6 +237,31 @@ pub struct GitlabState {
     pub merged_loading: bool,
     /// Each section is grouped by project (p in the Merge requests view).
     pub by_project: bool,
+    /// Tails of failed job logs by job id, fetched when a job is opened.
+    pub job_logs: HashMap<u64, Loadable<Vec<String>>>,
+}
+
+impl GitlabState {
+    /// The selected merge request's review threads, then its failed jobs.
+    pub fn selected_items(&self) -> Vec<ReviewItem<'_>> {
+        self.selected().map(|mr| self.items(mr)).unwrap_or_default()
+    }
+
+    /// Only open merge requests with loaded details have items.
+    pub fn items<'a>(&'a self, mr: &'a MergeRequest) -> Vec<ReviewItem<'a>> {
+        if mr.state != MrState::Opened {
+            return vec![];
+        }
+        match self.detail(&mr.id) {
+            Some(DetailState::Ready(detail)) => detail
+                .threads
+                .iter()
+                .map(|t| ReviewItem::Thread(mr, t))
+                .chain(detail.failed_jobs.iter().map(|j| ReviewItem::Job(mr, j)))
+                .collect(),
+            _ => vec![],
+        }
+    }
 }
 
 /// Merged merge requests shown at first, and added per "load more".
@@ -252,6 +277,17 @@ pub enum MrPane {
     Threads { cursor: usize },
     /// One thread opened with all its replies.
     Thread { index: usize, scroll: u16 },
+    /// A failed job's log opened; `from_bottom` counts rows up from its end,
+    /// where the error usually is.
+    Job { index: usize, from_bottom: u16 },
+}
+
+/// Something to pick in a merge request's side panel: its open review
+/// threads, then its failed jobs.
+#[derive(Debug, Clone, Copy)]
+pub enum ReviewItem<'a> {
+    Thread(&'a MergeRequest, &'a ReviewThread),
+    Job(&'a MergeRequest, &'a FailedJob),
 }
 
 impl GitlabState {
@@ -615,17 +651,12 @@ impl State {
         gitlab.links = links;
     }
 
-    /// The open review threads of a ticket's merge requests, in the order
-    /// the ticket detail lists them. Only loaded threads count.
-    pub fn ticket_threads(&self, key: &IssueKey) -> Vec<(&MergeRequest, &ReviewThread)> {
+    /// The review threads and failed jobs of a ticket's merge requests, in
+    /// the order the ticket detail lists them. Only loaded ones count.
+    pub fn ticket_items(&self, key: &IssueKey) -> Vec<ReviewItem<'_>> {
         self.linked_mrs(key)
             .into_iter()
-            .filter(|mr| mr.state == MrState::Opened)
-            .filter_map(|mr| match self.gitlab.detail(&mr.id) {
-                Some(DetailState::Ready(detail)) => Some((mr, detail)),
-                _ => None,
-            })
-            .flat_map(|(mr, detail)| detail.threads.iter().map(move |thread| (mr, thread)))
+            .flat_map(|mr| self.gitlab.items(mr))
             .collect()
     }
 

@@ -196,6 +196,8 @@ pub struct DetailPipeline {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Job {
+    /// A global id such as `gid://gitlab/Ci::Build/123`.
+    pub id: Option<String>,
     pub name: String,
     pub stage: Option<Stage>,
     pub web_path: Option<String>,

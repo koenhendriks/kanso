@@ -214,6 +214,8 @@ pub struct ThreadNote {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJob {
+    /// GitLab's numeric job id, for fetching its log.
+    pub id: Option<u64>,
     pub name: String,
     pub stage: String,
     pub web_url: Option<String>,

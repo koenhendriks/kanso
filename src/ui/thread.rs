@@ -9,7 +9,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::theme;
+use super::{SPINNER, theme};
+use crate::app::state::Loadable;
 use crate::domain::mr::ReviewThread;
 
 /// One thread with all its replies, scrollable, messages separated by a
@@ -67,6 +68,67 @@ pub fn render(frame: &mut Frame, area: Rect, title: String, thread: &ReviewThrea
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0))
+            .block(block),
+        area,
+    );
+}
+
+/// The end of a failed job's log, in its own colors. `from_bottom` counts
+/// rows up from the end, where the error usually is.
+pub fn render_job(
+    frame: &mut Frame,
+    area: Rect,
+    title: String,
+    log: Option<&Loadable<Vec<String>>>,
+    (from_bottom, spinner): (u16, usize),
+) {
+    use ansi_to_tui::IntoText;
+
+    let current = theme::current();
+    let lines: Vec<Line<'static>> = match log {
+        None => vec![Line::styled(
+            "GitLab did not report an id for this job, so its log cannot be fetched.",
+            theme::muted(),
+        )],
+        Some(Loadable::Loading) => vec![Line::styled(
+            format!("{} Loading the job log…", SPINNER[spinner % SPINNER.len()]),
+            Style::new().fg(current.accent),
+        )],
+        Some(Loadable::Failed(error)) => vec![Line::styled(
+            format!("Could not load the job log: {error}"),
+            Style::new().fg(current.red),
+        )],
+        Some(Loadable::Ready(log)) if log.is_empty() => {
+            vec![Line::styled("The job log is empty.", theme::muted())]
+        }
+        Some(Loadable::Ready(log)) => log
+            .iter()
+            .map(|line| {
+                line.as_bytes()
+                    .into_text()
+                    .ok()
+                    .and_then(|text| text.lines.into_iter().next())
+                    .unwrap_or_else(|| Line::raw(line.clone()))
+            })
+            .collect(),
+    };
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(current.red))
+        .title(Line::styled(title, theme::bold()))
+        .title_bottom(
+            Line::styled(" j/k scroll · g start · G end · h back ", theme::muted()).right_aligned(),
+        );
+    let inner = block.inner(area);
+    let total = wrapped_rows(&lines, inner.width);
+    let top = total
+        .saturating_sub(inner.height)
+        .saturating_sub(from_bottom);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((top, 0))
             .block(block),
         area,
     );

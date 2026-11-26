@@ -73,6 +73,7 @@ fn board_view(
                 &linked(state, issue),
                 (state.detail_scroll, state.detail_pane),
                 true,
+                (&state.gitlab.job_logs, state.spinner),
             );
             anchor
         }
@@ -91,6 +92,7 @@ fn board_view(
                         &linked,
                         (0, crate::app::state::MrPane::List),
                         false,
+                        (&state.gitlab.job_logs, state.spinner),
                     )
                 }
                 None => detail::render_empty(frame, preview_area),
@@ -258,6 +260,7 @@ mod tests {
                         }],
                     }],
                     failed_jobs: vec![FailedJob {
+                        id: Some(9001),
                         name: "phpstan".into(),
                         stage: "lint".into(),
                         web_url: None,
@@ -417,6 +420,40 @@ mod tests {
             scroll: 0,
         };
         assert_snapshot!("ticket_detail_open_thread", render(&state, 90, 16));
+    }
+
+    #[test]
+    fn failed_job_log_opens_at_its_end_with_colors() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        // The fixture has one thread, then the failed phpstan job.
+        state.gitlab.pane = crate::app::state::MrPane::Job {
+            index: 1,
+            from_bottom: 0,
+        };
+        let mut log: Vec<String> = (1..=30).map(|n| format!("$ step {n}")).collect();
+        log.push("\u{1b}[31;1mERROR: Job failed: exit code 1\u{1b}[0;m".into());
+        state
+            .gitlab
+            .job_logs
+            .insert(9001, crate::app::state::Loadable::Ready(log));
+        assert_snapshot!(render(&state, 130, 12));
+
+        let mut terminal = Terminal::new(TestBackend::new(130, 12)).unwrap();
+        terminal.draw(|frame| view(frame, &state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let error_row = (0..12)
+            .find(|&y| {
+                (0..130)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("ERROR: Job failed")
+            })
+            .expect("the last line is in view");
+        assert!(
+            (0..130).any(|x| buffer[(x, error_row)].fg == ratatui::style::Color::Red),
+            "ANSI colors are kept"
+        );
     }
 
     #[test]

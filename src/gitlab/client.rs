@@ -84,27 +84,11 @@ impl GitlabClient {
             .send()
             .await
             .map_err(GitlabError::Network)?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let retry_after = response
-                .headers()
-                .get(header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse().ok())
-                .map(Duration::from_secs);
-            let body = response.text().await.unwrap_or_default();
-            return Err(match status {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => GitlabError::Unauthorized,
-                StatusCode::TOO_MANY_REQUESTS => GitlabError::RateLimited(retry_after),
-                _ => GitlabError::Http {
-                    status,
-                    body: body.chars().take(300).collect(),
-                },
-            });
-        }
-
-        let bytes = response.bytes().await.map_err(GitlabError::Network)?;
+        let bytes = Self::check(response)
+            .await?
+            .bytes()
+            .await
+            .map_err(GitlabError::Network)?;
         let parsed: GraphqlResponse<T> =
             serde_json::from_slice(&bytes).map_err(GitlabError::Decode)?;
         match (parsed.data, parsed.errors.is_empty()) {
@@ -120,6 +104,44 @@ impl GitlabClient {
                     .join("; "),
             )),
         }
+    }
+
+    /// A REST call returning plain text, such as a job's log.
+    pub async fn rest_text(&self, path: &str) -> Result<String, GitlabError> {
+        let response = self
+            .http
+            .get(format!("{}/api/v4{path}", self.host))
+            .bearer_auth(self.token.expose_secret())
+            .send()
+            .await
+            .map_err(GitlabError::Network)?;
+        Self::check(response)
+            .await?
+            .text()
+            .await
+            .map_err(GitlabError::Network)
+    }
+
+    async fn check(response: reqwest::Response) -> Result<reqwest::Response, GitlabError> {
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let retry_after = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok())
+            .map(Duration::from_secs);
+        let body = response.text().await.unwrap_or_default();
+        Err(match status {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => GitlabError::Unauthorized,
+            StatusCode::TOO_MANY_REQUESTS => GitlabError::RateLimited(retry_after),
+            _ => GitlabError::Http {
+                status,
+                body: body.chars().take(300).collect(),
+            },
+        })
     }
 }
 

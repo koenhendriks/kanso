@@ -3,8 +3,11 @@ use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
+use std::collections::HashMap;
+
 use super::state::{
-    DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, State, View,
+    DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, ReviewItem, State,
+    View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -109,6 +112,17 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Transitioned { key, to, result } => {
             menu::transitioned(state, key, to, result);
+            state.dirty = true;
+            vec![]
+        }
+        Msg::JobLog { job_id, result } => {
+            state.gitlab.job_logs.insert(
+                job_id,
+                match result {
+                    Ok(lines) => Loadable::Ready(lines),
+                    Err(error) => Loadable::Failed(error),
+                },
+            );
             state.dirty = true;
             vec![]
         }
@@ -340,29 +354,99 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
             state.gitlab.pane = panel_pane(state, scroll, action);
             vec![]
         }
-        MrPane::Threads { cursor } => {
-            let count = selected_threads(state).map_or(0, <[_]>::len);
-            // Stepping back out of the threads lands on the panel.
-            state.gitlab.pane = match threads_pane(count, cursor, action) {
+        pane @ (MrPane::Threads { .. } | MrPane::Thread { .. } | MrPane::Job { .. }) => {
+            let (next, fetch) = {
+                let items = state.gitlab.selected_items();
+                items_step(&items, &state.gitlab.job_logs, pane, action)
+            };
+            // Stepping back out of the items lands on the panel.
+            state.gitlab.pane = match next {
                 MrPane::List => MrPane::Panel { scroll: 0 },
                 pane => pane,
             };
-            vec![]
-        }
-        MrPane::Thread { index, scroll } => {
-            let thread = selected_threads(state).and_then(|t| t.get(index));
-            state.gitlab.pane = thread_pane(thread, index, scroll, action);
-            vec![]
+            fetch_job_log(state, fetch)
         }
     }
 }
 
-/// Open review threads of the merge request selected in the list, once loaded.
-fn selected_threads(state: &State) -> Option<&[ReviewThread]> {
-    let mr = state.gitlab.selected()?;
-    match state.gitlab.detail(&mr.id)? {
-        DetailState::Ready(detail) => Some(&detail.threads),
-        _ => None,
+/// One step of navigation among a merge request's review items, shared by
+/// the Merge requests view and the ticket detail. Opening a failed job
+/// whose log is not loaded yet also returns what to fetch.
+fn items_step(
+    items: &[ReviewItem],
+    logs: &HashMap<u64, Loadable<Vec<String>>>,
+    pane: MrPane,
+    action: Action,
+) -> (MrPane, Option<(String, u64)>) {
+    match pane {
+        MrPane::Threads { cursor } => {
+            let next = threads_pane(items.len(), cursor, action);
+            if let MrPane::Thread { index, .. } = next
+                && let Some(ReviewItem::Job(mr, job)) = items.get(index)
+            {
+                // Only fetched now, when the job is opened; failed ones retry.
+                let fetch = job
+                    .id
+                    .filter(|id| {
+                        !matches!(logs.get(id), Some(Loadable::Ready(_) | Loadable::Loading))
+                    })
+                    .map(|id| (mr.project.clone(), id));
+                return (
+                    MrPane::Job {
+                        index,
+                        from_bottom: 0,
+                    },
+                    fetch,
+                );
+            }
+            (next, None)
+        }
+        MrPane::Thread { index, scroll } => match items.get(index) {
+            Some(ReviewItem::Thread(_, thread)) => {
+                (thread_pane(Some(thread), index, scroll, action), None)
+            }
+            _ => (MrPane::List, None),
+        },
+        MrPane::Job { index, from_bottom } => {
+            let lines = match items.get(index) {
+                Some(ReviewItem::Job(_, job)) => match job.id.and_then(|id| logs.get(&id)) {
+                    Some(Loadable::Ready(lines)) => lines.len(),
+                    _ => 0,
+                },
+                _ => return (MrPane::List, None),
+            };
+            (job_pane(lines, index, from_bottom, action), None)
+        }
+        pane => (pane, None),
+    }
+}
+
+fn fetch_job_log(state: &mut State, fetch: Option<(String, u64)>) -> Vec<Cmd> {
+    let Some((project, job_id)) = fetch else {
+        return vec![];
+    };
+    state.gitlab.job_logs.insert(job_id, Loadable::Loading);
+    vec![Cmd::FetchJobLog { project, job_id }]
+}
+
+/// A job log opened at its end; up scrolls back towards the start.
+fn job_pane(lines: usize, index: usize, from_bottom: u16, action: Action) -> MrPane {
+    let max = u16::try_from(lines).unwrap_or(u16::MAX);
+    let from_bottom = match action {
+        Action::Up => from_bottom.saturating_add(1),
+        Action::Down => from_bottom.saturating_sub(1),
+        Action::HalfPageUp => from_bottom.saturating_add(DETAIL_PAGE),
+        Action::HalfPageDown => from_bottom.saturating_sub(DETAIL_PAGE),
+        Action::Top => max,
+        Action::Bottom => 0,
+        Action::Left | Action::Back | Action::Quit => {
+            return MrPane::Threads { cursor: index };
+        }
+        _ => from_bottom,
+    };
+    MrPane::Job {
+        index,
+        from_bottom: from_bottom.min(max),
     }
 }
 
@@ -384,10 +468,10 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
             | Action::Back
             | Action::Quit
     );
-    let pane = match state.detail_pane {
+    let (pane, fetch) = match state.detail_pane {
         MrPane::List if matches!(action, Action::Right | Action::Open) => {
-            if !state.ticket_threads(&key).is_empty() {
-                MrPane::Threads { cursor: 0 }
+            if !state.ticket_items(&key).is_empty() {
+                (MrPane::Threads { cursor: 0 }, None)
             } else {
                 let loading = state
                     .linked_mrs(&key)
@@ -396,22 +480,21 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
                 state.notice = Some(Notice::info(if loading {
                     "Review threads are still loading"
                 } else {
-                    "This ticket's merge requests have no open review threads"
+                    "This ticket's merge requests have no open threads or failed jobs"
                 }));
-                MrPane::List
+                (MrPane::List, None)
             }
         }
-        MrPane::Threads { cursor } if navigation => {
-            threads_pane(state.ticket_threads(&key).len(), cursor, action)
-        }
-        MrPane::Thread { index, scroll } if navigation => {
-            let threads = state.ticket_threads(&key);
-            thread_pane(threads.get(index).map(|(_, t)| *t), index, scroll, action)
+        pane @ (MrPane::Threads { .. } | MrPane::Thread { .. } | MrPane::Job { .. })
+            if navigation =>
+        {
+            let items = state.ticket_items(&key);
+            items_step(&items, &state.gitlab.job_logs, pane, action)
         }
         _ => return None,
     };
     state.detail_pane = pane;
-    Some(vec![])
+    Some(fetch_job_log(state, fetch))
 }
 
 /// Picking one of `count` threads; shared by the Merge requests view and
@@ -568,7 +651,7 @@ fn panel_pane(state: &mut State, scroll: u16, action: Action) -> MrPane {
         Action::Left | Action::Back | Action::Quit => return MrPane::List,
         Action::Right | Action::Open => {
             let notice = match detail {
-                Some((_, DetailState::Ready(d))) if !d.threads.is_empty() => {
+                Some((_, DetailState::Ready(_))) if !state.gitlab.selected_items().is_empty() => {
                     return MrPane::Threads { cursor: 0 };
                 }
                 Some((_, DetailState::Loading)) | None => {
@@ -577,9 +660,9 @@ fn panel_pane(state: &mut State, scroll: u16, action: Action) -> MrPane {
                 Some((_, DetailState::Failed(error))) => {
                     Notice::error(format!("Could not load review threads: {error}"))
                 }
-                Some((reference, DetailState::Ready(_))) => {
-                    Notice::info(format!("{reference} has no open review threads"))
-                }
+                Some((reference, DetailState::Ready(_))) => Notice::info(format!(
+                    "{reference} has no open review threads or failed jobs"
+                )),
             };
             state.notice = Some(notice);
             scroll
@@ -1697,5 +1780,87 @@ mod tests {
         assert_eq!(state.mode, Mode::Detail);
         update(&mut state, key('h'));
         assert_eq!(state.mode, Mode::Board);
+    }
+
+    #[test]
+    fn failed_job_logs_load_only_when_opened() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{FailedJob, MrDetail, ReviewThread};
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        update(&mut state, alt('2'));
+        let id = MrId::new("group/api", 4);
+        let updated = state.gitlab.mrs[&id].updated_at;
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    description: String::new(),
+                    threads: vec![ReviewThread {
+                        author: "Ada".into(),
+                        location: None,
+                        body: "Why?".into(),
+                        created_at: None,
+                        replies: vec![],
+                    }],
+                    failed_jobs: vec![FailedJob {
+                        id: Some(77),
+                        name: "phpunit".into(),
+                        stage: "test".into(),
+                        web_url: None,
+                    }],
+                }),
+            ),
+        );
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        update(&mut state, enter()); // panel
+        update(&mut state, enter()); // items: the thread, then the job
+        let cmds = update(&mut state, key('j'));
+        assert!(cmds.is_empty(), "selecting a job fetches nothing");
+        assert!(state.gitlab.job_logs.is_empty());
+
+        let cmds = update(&mut state, enter());
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::FetchJobLog { project, job_id: 77 }] if project == "group/api"
+        ));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Job {
+                index: 1,
+                from_bottom: 0
+            }
+        );
+
+        update(
+            &mut state,
+            Msg::JobLog {
+                job_id: 77,
+                result: Ok((1..=50).map(|n| format!("line {n}")).collect()),
+            },
+        );
+        update(&mut state, key('k'));
+        update(&mut state, key('k'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Job {
+                index: 1,
+                from_bottom: 2
+            },
+            "k scrolls up from the end"
+        );
+
+        update(&mut state, key('h'));
+        assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 1 });
+        assert!(
+            update(&mut state, enter()).is_empty(),
+            "a loaded log is not fetched again"
+        );
     }
 }

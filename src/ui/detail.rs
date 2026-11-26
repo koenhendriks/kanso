@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
 use ratatui::Frame;
@@ -7,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme, thread};
-use crate::app::state::{DetailState, MrPane};
+use crate::app::state::{DetailState, Loadable, MrPane, ReviewItem};
 use crate::domain::{Issue, MergeRequest, MrState};
 
 /// A ticket's merge request with its review detail, when loaded.
@@ -22,21 +23,38 @@ pub fn render(
     mrs: &[LinkedMr],
     (scroll, pane): (u16, MrPane),
     focused: bool,
+    job_logs: (&HashMap<u64, Loadable<Vec<String>>>, usize),
 ) {
     let pane = if focused { pane } else { MrPane::List };
-    if let MrPane::Thread { index, scroll } = pane {
-        let threads = open_threads(mrs);
-        if let Some((mr, open)) = threads.get(index) {
-            let title = format!(
-                " {} · {} · thread {}/{} ",
-                issue.key,
-                mr.reference(),
-                index + 1,
-                threads.len()
-            );
-            thread::render(frame, area, title, open, scroll);
-            return;
+    let items = open_items(mrs);
+    match (pane, &items) {
+        (MrPane::Thread { index, scroll }, items) => {
+            if let Some(ReviewItem::Thread(mr, open)) = items.get(index) {
+                let title = format!(
+                    " {} · {} · thread {} ",
+                    issue.key,
+                    mr.reference(),
+                    index + 1
+                );
+                thread::render(frame, area, title, open, scroll);
+                return;
+            }
         }
+        (MrPane::Job { index, from_bottom }, items) => {
+            if let Some(ReviewItem::Job(mr, job)) = items.get(index) {
+                let title = format!(
+                    " {} · {} · {} ({}) failed ",
+                    issue.key,
+                    mr.reference(),
+                    job.name,
+                    job.stage
+                );
+                let log = job.id.and_then(|id| job_logs.0.get(&id));
+                thread::render_job(frame, area, title, log, (from_bottom, job_logs.1));
+                return;
+            }
+        }
+        _ => {}
     }
     let picking = match pane {
         MrPane::Threads { cursor } => Some(cursor),
@@ -64,7 +82,7 @@ pub fn render(
     if focused {
         let hints = if picking.is_some() {
             " j/k thread · ⏎ open · h back "
-        } else if !open_threads(mrs).is_empty() {
+        } else if !items.is_empty() {
             " esc back · j/k scroll · l threads · c claude · o browser "
         } else {
             " esc back · j/k scroll · c claude · w worktree · o browser "
@@ -132,18 +150,27 @@ pub fn render(
     );
 }
 
-/// Loaded open review threads, in the order they are listed; the same
-/// order as `State::ticket_threads`, which the keys navigate.
-fn open_threads<'a>(
-    mrs: &[LinkedMr<'a>],
-) -> Vec<(&'a MergeRequest, &'a crate::domain::mr::ReviewThread)> {
+/// Loaded review threads, then failed jobs, per open merge request: the
+/// order they are listed and `State::ticket_items`, which the keys navigate.
+fn open_items<'a>(mrs: &[LinkedMr<'a>]) -> Vec<ReviewItem<'a>> {
     mrs.iter()
         .filter(|(mr, _)| mr.state == MrState::Opened)
         .filter_map(|(mr, detail)| match detail {
             Some(DetailState::Ready(detail)) => Some((*mr, detail)),
             _ => None,
         })
-        .flat_map(|(mr, detail)| detail.threads.iter().map(move |t| (mr, t)))
+        .flat_map(|(mr, detail)| {
+            detail
+                .threads
+                .iter()
+                .map(move |t| ReviewItem::Thread(mr, t))
+                .chain(
+                    detail
+                        .failed_jobs
+                        .iter()
+                        .map(move |j| ReviewItem::Job(mr, j)),
+                )
+        })
         .collect()
 }
 
@@ -242,10 +269,30 @@ fn merge_request_lines(
                     thread_index += 1;
                 }
                 for job in &detail.failed_jobs {
-                    lines.push(Line::from(vec![
-                        Span::styled("    ✗ ", Style::new().fg(current.red)),
-                        Span::raw(format!("{} ({}) failed", job.name, job.stage)),
-                    ]));
+                    let selected = picking == Some(thread_index);
+                    if selected {
+                        picked = Some(lines.len()..lines.len() + 1);
+                    }
+                    let (marker, style) = if selected {
+                        (
+                            "    ▸ ",
+                            Style::new()
+                                .fg(current.on_accent)
+                                .bg(current.red)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        ("    ✗ ", Style::new())
+                    };
+                    let mut spans = vec![
+                        Span::styled(marker, Style::new().fg(current.red)),
+                        Span::styled(format!("{} ({}) failed", job.name, job.stage), style),
+                    ];
+                    if selected {
+                        spans.push(Span::styled("  ⏎ show the log", theme::muted()));
+                    }
+                    lines.push(Line::from(spans));
+                    thread_index += 1;
                 }
             }
             None => {}

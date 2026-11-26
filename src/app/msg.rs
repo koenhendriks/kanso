@@ -33,6 +33,10 @@ pub enum Msg {
         to: String,
         result: Result<(), String>,
     },
+    JobLog {
+        job_id: u64,
+        result: Result<Vec<String>, String>,
+    },
     Assigned {
         key: IssueKey,
         result: Result<(), String>,

@@ -49,6 +49,11 @@ pub enum Cmd {
     FetchMrDetail(Box<MergeRequest>),
     /// My last merged merge requests, this many.
     FetchMerged(usize),
+    /// The end of a failed job's log, fetched when the job is opened.
+    FetchJobLog {
+        project: String,
+        job_id: u64,
+    },
     FetchTransitions(IssueKey),
     /// Assigns the issue to this account, or unassigns it with `None`.
     Assign {
@@ -157,6 +162,18 @@ impl Executor {
                         id: mr.id.clone(),
                         result,
                     });
+                });
+            }
+            Cmd::FetchJobLog { project, job_id } => {
+                let Some(client) = self.gitlab.clone() else {
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let result = gitlab::fetch_job_log(&client, &project, job_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::JobLog { job_id, result });
                 });
             }
             Cmd::FetchMerged(limit) => {

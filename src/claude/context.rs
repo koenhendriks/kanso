@@ -219,6 +219,7 @@ mod tests {
                 }],
             }],
             failed_jobs: vec![FailedJob {
+                id: Some(7001),
                 name: "phpunit".into(),
                 stage: "test".into(),
                 web_url: None,

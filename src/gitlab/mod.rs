@@ -73,7 +73,7 @@ query Detail($path: ID!, $iid: String!) {
           notes(first: 50) { nodes { body system createdAt author { username name } position { newPath newLine oldPath oldLine } } }
         }
       }
-      headPipeline { jobs(statuses: [FAILED], first: 20) { nodes { name stage { name } webPath } } }
+      headPipeline { jobs(statuses: [FAILED], first: 20) { nodes { id name stage { name } webPath } } }
     }
   }
 }"#;
@@ -212,6 +212,38 @@ pub async fn fetch_merged(
     Ok((mrs, user.merged.page_info.has_next_page))
 }
 
+/// Lines kept from the end of a job's log.
+const JOB_LOG_LINES: usize = 400;
+
+/// The last lines of a job's log, with its ANSI colors, fetched only when
+/// someone opens the job.
+pub async fn fetch_job_log(
+    client: &GitlabClient,
+    project: &str,
+    job_id: u64,
+) -> Result<Vec<String>, GitlabError> {
+    let project = project.replace('/', "%2F");
+    let log = client
+        .rest_text(&format!("/projects/{project}/jobs/{job_id}/trace"))
+        .await?;
+    Ok(log_tail(&log, JOB_LOG_LINES))
+}
+
+/// What a terminal would show for each line: GitLab logs rewrite lines with
+/// a carriage return (progress output, and the `section_start:…` markers
+/// in front of every step), so only the text after the last one counts.
+fn log_tail(log: &str, lines: usize) -> Vec<String> {
+    let shown: Vec<String> = log
+        .lines()
+        .map(|line| {
+            let line = line.trim_end_matches('\r');
+            line.rsplit('\r').next().unwrap_or(line).to_owned()
+        })
+        .collect();
+    let skip = shown.len().saturating_sub(lines);
+    shown.into_iter().skip(skip).collect()
+}
+
 pub async fn fetch_detail(
     client: &GitlabClient,
     mr: &MergeRequest,
@@ -262,6 +294,11 @@ pub async fn fetch_detail(
         .unwrap_or_default()
         .into_iter()
         .map(|job| FailedJob {
+            id: job
+                .id
+                .as_deref()
+                .and_then(|gid| gid.rsplit('/').next())
+                .and_then(|id| id.parse().ok()),
             name: job.name,
             stage: job.stage.map(|s| s.name).unwrap_or_default(),
             web_url: job.web_path.map(|p| format!("{}{p}", client.host())),
@@ -373,6 +410,18 @@ pub fn project_from_remote(remote: &str, host: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_log_keeps_what_the_terminal_shows_at_the_end() {
+        let log = "section_start:1:prepare\r\u{1b}[0KPreparing\nDownloading 10%\rDownloading 100%\r\n\u{1b}[31mFAIL\u{1b}[0m tests\nsection_end:1:script\r\u{1b}[0K\nJob failed\n";
+        let tail = log_tail(log, 3);
+        assert_eq!(
+            tail,
+            ["\u{1b}[31mFAIL\u{1b}[0m tests", "\u{1b}[0K", "Job failed"]
+        );
+        assert_eq!(log_tail(log, 100)[1], "Downloading 100%");
+        assert_eq!(log_tail(log, 100)[0], "\u{1b}[0KPreparing");
+    }
 
     #[test]
     fn project_paths_from_remotes() {

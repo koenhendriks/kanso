@@ -204,6 +204,18 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     thread::render(frame, area, title, open, scroll);
                     return;
                 }
+                // Jobs come after the threads in the list of items.
+                if let MrPane::Job { index, from_bottom } = state.gitlab.pane
+                    && let Some(job) = index
+                        .checked_sub(detail.threads.len())
+                        .and_then(|i| detail.failed_jobs.get(i))
+                {
+                    let title =
+                        format!(" {} · {} ({}) failed ", mr.reference(), job.name, job.stage);
+                    let log = job.id.and_then(|id| state.gitlab.job_logs.get(&id));
+                    thread::render_job(frame, area, title, log, (from_bottom, state.spinner));
+                    return;
+                }
                 let description = detail.description.trim();
                 if !description.is_empty() {
                     lines.push(Line::styled(
@@ -256,11 +268,30 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                 if open && !detail.failed_jobs.is_empty() {
                     lines.push(Line::default());
                     lines.push(Line::styled("Failed jobs", theme::bold().fg(current.red)));
-                    for job in &detail.failed_jobs {
-                        lines.push(Line::from(vec![
-                            Span::styled("✗ ", Style::new().fg(current.red)),
-                            Span::raw(format!("{} ({})", job.name, job.stage)),
-                        ]));
+                    for (j, job) in detail.failed_jobs.iter().enumerate() {
+                        let selected = picking == Some(detail.threads.len() + j);
+                        if selected {
+                            selected_line = Some(lines.len()..lines.len() + 1);
+                        }
+                        let (marker, name_style) = if selected {
+                            (
+                                "▸ ",
+                                Style::new()
+                                    .fg(current.on_accent)
+                                    .bg(current.red)
+                                    .add_modifier(Modifier::BOLD),
+                            )
+                        } else {
+                            ("✗ ", Style::new())
+                        };
+                        let mut spans = vec![
+                            Span::styled(marker, Style::new().fg(current.red)),
+                            Span::styled(format!("{} ({})", job.name, job.stage), name_style),
+                        ];
+                        if selected {
+                            spans.push(Span::styled("  ⏎ show the log", theme::muted()));
+                        }
+                        lines.push(Line::from(spans));
                     }
                 }
             }
