@@ -22,6 +22,9 @@ pub struct Config {
     pub ui: UiConfig,
     #[serde(default)]
     pub notifications: NotificationsConfig,
+    /// Action name to key, replacing the action's own keys.
+    #[serde(default)]
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 /// Desktop notifications about my tickets and merge requests.
@@ -246,6 +249,8 @@ impl Default for SyncConfig {
 pub struct UiConfig {
     pub default_scope: ScopeConfig,
     pub theme: ThemeConfig,
+    /// Plain ASCII for borders, arrows and marks, for fonts without them.
+    pub ascii: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

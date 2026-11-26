@@ -82,6 +82,8 @@ GitLab is polled every 30 seconds, every 10 while a pipeline you are watching ru
 
 On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and follows theme switches while it runs. Elsewhere it uses your terminal's colors, so it matches whatever terminal theme you have. Set `theme = "terminal"` under `[ui]` to always use the terminal's colors.
 
+For a font without box-drawing characters and arrows, `ascii = true` under `[ui]` draws borders, arrows and marks in plain ASCII.
+
 ## Keys
 
 | Key | Action |
@@ -108,6 +110,8 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `?` | every key of the screen you are on |
 | `Ctrl-z` | suspend Kanso like any shell job; `fg` brings it back |
 | `q`, `Ctrl-c` | quit |
+
+Any of these can be moved to another key under `[keys]` in the config, for example `refresh = "f5"`; the status bar and `?` then show the new key. `config.example.toml` lists the action names.
 
 ## Claude Code sessions
 

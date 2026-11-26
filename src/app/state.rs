@@ -944,6 +944,7 @@ pub struct State {
     /// Read from the config file each time the screen opens without
     /// unsaved changes.
     pub settings: Loadable<SettingsView>,
+    pub keymap: super::keymap::Keymap,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -984,6 +985,7 @@ impl State {
             queued_step: None,
             armed: Armed::default(),
             settings: Loadable::Loading,
+            keymap: Default::default(),
             spinner: 0,
             dirty: true,
             quit: false,

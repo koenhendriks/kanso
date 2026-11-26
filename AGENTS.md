@@ -11,6 +11,7 @@ Elm-style: keys and async results arrive as `Msg`, `app::update` changes `State`
 UI state is an enum whose variants are the states a screen can be in, each carrying only its own data: `Focus`, `MrPane`, `TicketPane`, `ItemView`, `Modal`, `Loadable`, `DetailState` in `app/state.rs`. New state goes in as a variant, so states that cannot happen cannot be written, rather than as booleans or `Option`s kept in step by hand.
 
 - `State::focus()` is the map of screens. A new screen is a new variant there or in a pane enum; the compiler then points at `ui::keys::keys` (its keys, shown in the status bar and the `?` help) and `app::claude_task::current` (what `c` does).
+- Keys can be moved with `[keys]` in the config (`app::keymap::Keymap`). A new action gets a name in `Action::NAMED`, and hints in `ui::keys::keys` name keys as they are pressed (`x`, `X`, `ctrl-x`, `⏎`, `esc`, joined with `/`), so the hint follows a moved key.
 - Something opened (the ticket detail, a pane) starts from its constructor or `Default`, so nothing carries over from the last time it was open.
 - Lists that change under the cursor (syncs, regrouping, loading more) keep the selection by identity, as `GitlabState::selection` and `reselect` do, never by row number alone.
 

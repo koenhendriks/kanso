@@ -80,7 +80,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             ) {
                 return chat::key(state, key);
             }
-            match keymap::action(state.view, state.mode(), key) {
+            match state.keymap.action(state.view, state.mode(), key) {
                 Some(action) => act(state, action),
                 None => vec![],
             }

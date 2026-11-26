@@ -1,7 +1,10 @@
 //! The keys of each screen, in one place: the status bar shows as many as
 //! fit, most used first, and the `?` overlay shows them all.
 
-use crate::app::state::{Focus, ItemView, MrPane, SettingsFocus, TicketPane};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::keymap::{self, Keymap};
+use crate::app::state::{Focus, ItemView, Mode, MrPane, SettingsFocus, TicketPane, View};
 
 /// A key, or keys, and what it does there. An empty key is a hint without
 /// one, such as "type to filter".
@@ -140,16 +143,108 @@ pub const EVERYWHERE: &[Key] = &[
 ];
 
 /// The status bar's line: ` ⏎ menu  / filter  …`.
-pub fn hint_line(focus: Focus) -> String {
-    let parts: Vec<String> = keys(focus)
-        .iter()
+pub fn hint_line(focus: Focus, keymap: &Keymap) -> String {
+    let parts: Vec<String> = shown(focus, keys(focus), keymap)
+        .into_iter()
         .map(|(key, what)| {
             if key.is_empty() {
-                (*what).to_owned()
+                what.to_owned()
             } else {
                 format!("{key} {what}")
             }
         })
         .collect();
     format!(" {}", parts.join("  "))
+}
+
+/// `list` as it works on `focus` now: an action `[keys]` moved shows its
+/// new key, and ASCII mode spells out ⏎.
+pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'static str)> {
+    // Where the keys go through the keymap at all; typing takes them as text.
+    let context = match focus {
+        Focus::Filter
+        | Focus::Ticket(TicketPane::Chat)
+        | Focus::Mr(MrPane::Chat)
+        | Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards) => None,
+        Focus::Board => Some((View::Board, Mode::Board)),
+        Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
+        Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),
+        Focus::Settings(SettingsFocus::List) => Some((View::Settings, Mode::Board)),
+    };
+    list.iter()
+        .map(|(key, what)| (label(key, context, keymap), *what))
+        .collect()
+}
+
+fn label(key: &str, context: Option<(View, Mode)>, keymap: &Keymap) -> String {
+    let ascii = super::glyphs::ascii();
+    // In `ctrl-d/u` the ctrl holds for the `u` too.
+    let ctrl = key.starts_with("ctrl-");
+    key.split('/')
+        .enumerate()
+        .map(|(index, part)| {
+            let event = match (index, ctrl) {
+                (0, _) | (_, false) => hint_key(part),
+                (_, true) => hint_key(&format!("ctrl-{part}")),
+            };
+            let moved = context
+                .zip(event)
+                .and_then(|((view, mode), event)| keymap::action(view, mode, event))
+                .and_then(|action| keymap.moved(action));
+            match moved {
+                Some(chord) => chord.label(ascii),
+                None if ascii && part == "⏎" => "enter".to_owned(),
+                None => part.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The key a hint names, for the ones `[keys]` can move.
+fn hint_key(text: &str) -> Option<KeyEvent> {
+    let (code, modifiers) = match text {
+        "⏎" => (KeyCode::Enter, KeyModifiers::NONE),
+        "esc" => (KeyCode::Esc, KeyModifiers::NONE),
+        _ => match text.strip_prefix("ctrl-") {
+            Some(rest) => (single(rest)?, KeyModifiers::CONTROL),
+            None => (single(text)?, KeyModifiers::NONE),
+        },
+    };
+    Some(KeyEvent::new(code, modifiers))
+}
+
+fn single(text: &str) -> Option<KeyCode> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => Some(KeyCode::Char(c)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn hints_follow_keys_the_config_moved() {
+        let keymap = Keymap::new(&BTreeMap::from([
+            ("refresh".to_owned(), "f5".to_owned()),
+            ("claude".to_owned(), "ctrl-k".to_owned()),
+            ("half_page_up".to_owned(), "b".to_owned()),
+        ]))
+        .unwrap();
+        let line = hint_line(Focus::Board, &keymap);
+        assert!(line.contains("f5 refresh"), "{line}");
+        assert!(line.contains("ctrl-k/C claude"), "{line}");
+        let everywhere = shown(Focus::Board, EVERYWHERE, &keymap);
+        assert!(
+            everywhere.iter().any(|(key, _)| key == "ctrl-d/b"),
+            "{everywhere:?}"
+        );
+        let typing = hint_line(Focus::Filter, &keymap);
+        assert!(typing.contains("⏎ keep"), "{typing}");
+    }
 }

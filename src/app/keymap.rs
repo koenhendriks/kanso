@@ -1,8 +1,10 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::state::{Mode, View};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Action {
     Quit,
     Left,
@@ -54,6 +56,194 @@ pub enum Action {
     Test,
     /// Settings: drop the unsaved changes.
     Discard,
+}
+
+impl Action {
+    /// The names `[keys]` in the config binds keys to.
+    pub const NAMED: &[(&str, Action)] = &[
+        ("quit", Action::Quit),
+        ("left", Action::Left),
+        ("right", Action::Right),
+        ("up", Action::Up),
+        ("down", Action::Down),
+        ("top", Action::Top),
+        ("bottom", Action::Bottom),
+        ("half_page_down", Action::HalfPageDown),
+        ("half_page_up", Action::HalfPageUp),
+        ("open", Action::Open),
+        ("back", Action::Back),
+        ("preview", Action::TogglePreview),
+        ("scope", Action::ToggleScope),
+        ("team", Action::ToggleTeam),
+        ("unassigned", Action::ToggleUnassigned),
+        ("backlog", Action::ToggleBacklog),
+        ("refresh", Action::Refresh),
+        ("claude", Action::Claude),
+        ("claude_edit", Action::ClaudeEdit),
+        ("worktree", Action::Worktree),
+        ("browser", Action::OpenInBrowser),
+        ("open_mr", Action::OpenMr),
+        ("menu", Action::Menu),
+        ("move_menu", Action::MoveMenu),
+        ("step_left", Action::StepLeft),
+        ("step_right", Action::StepRight),
+        ("filter", Action::Filter),
+        ("chat", Action::Chat),
+        ("help", Action::Help),
+        ("suspend", Action::Suspend),
+        ("group_by_project", Action::GroupByProject),
+        ("ticket", Action::GoToTicket),
+        ("description", Action::JumpDescription),
+        ("threads", Action::JumpThreads),
+        ("reset", Action::Reset),
+        ("save", Action::Save),
+        ("test", Action::Test),
+        ("discard", Action::Discard),
+    ];
+}
+
+/// A key as `[keys]` writes it, without the Shift a capital letter brings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Chord {
+    pub code: KeyCode,
+    pub modifiers: KeyModifiers,
+}
+
+impl Chord {
+    fn of(key: KeyEvent) -> Self {
+        let mut modifiers = key.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT);
+        if !matches!(key.code, KeyCode::Char(_)) {
+            modifiers |= key.modifiers & KeyModifiers::SHIFT;
+        }
+        Self {
+            code: key.code,
+            modifiers,
+        }
+    }
+
+    /// `x`, `X`, `ctrl-x`, `alt-x`, `enter`, `esc`, `tab`, `space`,
+    /// `backspace`, `delete`, `home`, `end`, `pageup`, `pagedown`, the
+    /// arrows by name and `f1` to `f12`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut modifiers = KeyModifiers::NONE;
+        let mut rest = text.trim();
+        loop {
+            if let Some(after) = rest.strip_prefix("ctrl-") {
+                modifiers |= KeyModifiers::CONTROL;
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("alt-") {
+                modifiers |= KeyModifiers::ALT;
+                rest = after;
+            } else {
+                break;
+            }
+        }
+        let mut chars = rest.chars();
+        let code = match (chars.next(), chars.next()) {
+            (Some(c), None) => KeyCode::Char(c),
+            _ => match rest.to_lowercase().as_str() {
+                "enter" => KeyCode::Enter,
+                "esc" => KeyCode::Esc,
+                "tab" => KeyCode::Tab,
+                "space" => KeyCode::Char(' '),
+                "backspace" => KeyCode::Backspace,
+                "delete" | "del" => KeyCode::Delete,
+                "home" => KeyCode::Home,
+                "end" => KeyCode::End,
+                "pageup" | "pgup" => KeyCode::PageUp,
+                "pagedown" | "pgdn" => KeyCode::PageDown,
+                "up" => KeyCode::Up,
+                "down" => KeyCode::Down,
+                "left" => KeyCode::Left,
+                "right" => KeyCode::Right,
+                name => {
+                    let number: u8 = name.strip_prefix('f')?.parse().ok()?;
+                    (1..=12).contains(&number).then_some(KeyCode::F(number))?
+                }
+            },
+        };
+        Some(Self { code, modifiers })
+    }
+
+    /// As the status bar and `?` show it.
+    pub fn label(self, ascii: bool) -> String {
+        let key = match self.code {
+            KeyCode::Char(' ') => "space".to_owned(),
+            KeyCode::Char(c) => c.to_string(),
+            KeyCode::Enter if ascii => "enter".to_owned(),
+            KeyCode::Enter => "⏎".to_owned(),
+            KeyCode::Esc => "esc".to_owned(),
+            KeyCode::Tab => "tab".to_owned(),
+            KeyCode::Backspace => "backspace".to_owned(),
+            KeyCode::Delete => "del".to_owned(),
+            KeyCode::Home => "home".to_owned(),
+            KeyCode::End => "end".to_owned(),
+            KeyCode::PageUp => "pgup".to_owned(),
+            KeyCode::PageDown => "pgdn".to_owned(),
+            KeyCode::Up => "up".to_owned(),
+            KeyCode::Down => "down".to_owned(),
+            KeyCode::Left => "left".to_owned(),
+            KeyCode::Right => "right".to_owned(),
+            KeyCode::F(n) => format!("f{n}"),
+            other => format!("{other:?}").to_lowercase(),
+        };
+        let mut label = String::new();
+        if self.modifiers.contains(KeyModifiers::CONTROL) {
+            label.push_str("ctrl-");
+        }
+        if self.modifiers.contains(KeyModifiers::ALT) {
+            label.push_str("alt-");
+        }
+        label + &key
+    }
+}
+
+/// The keys with the config's `[keys]` applied: a key bound there does its
+/// action on every screen, and the action's own keys stop doing it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Keymap {
+    bound: HashMap<Chord, Action>,
+    /// Per moved action, the key it moved to.
+    moved: HashMap<Action, Chord>,
+}
+
+impl Keymap {
+    pub fn new(keys: &BTreeMap<String, String>) -> Result<Self, String> {
+        let mut keymap = Self::default();
+        let mut taken: HashSet<Chord> = HashSet::new();
+        for (name, key) in keys {
+            let action = Action::NAMED
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, action)| *action)
+                .ok_or_else(|| format!("keys.{name}: no such action"))?;
+            let chord = Chord::parse(key)
+                .ok_or_else(|| format!("keys.{name}: {key:?} is not a key Kanso knows"))?;
+            if chord.modifiers.contains(KeyModifiers::ALT)
+                && matches!(chord.code, KeyCode::Char(c) if c.is_ascii_digit())
+            {
+                return Err(format!("keys.{name}: alt and a number switch views"));
+            }
+            if !taken.insert(chord) {
+                return Err(format!("keys.{name}: {key:?} is bound twice"));
+            }
+            keymap.bound.insert(chord, action);
+            keymap.moved.insert(action, chord);
+        }
+        Ok(keymap)
+    }
+
+    pub fn action(&self, view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
+        if let Some(action) = self.bound.get(&Chord::of(key)) {
+            return Some(*action);
+        }
+        action(view, mode, key).filter(|action| !self.moved.contains_key(action))
+    }
+
+    /// The key `action` was moved to, if `[keys]` moved it.
+    pub fn moved(&self, action: Action) -> Option<Chord> {
+        self.moved.get(&action).copied()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,5 +389,87 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Enter => Some(Open),
             _ => None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    fn keymap(pairs: &[(&str, &str)]) -> Result<Keymap, String> {
+        Keymap::new(
+            &pairs
+                .iter()
+                .map(|(a, k)| ((*a).to_owned(), (*k).to_owned()))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_moved_action_answers_to_its_new_key_only() {
+        let keymap = keymap(&[("refresh", "R"), ("down", "n")]).unwrap();
+        let board = |key| keymap.action(View::Board, Mode::Board, key);
+        // A capital arrives with Shift, which `[keys]` leaves unwritten.
+        assert_eq!(
+            board(press(KeyCode::Char('R'), KeyModifiers::SHIFT)),
+            Some(Action::Refresh)
+        );
+        assert_eq!(board(press(KeyCode::Char('r'), KeyModifiers::NONE)), None);
+        assert_eq!(
+            board(press(KeyCode::Char('n'), KeyModifiers::NONE)),
+            Some(Action::Down)
+        );
+        assert_eq!(board(press(KeyCode::Char('j'), KeyModifiers::NONE)), None);
+        assert_eq!(
+            board(press(KeyCode::Down, KeyModifiers::NONE)),
+            None,
+            "the arrow was one of its keys too"
+        );
+        assert_eq!(
+            board(press(KeyCode::Char('k'), KeyModifiers::NONE)),
+            Some(Action::Up),
+            "what was not moved stays"
+        );
+        let settings = keymap.action(
+            View::Settings,
+            Mode::Board,
+            press(KeyCode::Char('n'), KeyModifiers::NONE),
+        );
+        assert_eq!(settings, Some(Action::Down), "on every screen");
+    }
+
+    #[test]
+    fn keys_are_written_as_the_help_shows_them() {
+        for text in [
+            "x", "X", "ctrl-x", "alt-x", "enter", "esc", "f5", "pagedown", "space",
+        ] {
+            let chord = Chord::parse(text).unwrap();
+            assert_eq!(Chord::parse(&chord.label(true)), Some(chord), "{text}");
+        }
+        assert_eq!(Chord::parse("f13"), None);
+        assert_eq!(Chord::parse("hyper-x"), None);
+    }
+
+    #[test]
+    fn conflicts_and_unknown_names_are_refused() {
+        assert!(
+            keymap(&[("refresh", "R"), ("chat", "R")])
+                .unwrap_err()
+                .contains("twice")
+        );
+        assert!(
+            keymap(&[("reload", "R")])
+                .unwrap_err()
+                .contains("no such action")
+        );
+        assert!(
+            keymap(&[("help", "alt-2")])
+                .unwrap_err()
+                .contains("switch views")
+        );
     }
 }

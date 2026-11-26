@@ -11,7 +11,7 @@ use crate::app::state::{BoardFilter, Focus, State};
 /// Shortcuts on the left, always: when the line is too narrow they are cut
 /// off at the end rather than dropped. Notices and sync state sit on the right.
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let hints = super::keys::hint_line(state.focus());
+    let hints = super::keys::hint_line(state.focus(), &state.keymap);
 
     let mut right = Vec::new();
     if let Some(notice) = &state.notice {

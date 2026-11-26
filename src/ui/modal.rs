@@ -348,7 +348,7 @@ fn render_prompt(frame: &mut Frame, task: &Task, editor: &TextArea) {
 
 /// `?`: the keys of the screen under it, then those that work everywhere.
 fn render_help(frame: &mut Frame, state: &State) {
-    let section = |title: &str, keys: &[super::keys::Key]| {
+    let section = |title: &str, keys: Vec<(String, &str)>| {
         let width = keys
             .iter()
             .map(|(key, _)| key.chars().count())
@@ -358,16 +358,18 @@ fn render_help(frame: &mut Frame, state: &State) {
             Line::default(),
             Line::styled(format!(" {title}"), theme::bold().fg(theme::accent())),
         ];
-        lines.extend(keys.iter().map(|(key, what)| {
+        lines.extend(keys.into_iter().map(|(key, what)| {
             Line::from(vec![
                 Span::styled(format!("   {key:<width$}  "), theme::bold()),
-                Span::raw((*what).to_owned()),
+                Span::raw(what.to_owned()),
             ])
         }));
         lines
     };
-    let mut lines = section("Here", super::keys::keys(state.focus()));
-    lines.extend(section("Everywhere", super::keys::EVERYWHERE));
+    let focus = state.focus();
+    let keys = |list| super::keys::shown(focus, list, &state.keymap);
+    let mut lines = section("Here", keys(super::keys::keys(focus)));
+    lines.extend(section("Everywhere", keys(super::keys::EVERYWHERE)));
     lines.push(Line::default());
     popup(frame, "Keys", lines, " any key closes ", false);
 }

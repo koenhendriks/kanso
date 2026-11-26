@@ -80,6 +80,19 @@ default_scope = "mine-unassigned"
 # auto: the active Omarchy theme when there is one, otherwise the terminal's colors
 # terminal: always the terminal's own colors
 theme = "auto"
+# Plain ASCII for borders, arrows and marks, for fonts that lack them
+ascii = false
+
+[keys]
+# Give an action another key; its own keys then stop doing it. Keys are
+# written as x, X, ctrl-x, alt-x, enter, esc, tab, space, backspace, delete,
+# home, end, pageup, pagedown, up, down, left, right or f1 to f12. Actions:
+# quit, left, right, up, down, top, bottom, half_page_down, half_page_up,
+# open, back, menu, move_menu, step_left, step_right, filter, preview, scope,
+# team, unassigned, backlog, refresh, claude, claude_edit, chat, worktree,
+# browser, open_mr, help, suspend, group_by_project, ticket, description,
+# threads, and on the settings screen reset, save, test, discard.
+# refresh = "f5"
 
 [notifications]
 # Desktop notifications about your own tickets and merge requests, each shown

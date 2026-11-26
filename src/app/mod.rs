@@ -61,6 +61,9 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     };
     let mut state = State::new(scope);
     state.repos = config.repos.clone();
+    // Checked with the rest of the config when it was loaded.
+    state.keymap = keymap::Keymap::new(&config.keys).unwrap_or_default();
+    ui::glyphs::set_ascii(config.ui.ascii);
     // Before prompt files, the ticket prompt was `claude.initial_prompt`.
     let seed = Some(config.claude.initial_prompt.as_str())
         .filter(|prompt| *prompt != ClaudeConfig::default().initial_prompt);

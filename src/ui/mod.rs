@@ -1,6 +1,7 @@
 mod board;
 mod chat;
 mod detail;
+pub mod glyphs;
 pub mod images;
 pub mod input;
 mod keys;
@@ -46,6 +47,7 @@ pub fn view(frame: &mut Frame, state: &State) {
     };
     statusbar::render(frame, status, state);
     modal::render(frame, state, anchor);
+    glyphs::apply(frame.buffer_mut());
 }
 
 fn linked<'a>(state: &'a State, issue: &crate::domain::Issue) -> Vec<detail::LinkedMr<'a>> {

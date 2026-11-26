@@ -328,6 +328,15 @@ pub const FIELDS: &[Field] = &[
         "auto: the Omarchy theme when there is one, else the terminal's",
         Restart,
     ),
+    field(
+        "Interface",
+        ("ui", "ascii"),
+        "ASCII only",
+        Kind::Toggle,
+        "false",
+        "Plain ASCII borders, arrows and marks, for fonts without them",
+        Restart,
+    ),
 ];
 
 /// The config file's text per field; `None` where the default applies.

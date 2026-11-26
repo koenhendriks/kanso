@@ -84,6 +84,7 @@ pub(crate) fn validate(config: &Config) -> Result<(), ConfigError> {
             )));
         }
     }
+    crate::app::keymap::Keymap::new(&config.keys).map_err(ConfigError::Invalid)?;
     if !config.worktree.branch_template.contains("{key}") {
         return Err(ConfigError::Invalid(
             "worktree.branch_template must contain {key}, otherwise branches cannot be linked back to tickets".into(),
@@ -152,6 +153,18 @@ mod tests {
         assert!(config.jira.only_active_sprint);
         assert_eq!(config.jira.done_days, 14);
         assert_eq!(config.ui.default_scope, ScopeConfig::MineUnassigned);
+    }
+
+    #[test]
+    fn keys_must_name_an_action_and_a_key() {
+        let mut config: Config = toml::from_str(include_str!("../../config.example.toml")).unwrap();
+        config.keys.insert("refresh".into(), "F5".into());
+        validate(&config).unwrap();
+        config.keys.insert("refresh".into(), "hyper-r".into());
+        assert!(validate(&config).is_err());
+        config.keys.clear();
+        config.keys.insert("reload".into(), "R".into());
+        assert!(validate(&config).is_err());
     }
 
     #[test]
