@@ -59,6 +59,9 @@ impl GitlabForm {
             }
             _ if value.is_empty() => None,
             Storage::Config => Some(SecretSource::Plain(value)),
+            Storage::Keyring => Some(SecretSource::Keyring {
+                keyring: super::GITLAB_KEYRING_ENTRY.to_owned(),
+            }),
             Storage::Command => Some(SecretSource::Cmd { cmd: value }),
             Storage::Env => Some(SecretSource::Env { env: value }),
         }

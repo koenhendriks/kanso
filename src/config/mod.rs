@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub use edit::{ConfigDoc, Missing};
 pub use model::*;
-pub use secret::SecretSource;
+pub use secret::{SecretSource, store_in_keyring};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

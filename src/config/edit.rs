@@ -165,6 +165,11 @@ impl ConfigDoc {
                 t.insert("cmd", cmd.as_str().into());
                 value(t)
             }
+            SecretSource::Keyring { keyring } => {
+                let mut t = InlineTable::new();
+                t.insert("keyring", keyring.as_str().into());
+                value(t)
+            }
         };
         self.table(table).insert(key, item);
     }

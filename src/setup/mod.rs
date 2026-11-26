@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tui_input::Input;
 
 use crate::app::msg::Msg;
-use crate::config::{ConfigDoc, Missing, SecretSource};
+use crate::config::{self, ConfigDoc, Missing, SecretSource};
 use crate::jira::JiraClient;
 use crate::jira::dto::Board;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
@@ -54,19 +54,34 @@ const FIELDS: [Field; 4] = [Field::Host, Field::Email, Field::Storage, Field::Se
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Storage {
     Config,
+    /// The system keyring; the config only names the entry.
+    Keyring,
     Command,
     Env,
 }
 
 impl Storage {
+    const ORDER: [Self; 4] = [Self::Config, Self::Keyring, Self::Command, Self::Env];
+
     fn cycle(self, forward: bool) -> Self {
-        match (self, forward) {
-            (Self::Config, true) | (Self::Env, false) => Self::Command,
-            (Self::Command, true) | (Self::Config, false) => Self::Env,
-            (Self::Env, true) | (Self::Command, false) => Self::Config,
-        }
+        let at = Self::ORDER.iter().position(|s| *s == self).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % Self::ORDER.len()
+        } else {
+            (at + Self::ORDER.len() - 1) % Self::ORDER.len()
+        };
+        Self::ORDER[next]
+    }
+
+    /// The field holds the token itself, so it is masked.
+    fn holds_the_token(self) -> bool {
+        matches!(self, Self::Config | Self::Keyring)
     }
 }
+
+/// Keyring entries for the tokens the wizard stores there.
+const JIRA_KEYRING_ENTRY: &str = "jira-token";
+const GITLAB_KEYRING_ENTRY: &str = "gitlab-token";
 
 struct ConnectForm {
     host: Input,
@@ -249,6 +264,13 @@ impl Wizard {
         let env_token_set = std::env::var_os(TOKEN_ENV).is_some_and(|v| !v.is_empty());
         let (storage, secret) = match existing {
             Some(SecretSource::Plain(token)) => (Storage::Config, token),
+            Some(source @ SecretSource::Keyring { .. }) => (
+                Storage::Keyring,
+                source
+                    .resolve()
+                    .map(|t| secrecy::ExposeSecret::expose_secret(&t).to_owned())
+                    .unwrap_or_default(),
+            ),
             Some(SecretSource::Cmd { cmd }) => (Storage::Command, cmd),
             Some(SecretSource::Env { env }) => (Storage::Env, env),
             None if env_token_set => (Storage::Env, TOKEN_ENV.to_owned()),
@@ -487,6 +509,9 @@ impl Wizard {
         let value = self.connect.secret.value().trim().to_owned();
         match self.connect.storage {
             Storage::Config => SecretSource::Plain(value),
+            Storage::Keyring => SecretSource::Keyring {
+                keyring: JIRA_KEYRING_ENTRY.to_owned(),
+            },
             Storage::Command => SecretSource::Cmd { cmd: value },
             Storage::Env => SecretSource::Env { env: value },
         }
@@ -504,6 +529,14 @@ impl Wizard {
         self.connect.host = Input::new(host.clone());
         if board_hint.is_some() {
             self.connect.board_hint = board_hint;
+        }
+        // Into the keyring first: checking the credentials reads it back.
+        if self.connect.storage == Storage::Keyring
+            && let Err(err) =
+                config::store_in_keyring(JIRA_KEYRING_ENTRY, self.connect.secret.value())
+        {
+            self.connect.error = Some(err.to_string());
+            return;
         }
         self.connect.error = None;
         self.busy = Some("Checking your Jira credentials…");
@@ -855,6 +888,13 @@ impl Wizard {
                     form.focus = GitlabField::Secret;
                     return Flow::Continue;
                 };
+                if form.storage == Storage::Keyring
+                    && let Err(err) =
+                        config::store_in_keyring(GITLAB_KEYRING_ENTRY, form.secret.value())
+                {
+                    form.error = Some(err.to_string());
+                    return Flow::Continue;
+                }
                 form.host = Input::new(host.clone());
                 form.error = None;
                 self.busy = Some("Checking your GitLab token…");
@@ -1092,8 +1132,13 @@ mod tests {
 
     #[test]
     fn storage_cycles_both_ways() {
-        assert_eq!(Storage::Config.cycle(true), Storage::Command);
+        assert_eq!(Storage::Config.cycle(true), Storage::Keyring);
+        assert_eq!(Storage::Keyring.cycle(true), Storage::Command);
         assert_eq!(Storage::Config.cycle(false), Storage::Env);
         assert_eq!(Storage::Env.cycle(true), Storage::Config);
+        assert!(
+            Storage::Keyring.holds_the_token(),
+            "masked like a pasted token"
+        );
     }
 }

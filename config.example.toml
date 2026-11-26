@@ -3,9 +3,10 @@
 [jira]
 host = "https://example.atlassian.net"
 email = "you@example.com"
-# Secrets can come from an environment variable, a command, or (discouraged) a plain string:
+# Secrets can come from an environment variable, a command, the system keyring, or (discouraged) a plain string:
 #   token = { env = "KANSO_JIRA_TOKEN" }
 #   token = { cmd = "pass show jira/token" }
+#   token = { keyring = "jira-token" }   # the system keyring (GNOME Keyring, KWallet, macOS Keychain), service "kanso"
 #   token = "plain-text-token"
 token = { env = "KANSO_JIRA_TOKEN" }
 # The number in the board URL: .../jira/software/projects/PROJ/boards/42

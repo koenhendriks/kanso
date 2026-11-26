@@ -102,12 +102,12 @@ fn connect(frame: &mut Frame, area: Rect, wizard: &Wizard) {
 
     let form = &wizard.connect;
     let secret_label = match form.storage {
-        Storage::Config => "API token",
+        Storage::Config | Storage::Keyring => "API token",
         Storage::Command => "Command",
         Storage::Env => "Variable",
     };
     let secret_placeholder = match form.storage {
-        Storage::Config => "paste your API token",
+        Storage::Config | Storage::Keyring => "paste your API token",
         Storage::Command => "e.g. pass show jira/token",
         Storage::Env => "e.g. KANSO_JIRA_TOKEN",
     };
@@ -155,12 +155,13 @@ fn connect(frame: &mut Frame, area: Rect, wizard: &Wizard) {
                 value_area,
                 &form.secret,
                 focused,
-                form.storage == Storage::Config,
+                form.storage.holds_the_token(),
                 secret_placeholder,
             ),
             Field::Storage => {
                 let text = match form.storage {
                     Storage::Config => "this config file (readable only by you)",
+                    Storage::Keyring => "the system keyring",
                     Storage::Command => "the output of a command",
                     Storage::Env => "an environment variable",
                 };
@@ -419,7 +420,7 @@ fn gitlab(frame: &mut Frame, area: Rect, wizard: &Wizard) {
 
     let default_command = form.default_command();
     let (secret_label, secret_placeholder) = match form.storage {
-        Storage::Config => ("API token", "paste a token (glpat-...)".to_owned()),
+        Storage::Config | Storage::Keyring => ("API token", "paste a token (glpat-...)".to_owned()),
         Storage::Command => (
             "Command",
             default_command.unwrap_or_else(|| "e.g. pass show gitlab/token".into()),
@@ -463,12 +464,13 @@ fn gitlab(frame: &mut Frame, area: Rect, wizard: &Wizard) {
                 value_area,
                 &form.secret,
                 focused,
-                form.storage == Storage::Config,
+                form.storage.holds_the_token(),
                 &secret_placeholder,
             ),
             GitlabField::Storage => {
                 let text = match form.storage {
                     Storage::Config => "this config file (readable only by you)",
+                    Storage::Keyring => "the system keyring",
                     Storage::Command => "the output of a command",
                     Storage::Env => "an environment variable",
                 };

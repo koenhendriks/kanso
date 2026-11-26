@@ -12,6 +12,7 @@ directories = "6.0.0"
 futures = "0.3.34"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jiff = { version = "1.0.3", features = ["serde"] }
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "apple-native"] }
 libc = "0.2.191"
 notify-rust = "4.19.0"
 nucleo-matcher = "0.3.1"
