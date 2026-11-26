@@ -28,7 +28,10 @@ impl InputTask {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => Msg::Key(key),
                     Some(Ok(Event::Resize(..))) => Msg::Resize,
                     Some(Ok(Event::Paste(text))) => Msg::Paste(text),
-                    Some(Ok(_)) => continue,
+                    Some(Ok(other)) => {
+                        tracing::trace!(event = ?other, "terminal event ignored");
+                        continue;
+                    }
                     // Reading only fails or ends once the terminal is gone.
                     Some(Err(err)) => {
                         tracing::warn!(%err, "terminal input failed, quitting");

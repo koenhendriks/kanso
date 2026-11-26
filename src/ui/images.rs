@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use image::DynamicImage;
 use ratatui::Frame;
@@ -28,11 +29,32 @@ thread_local! {
 /// Asks the terminal what it can draw. Must run in raw mode, before
 /// anything else reads stdin.
 pub fn init() {
+    let started = Instant::now();
     let picker = Picker::from_query_stdio().unwrap_or_else(|err| {
         tracing::warn!(%err, "could not query the terminal's graphics support");
         Picker::halfblocks()
     });
+    if picker.capabilities().is_empty() && started.elapsed() >= QUERY_TIMEOUT {
+        unblock_query_reader();
+    }
     let _ = PICKER.set(picker);
+}
+
+/// How long ratatui-image waits for the terminal to answer its query.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The query reads stdin on a thread of its own. When the terminal does
+/// not answer (a detached tmux session, a terminal that drops the query),
+/// that thread is still waiting after the query has given up, and takes
+/// the first key pressed. Every terminal, tmux too, answers a status
+/// request itself; that answer lets the thread finish instead.
+fn unblock_query_reader() {
+    use std::io::Write;
+
+    tracing::debug!("the terminal did not answer the graphics query; images are drawn with blocks");
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(b"\x1b[5n").and_then(|()| stdout.flush());
+    std::thread::sleep(Duration::from_millis(50));
 }
 
 /// Without a picker (tests) images are listed but not drawn.
