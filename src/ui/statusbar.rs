@@ -6,22 +6,38 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::{SPINNER, theme};
-use crate::app::state::{Mode, State, View};
+use crate::app::state::{Focus, ItemView, MrPane, State, TicketPane};
+
+/// The keys that work where the user is, most used first.
+fn hints(focus: Focus) -> &'static str {
+    match focus {
+        Focus::Board => {
+            " ⏎ menu  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
+        }
+        Focus::Ticket(TicketPane::Ticket) => {
+            " j/k scroll  l threads  c/C claude  w worktree  o browser  O mr  esc back"
+        }
+        Focus::Ticket(TicketPane::Picking { .. }) => {
+            " j/k pick  ⏎ open  c/C claude  o browser  h back"
+        }
+        Focus::Ticket(TicketPane::Item(item)) | Focus::Mr(MrPane::Item(item)) => match item {
+            ItemView::Thread { .. } => " j/k scroll  c/C claude  o browser  h back",
+            ItemView::Job { .. } => " k/j scroll  g/G start/end  c/C claude  o browser  h back",
+        },
+        Focus::Mr(MrPane::List) => {
+            " j/k move  ⏎ panel  c/C claude  d desc  t threads  \\ ticket  p by project  o browser  r refresh  q quit"
+        }
+        Focus::Mr(MrPane::Panel { .. }) => {
+            " j/k move  ⏎ fold/open  c/C claude  d desc  t threads  \\ ticket  o browser  h back"
+        }
+        Focus::Mr(MrPane::Image { .. }) => " j/k next/previous  c/C claude  o browser  esc back",
+    }
+}
 
 /// Shortcuts on the left, always: when the line is too narrow they are cut
 /// off at the end rather than dropped. Notices and sync state sit on the right.
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let hints = match (state.view, state.mode()) {
-        (View::Board, Mode::Board) => {
-            " ⏎ menu  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
-        }
-        (View::Board, Mode::Detail) => {
-            " j/k scroll  l threads  c/C claude  w worktree  o browser  O mr  esc back"
-        }
-        _ => {
-            " j/k move  ⏎ panel  c/C claude  d desc  t threads  \\ ticket  p by project  o browser  r refresh  q quit"
-        }
-    };
+    let hints = hints(state.focus());
 
     let mut right = Vec::new();
     if let Some(notice) = &state.notice {

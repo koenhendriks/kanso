@@ -199,6 +199,18 @@ impl View {
     }
 }
 
+/// The screen keys go to when no modal is open, derived from the state.
+/// What the status bar suggests (`ui::statusbar`) and what `c` starts
+/// Claude for (`app::claude_task`) are decided per focus, by exhaustive
+/// matches: a new screen is a new variant here or in a pane enum, and the
+/// compiler then asks for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Board,
+    Ticket(TicketPane),
+    Mr(MrPane),
+}
+
 /// What the Board view is showing; follows from `State::detail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -773,6 +785,14 @@ impl State {
             }
         }
         false
+    }
+
+    pub fn focus(&self) -> Focus {
+        match (self.view, &self.detail) {
+            (View::MergeRequests, _) => Focus::Mr(self.gitlab.pane),
+            (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
+            (View::Board, None) => Focus::Board,
+        }
     }
 
     pub fn mode(&self) -> Mode {

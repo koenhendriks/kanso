@@ -1,10 +1,9 @@
 //! What `c` (and `C`) starts Claude for, on whatever screen it is pressed.
 //!
-//! Every view, pane or panel row that shows something Claude could work on
-//! must be covered by `current`: a new screen gets a branch here, and a new
-//! kind of work gets its own prompt file (see `claude::prompt`).
+//! Every `Focus` is covered by `current`: a new screen gets a branch here,
+//! and a new kind of work gets its own prompt file (see `claude::prompt`).
 
-use super::state::{DetailState, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane, View};
+use super::state::{DetailState, Focus, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane};
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{JobLog, Subject, Task};
 use crate::domain::link::ticket_keys;
@@ -14,12 +13,12 @@ use crate::domain::{Issue, IssueKey, MergeRequest};
 /// detail, the selected merge request, or the review thread or failed job
 /// picked in either.
 pub fn current(state: &State) -> Result<Task, String> {
-    match state.view {
-        View::MergeRequests => {
+    match state.focus() {
+        Focus::Mr(pane) => {
             let gitlab = &state.gitlab;
             let mr = gitlab.selected().ok_or("No merge request selected")?;
             let items = gitlab.selected_items();
-            let item = match gitlab.pane {
+            let item = match pane {
                 MrPane::List | MrPane::Image { .. } => None,
                 MrPane::Panel { cursor, .. } => match gitlab.panel_rows().get(cursor) {
                     Some(PanelRow::Item(index)) => items.get(*index).copied(),
@@ -29,22 +28,23 @@ pub fn current(state: &State) -> Result<Task, String> {
             };
             Ok(merge_request(state, mr, item))
         }
-        View::Board => {
+        Focus::Ticket(pane) => {
             let key = state.selected_key().ok_or("No ticket selected")?;
-            if let Some(detail) = &state.detail {
-                let items = state.ticket_items(key);
-                let item = match detail.pane {
-                    TicketPane::Picking { cursor } => items.get(cursor).copied(),
-                    TicketPane::Item(view) => items.get(view.index()).copied(),
-                    TicketPane::Ticket => None,
-                };
-                if let Some(item) = item {
-                    let mr = match item {
-                        ReviewItem::Thread(mr, _) | ReviewItem::Job(mr, _) => mr,
-                    };
-                    return Ok(merge_request(state, mr, Some(item)));
+            let items = state.ticket_items(key);
+            let item = match pane {
+                TicketPane::Picking { cursor } => items.get(cursor).copied(),
+                TicketPane::Item(view) => items.get(view.index()).copied(),
+                TicketPane::Ticket => None,
+            };
+            match item {
+                Some(item @ (ReviewItem::Thread(mr, _) | ReviewItem::Job(mr, _))) => {
+                    Ok(merge_request(state, mr, Some(item)))
                 }
+                None => ticket(state, key),
             }
+        }
+        Focus::Board => {
+            let key = state.selected_key().ok_or("No ticket selected")?;
             ticket(state, key)
         }
     }
