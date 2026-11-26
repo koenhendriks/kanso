@@ -348,6 +348,14 @@ impl GitlabState {
 /// Merged merge requests shown at first, and added per "load more".
 pub const MERGED_PAGE: usize = 5;
 
+/// The row the Merge requests view's cursor is on, kept across changes to
+/// the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    Mr(MrId),
+    LoadMore,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MrPane {
     #[default]
@@ -518,6 +526,35 @@ impl GitlabState {
 
     pub fn selected(&self) -> Option<&MergeRequest> {
         self.rows().get(self.cursor).copied()
+    }
+
+    /// What the cursor is on, by identity rather than by row.
+    pub fn selection(&self) -> Option<Selection> {
+        if self.on_load_more() {
+            return Some(Selection::LoadMore);
+        }
+        self.selected().map(|mr| Selection::Mr(mr.id.clone()))
+    }
+
+    /// Puts the cursor back on `before` after the rows changed (a sync,
+    /// more merged ones, regrouping). When that merge request is gone, the
+    /// cursor keeps its row and the side panel, which showed it, closes.
+    pub fn reselect(&mut self, before: Option<Selection>) {
+        let rows = self.rows();
+        let found = match &before {
+            Some(Selection::Mr(id)) => rows.iter().position(|mr| mr.id == *id),
+            Some(Selection::LoadMore) => self.merged_more.then_some(rows.len()),
+            None => None,
+        };
+        match found {
+            Some(row) => self.cursor = row,
+            None => {
+                self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+                if before.is_some() && self.selection() != before {
+                    self.pane = MrPane::List;
+                }
+            }
+        }
     }
 
     pub fn detail(&self, id: &MrId) -> Option<&DetailState> {
@@ -777,6 +814,7 @@ impl State {
     }
 
     pub fn apply_gitlab(&mut self, snapshot: GitlabSnapshot) {
+        let before = self.gitlab.selection();
         let gitlab = &mut self.gitlab;
         gitlab.me = Some(snapshot.me);
         gitlab.warnings = snapshot.warnings;
@@ -789,14 +827,21 @@ impl State {
         gitlab
             .details
             .retain(|id, (updated, _)| mrs.get(id).is_some_and(|mr| mr.updated_at == *updated));
-        let count = gitlab.row_count();
-        gitlab.cursor = gitlab.cursor.min(count.saturating_sub(1));
-        self.relink();
+        self.link_mrs();
+        self.gitlab.reselect(before);
     }
 
     /// Links from branch and title mentions, plus the ones Jira's
     /// development panel reports.
     pub fn relink(&mut self) {
+        let before = self.gitlab.selection();
+        self.link_mrs();
+        self.gitlab.reselect(before);
+    }
+
+    /// Partial merge requests come and go with the links, and a pinned one
+    /// can be partial, so callers keep the selection around this.
+    fn link_mrs(&mut self) {
         let outside = self
             .outside
             .iter()

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::state::{
     DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow,
-    PanelSection, ReviewItem, State, View,
+    PanelSection, ReviewItem, Selection, State, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -133,6 +133,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             vec![]
         }
         Msg::Merged { limit, result } => {
+            let before = state.gitlab.selection();
             let gitlab = &mut state.gitlab;
             gitlab.merged_loading = false;
             match result {
@@ -140,6 +141,13 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     gitlab.merged = mrs;
                     gitlab.merged_more = more;
                     gitlab.merged_limit = limit;
+                    if before == Some(Selection::LoadMore) {
+                        // The row "load more" was on is now the first of the
+                        // newly loaded ones, where the cursor stays.
+                        gitlab.cursor = gitlab.cursor.min(gitlab.row_count().saturating_sub(1));
+                    } else {
+                        gitlab.reselect(before);
+                    }
                 }
                 Err(error) => {
                     state.notice = Some(Notice::error(format!(
@@ -148,7 +156,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 }
             }
             state.dirty = true;
-            vec![]
+            fetch_shown_mr_detail(state)
         }
         Msg::Transitioned { key, to, result } => {
             menu::transitioned(state, key, to, result);
@@ -368,14 +376,9 @@ pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::GroupByProject => {
-            // Regrouping reorders the rows; keep the same merge request selected.
-            let selected = state.gitlab.selected().map(|mr| mr.id.clone());
+            let before = state.gitlab.selection();
             state.gitlab.by_project = !state.gitlab.by_project;
-            if let Some(id) = selected
-                && let Some(row) = state.gitlab.rows().iter().position(|mr| mr.id == id)
-            {
-                state.gitlab.cursor = row;
-            }
+            state.gitlab.reselect(before);
             state.lane_prefs.mrs_by_project = state.gitlab.by_project;
             return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
         }
@@ -858,6 +861,18 @@ pub(super) fn show_mr(state: &mut State, ticket: &IssueKey, id: MrId) -> Vec<Cmd
     fetch_selected_mr_detail(state)
 }
 
+/// After the list changed under the cursor: a sync drops details of merge
+/// requests that changed, and the cursor can land on a new one. The side
+/// panel would otherwise say "loading" until the cursor moves.
+fn fetch_shown_mr_detail(state: &mut State) -> Vec<Cmd> {
+    if state.view != View::MergeRequests {
+        return vec![];
+    }
+    let mut cmds = fetch_selected_mr_detail(state);
+    cmds.extend(fetch_images(state));
+    cmds
+}
+
 /// Review threads and failed jobs for the merge request selected in the
 /// Merge requests view, unless already loaded.
 fn fetch_selected_mr_detail(state: &mut State) -> Vec<Cmd> {
@@ -892,6 +907,7 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
             if state.view == View::Board && state.mode == Mode::Detail {
                 cmds.extend(fetch_details(state));
             }
+            cmds.extend(fetch_shown_mr_detail(state));
             return cmds;
         }
     }
@@ -2286,6 +2302,67 @@ mod tests {
                 scroll: 0
             },
             "back on the image's row"
+        );
+    }
+
+    #[test]
+    fn the_selection_follows_its_merge_request_across_syncs() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::MrDetail;
+
+        let mut state = kan_board();
+        let mine = |iid: u64, updated: i64| {
+            let mut m = mr(iid, "KAN-1-export", "Export");
+            m.updated_at = Timestamp::from_second(updated).unwrap();
+            m
+        };
+        update(&mut state, gitlab_snapshot(vec![mine(4, 40), mine(2, 20)]));
+        update(&mut state, alt('2'));
+        update(&mut state, key('j'));
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(2));
+        update(
+            &mut state,
+            Msg::MrDetail {
+                id: MrId::new("group/api", 2),
+                result: Ok(MrDetail::default()),
+            },
+        );
+        update(&mut state, key('l'));
+        assert!(matches!(state.gitlab.pane, MrPane::Panel { .. }));
+
+        // A newer merge request appears above: the cursor stays on !2.
+        let cmds = update(
+            &mut state,
+            gitlab_snapshot(vec![mine(9, 90), mine(4, 40), mine(2, 20)]),
+        );
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(2));
+        assert!(matches!(state.gitlab.pane, MrPane::Panel { .. }));
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::FetchMrDetail(_))),
+            "its details are still current"
+        );
+
+        // !2 changed on GitLab: its details are fetched again right away.
+        let cmds = update(
+            &mut state,
+            gitlab_snapshot(vec![mine(9, 90), mine(4, 40), mine(2, 25)]),
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::FetchMrDetail(mr) if mr.iid == 2))
+        );
+
+        // !2 is gone: the cursor keeps its row and the panel, which showed
+        // !2, closes.
+        update(&mut state, gitlab_snapshot(vec![mine(9, 90), mine(4, 40)]));
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(4));
+        assert_eq!(state.gitlab.pane, MrPane::List);
+        assert!(
+            state
+                .gitlab
+                .details
+                .contains_key(&MrId::new("group/api", 4)),
+            "the merge request now under the cursor has its details asked for"
         );
     }
 
