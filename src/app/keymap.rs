@@ -29,6 +29,8 @@ pub enum Action {
     MoveMenu,
     GroupByProject,
     GoToTicket,
+    JumpDescription,
+    JumpThreads,
     /// Alt+number: the view at that position in `View::ALL`.
     SwitchView(usize),
 }
@@ -93,7 +95,9 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(GroupByProject),
-            KeyCode::Char('t') => Some(GoToTicket),
+            KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('d') => Some(JumpDescription),
+            KeyCode::Char('t') => Some(JumpThreads),
             _ => None,
         };
     }

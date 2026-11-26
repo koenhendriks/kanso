@@ -23,8 +23,9 @@ pub fn keys_in(text: &str) -> Vec<IssueKey> {
 }
 
 /// Links every merge request to the tickets its source branch, title or
-/// description mentions; when the branch names a ticket, description mentions are ignored. Only keys of tickets Kanso knows about count, so `UTF-8` in a
-/// title is not mistaken for a ticket. Per ticket, open MRs come first,
+/// description mentions; when the branch names a ticket, description
+/// mentions are ignored. Only keys of tickets Kanso knows about count, so
+/// `UTF-8` in a title is not mistaken for a ticket. Per ticket, open MRs come first,
 /// then the most recently updated.
 pub fn link<'a>(
     mrs: impl IntoIterator<Item = &'a MergeRequest>,

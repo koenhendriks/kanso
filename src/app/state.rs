@@ -239,9 +239,44 @@ pub struct GitlabState {
     pub by_project: bool,
     /// Tails of failed job logs by job id, fetched when a job is opened.
     pub job_logs: HashMap<u64, Loadable<Vec<String>>>,
+    /// Which side panel sections are folded, for every merge request.
+    pub folds: Folds,
 }
 
 impl GitlabState {
+    /// The side panel's selectable rows, in display order: each section's
+    /// header, followed by its items when it is unfolded. Merged and closed
+    /// merge requests only have a description.
+    pub fn panel_rows(&self) -> Vec<PanelRow> {
+        let Some(mr) = self.selected() else {
+            return vec![];
+        };
+        let Some(DetailState::Ready(detail)) = self.detail(&mr.id) else {
+            return vec![];
+        };
+        let mut rows = Vec::new();
+        if !detail.description.trim().is_empty() {
+            rows.push(PanelRow::Section(PanelSection::Description));
+        }
+        if mr.state == MrState::Opened {
+            let threads = detail.threads.len();
+            let jobs = detail.failed_jobs.len();
+            for (section, range) in [
+                (PanelSection::Threads, 0..threads),
+                (PanelSection::Jobs, threads..threads + jobs),
+            ] {
+                if range.is_empty() {
+                    continue;
+                }
+                rows.push(PanelRow::Section(section));
+                if !self.folds.folded(section) {
+                    rows.extend(range.map(PanelRow::Item));
+                }
+            }
+        }
+        rows
+    }
+
     /// The selected merge request's review threads, then its failed jobs.
     pub fn selected_items(&self) -> Vec<ReviewItem<'_>> {
         self.selected().map(|mr| self.items(mr)).unwrap_or_default()
@@ -271,8 +306,9 @@ pub const MERGED_PAGE: usize = 5;
 pub enum MrPane {
     #[default]
     List,
-    /// The side panel has focus and scrolls by `scroll` rows.
-    Panel { scroll: u16 },
+    /// The side panel has focus, on row `cursor` of `GitlabState::panel_rows`;
+    /// `scroll` is extra scrolling on top of keeping the cursor in view.
+    Panel { cursor: usize, scroll: u16 },
     /// Picking one of the selected merge request's open review threads.
     Threads { cursor: usize },
     /// One thread opened with all its replies.
@@ -280,6 +316,58 @@ pub enum MrPane {
     /// A failed job's log opened; `from_bottom` counts rows up from its end,
     /// where the error usually is.
     Job { index: usize, from_bottom: u16 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelSection {
+    Description,
+    Threads,
+    Jobs,
+}
+
+/// A row the cursor can be on in the merge request side panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelRow {
+    /// A section header; Enter folds or unfolds it.
+    Section(PanelSection),
+    /// An index into `GitlabState::selected_items`.
+    Item(usize),
+}
+
+/// Folded side panel sections. Description and threads start folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Folds {
+    pub description: bool,
+    pub threads: bool,
+    pub jobs: bool,
+}
+
+impl Default for Folds {
+    fn default() -> Self {
+        Self {
+            description: true,
+            threads: true,
+            jobs: false,
+        }
+    }
+}
+
+impl Folds {
+    pub fn folded(&self, section: PanelSection) -> bool {
+        match section {
+            PanelSection::Description => self.description,
+            PanelSection::Threads => self.threads,
+            PanelSection::Jobs => self.jobs,
+        }
+    }
+
+    pub fn set(&mut self, section: PanelSection, folded: bool) {
+        match section {
+            PanelSection::Description => self.description = folded,
+            PanelSection::Threads => self.threads = folded,
+            PanelSection::Jobs => self.jobs = folded,
+        }
+    }
 }
 
 /// Something to pick in a merge request's side panel: its open review

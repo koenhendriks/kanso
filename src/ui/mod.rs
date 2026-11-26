@@ -379,7 +379,12 @@ mod tests {
     fn picking_a_review_thread_in_the_merge_request_pane() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
-        state.gitlab.pane = crate::app::state::MrPane::Threads { cursor: 0 };
+        state.gitlab.folds.threads = false;
+        // Rows: Description, Open threads, the thread, Failed jobs.
+        state.gitlab.pane = crate::app::state::MrPane::Panel {
+            cursor: 2,
+            scroll: 0,
+        };
         assert_snapshot!(render(&state, 130, 22));
     }
 
@@ -398,7 +403,11 @@ mod tests {
     fn merge_request_panel_focused_shows_the_description() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
-        state.gitlab.pane = crate::app::state::MrPane::Panel { scroll: 0 };
+        state.gitlab.pane = crate::app::state::MrPane::Panel {
+            cursor: 0,
+            scroll: 0,
+        };
+        state.gitlab.folds.description = false;
         assert_snapshot!(render(&state, 130, 26));
     }
 

@@ -6,8 +6,8 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use std::collections::HashMap;
 
 use super::state::{
-    DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, ReviewItem, State,
-    View,
+    DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow,
+    PanelSection, ReviewItem, State, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -16,6 +16,8 @@ use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
+/// Cap on extra side panel scrolling; the view clamps to what it draws.
+const PANEL_SCROLL_MAX: u16 = 2000;
 /// Lines the detail view renders above the description (title, meta, spacing).
 const DETAIL_HEADER_LINES: usize = 6;
 
@@ -345,28 +347,131 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         _ => {}
     }
-    if action == Action::GoToTicket {
-        return go_to_ticket(state);
+    match action {
+        Action::GoToTicket => return go_to_ticket(state),
+        Action::JumpDescription => return jump_to(state, PanelSection::Description),
+        Action::JumpThreads => return jump_to(state, PanelSection::Threads),
+        _ => {}
     }
     match state.gitlab.pane {
         MrPane::List => mr_list(state, action),
-        MrPane::Panel { scroll } => {
-            state.gitlab.pane = panel_pane(state, scroll, action);
-            vec![]
-        }
+        MrPane::Panel { cursor, scroll } => panel_step(state, cursor, scroll, action),
         pane @ (MrPane::Threads { .. } | MrPane::Thread { .. } | MrPane::Job { .. }) => {
             let (next, fetch) = {
                 let items = state.gitlab.selected_items();
                 items_step(&items, &state.gitlab.job_logs, pane, action)
             };
-            // Stepping back out of the items lands on the panel.
+            // Stepping back out of a thread or job lands on its row in the panel.
             state.gitlab.pane = match next {
-                MrPane::List => MrPane::Panel { scroll: 0 },
+                MrPane::Threads { cursor: item } => panel_at(state, PanelRow::Item(item)),
+                MrPane::List => panel_at(state, PanelRow::Section(PanelSection::Threads)),
                 pane => pane,
             };
             fetch_job_log(state, fetch)
         }
     }
+}
+
+/// The panel focused with the cursor on `row`, or on its first row when
+/// that row is not shown.
+fn panel_at(state: &State, row: PanelRow) -> MrPane {
+    MrPane::Panel {
+        cursor: state
+            .gitlab
+            .panel_rows()
+            .iter()
+            .position(|r| *r == row)
+            .unwrap_or(0),
+        scroll: 0,
+    }
+}
+
+/// `d` and `t`: focus the panel on a section, unfolded.
+fn jump_to(state: &mut State, section: PanelSection) -> Vec<Cmd> {
+    if state.gitlab.selected().is_none() {
+        return vec![];
+    }
+    let shown = state
+        .gitlab
+        .panel_rows()
+        .contains(&PanelRow::Section(section));
+    if !shown {
+        let what = match section {
+            PanelSection::Description => "no description",
+            PanelSection::Threads => "no open review threads",
+            PanelSection::Jobs => "no failed jobs",
+        };
+        let loading = state
+            .gitlab
+            .selected()
+            .is_some_and(|mr| matches!(state.gitlab.detail(&mr.id), Some(DetailState::Loading)));
+        state.notice = Some(Notice::info(if loading {
+            "Still loading this merge request's details".to_owned()
+        } else {
+            format!("This merge request has {what}")
+        }));
+        return vec![];
+    }
+    state.gitlab.folds.set(section, false);
+    state.gitlab.pane = panel_at(state, PanelRow::Section(section));
+    vec![]
+}
+
+/// The side panel focused: j/k move between section headers and the
+/// threads and jobs of unfolded sections; Enter folds a section or opens
+/// a thread or job; Ctrl-d/u scroll for long descriptions.
+fn panel_step(state: &mut State, cursor: usize, scroll: u16, action: Action) -> Vec<Cmd> {
+    let rows = state.gitlab.panel_rows();
+    let last = rows.len().saturating_sub(1);
+    let (cursor, scroll) = match action {
+        Action::Down => ((cursor + 1).min(last), 0),
+        Action::Up => (cursor.saturating_sub(1), 0),
+        Action::Top => (0, 0),
+        Action::Bottom => (last, 0),
+        Action::HalfPageDown => (
+            cursor,
+            scroll.saturating_add(DETAIL_PAGE).min(PANEL_SCROLL_MAX),
+        ),
+        Action::HalfPageUp => (cursor, scroll.saturating_sub(DETAIL_PAGE)),
+        Action::Left | Action::Back | Action::Quit => {
+            state.gitlab.pane = MrPane::List;
+            return vec![];
+        }
+        Action::Right | Action::Open => match rows.get(cursor) {
+            Some(PanelRow::Section(section)) => {
+                let folded = state.gitlab.folds.folded(*section);
+                state.gitlab.folds.set(*section, !folded);
+                state.gitlab.pane = panel_at(state, PanelRow::Section(*section));
+                return vec![];
+            }
+            Some(PanelRow::Item(item)) => {
+                let (next, fetch) = {
+                    let items = state.gitlab.selected_items();
+                    let picker = MrPane::Threads { cursor: *item };
+                    items_step(&items, &state.gitlab.job_logs, picker, Action::Open)
+                };
+                state.gitlab.pane = next;
+                return fetch_job_log(state, fetch);
+            }
+            None => {
+                let loading = state.gitlab.selected().is_some_and(|mr| {
+                    matches!(
+                        state.gitlab.detail(&mr.id),
+                        None | Some(DetailState::Loading)
+                    )
+                });
+                state.notice = Some(Notice::info(if loading {
+                    "Still loading this merge request's details"
+                } else {
+                    "Nothing to open here"
+                }));
+                (cursor, scroll)
+            }
+        },
+        _ => (cursor, scroll),
+    };
+    state.gitlab.pane = MrPane::Panel { cursor, scroll };
+    vec![]
 }
 
 /// One step of navigation among a merge request's review items, shared by
@@ -568,7 +673,10 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if matches!(action, Action::Right | Action::Open) {
         if state.gitlab.selected().is_some() {
-            state.gitlab.pane = MrPane::Panel { scroll: 0 };
+            state.gitlab.pane = MrPane::Panel {
+                cursor: 0,
+                scroll: 0,
+            };
         }
         return vec![];
     }
@@ -619,58 +727,6 @@ fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
             ));
             vec![]
         }
-    }
-}
-
-/// The side panel focused: scrolling, into the threads, or back to the list.
-fn panel_pane(state: &mut State, scroll: u16, action: Action) -> MrPane {
-    let detail = state
-        .gitlab
-        .selected()
-        .and_then(|mr| state.gitlab.detail(&mr.id).map(|d| (mr.reference(), d)));
-    // Upper bound on the panel's rows; the view clamps what it draws.
-    let max = match &detail {
-        Some((_, DetailState::Ready(d))) => {
-            d.description.lines().count() * 2
-                + d.threads
-                    .iter()
-                    .map(|t| t.body.lines().count().min(6) + 2)
-                    .sum::<usize>()
-                + 40
-        }
-        _ => 40,
-    };
-    let max = u16::try_from(max).unwrap_or(u16::MAX);
-    let scroll = match action {
-        Action::Down => scroll.saturating_add(1),
-        Action::Up => scroll.saturating_sub(1),
-        Action::HalfPageDown => scroll.saturating_add(DETAIL_PAGE),
-        Action::HalfPageUp => scroll.saturating_sub(DETAIL_PAGE),
-        Action::Top => 0,
-        Action::Bottom => max,
-        Action::Left | Action::Back | Action::Quit => return MrPane::List,
-        Action::Right | Action::Open => {
-            let notice = match detail {
-                Some((_, DetailState::Ready(_))) if !state.gitlab.selected_items().is_empty() => {
-                    return MrPane::Threads { cursor: 0 };
-                }
-                Some((_, DetailState::Loading)) | None => {
-                    Notice::info("Review threads are still loading")
-                }
-                Some((_, DetailState::Failed(error))) => {
-                    Notice::error(format!("Could not load review threads: {error}"))
-                }
-                Some((reference, DetailState::Ready(_))) => Notice::info(format!(
-                    "{reference} has no open review threads or failed jobs"
-                )),
-            };
-            state.notice = Some(notice);
-            scroll
-        }
-        _ => scroll,
-    };
-    MrPane::Panel {
-        scroll: scroll.min(max),
     }
 }
 
@@ -1188,6 +1244,10 @@ mod tests {
         Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT))
     }
 
+    fn ctrl(c: char) -> Msg {
+        Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+    }
+
     #[test]
     fn alt_number_switches_views_and_board_keys_stay_on_the_board() {
         let mut state = board_state();
@@ -1361,14 +1421,20 @@ mod tests {
         update(&mut state, key('j'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
 
-        // Enter focuses the side panel; t goes to the ticket.
+        // Enter focuses the side panel; \ goes to the ticket.
         update(
             &mut state,
             Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         );
         assert_eq!(state.view, View::MergeRequests);
-        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
-        let cmds = update(&mut state, key('t'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel {
+                cursor: 0,
+                scroll: 0
+            }
+        );
+        let cmds = update(&mut state, key('\\'));
         assert_eq!(state.view, View::Board);
         assert_eq!(state.mode, Mode::Detail);
         assert_eq!(selected(&state), Some("KAN-3"));
@@ -1517,17 +1583,23 @@ mod tests {
         let id = MrId::new("group/api", 4);
         let updated = state.gitlab.mrs[&id].updated_at;
 
-        // l focuses the panel; while the threads load, l again explains.
+        let panel = |cursor| MrPane::Panel { cursor, scroll: 0 };
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        // l focuses the panel; while the details load, l again explains.
         update(&mut state, key('l'));
-        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
+        assert_eq!(state.gitlab.pane, panel(0));
         update(&mut state, key('l'));
-        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
+        assert_eq!(state.gitlab.pane, panel(0));
         assert!(state.notice.is_some());
-        update(&mut state, key('j'));
+        update(&mut state, ctrl('d'));
         assert_eq!(
             state.gitlab.pane,
-            MrPane::Panel { scroll: 1 },
-            "j scrolls the panel"
+            MrPane::Panel {
+                cursor: 0,
+                scroll: DETAIL_PAGE
+            },
+            "ctrl-d scrolls the panel"
         );
 
         state.gitlab.details.insert(
@@ -1535,27 +1607,33 @@ mod tests {
             (
                 updated,
                 DetailState::Ready(MrDetail {
-                    description: String::new(),
+                    description: "Adds an export".into(),
                     threads: vec![thread("Ada", 2), thread("Grace", 0)],
                     failed_jobs: vec![],
                 }),
             ),
         );
-        update(&mut state, key('l'));
-        assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 0 });
-        update(&mut state, key('j'));
-        update(&mut state, key('j'));
         assert_eq!(
-            state.gitlab.pane,
-            MrPane::Threads { cursor: 1 },
-            "stops at the last"
+            state.gitlab.panel_rows(),
+            [
+                PanelRow::Section(PanelSection::Description),
+                PanelRow::Section(PanelSection::Threads),
+            ],
+            "description and threads start folded"
         );
 
+        // Enter unfolds a section and keeps the cursor on its header.
+        update(&mut state, key('j'));
+        update(&mut state, enter());
+        assert_eq!(state.gitlab.pane, panel(1));
+        assert!(!state.gitlab.folds.threads);
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        assert_eq!(state.gitlab.pane, panel(3), "stops at the last thread");
+
         update(&mut state, key('k'));
-        update(
-            &mut state,
-            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        );
+        update(&mut state, enter());
         assert_eq!(
             state.gitlab.pane,
             MrPane::Thread {
@@ -1573,14 +1651,78 @@ mod tests {
         );
 
         update(&mut state, key('h'));
-        assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 0 });
-        update(&mut state, key('q'));
-        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
+        assert_eq!(state.gitlab.pane, panel(2), "back on the thread's row");
         update(&mut state, key('q'));
         assert_eq!(state.gitlab.pane, MrPane::List);
         assert!(!state.quit, "q steps back out of a pane first");
+
+        // Enter on an unfolded header folds it again.
+        update(&mut state, key('t'));
+        assert_eq!(state.gitlab.pane, panel(1));
+        update(&mut state, enter());
+        assert!(state.gitlab.folds.threads);
+
+        update(&mut state, key('q'));
         update(&mut state, key('q'));
         assert!(state.quit);
+    }
+
+    #[test]
+    fn d_and_t_jump_to_an_unfolded_section() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{MrDetail, ReviewThread};
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        update(&mut state, alt('2'));
+        let id = MrId::new("group/api", 4);
+        let updated = state.gitlab.mrs[&id].updated_at;
+
+        update(&mut state, key('d'));
+        assert_eq!(state.gitlab.pane, MrPane::List, "nothing to jump to yet");
+        assert!(state.notice.is_some());
+
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    description: "Adds an export".into(),
+                    threads: vec![ReviewThread {
+                        author: "Ada".into(),
+                        location: None,
+                        body: "Why?".into(),
+                        created_at: None,
+                        replies: vec![],
+                    }],
+                    failed_jobs: vec![],
+                }),
+            ),
+        );
+
+        update(&mut state, key('t'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel {
+                cursor: 1,
+                scroll: 0
+            }
+        );
+        assert!(!state.gitlab.folds.threads);
+        assert!(state.gitlab.folds.description, "only the target unfolds");
+
+        update(&mut state, key('d'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel {
+                cursor: 0,
+                scroll: 0
+            }
+        );
+        assert!(!state.gitlab.folds.description);
     }
 
     #[test]
@@ -1820,7 +1962,16 @@ mod tests {
         let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         update(&mut state, enter()); // panel
-        update(&mut state, enter()); // items: the thread, then the job
+        assert_eq!(
+            state.gitlab.panel_rows(),
+            [
+                PanelRow::Section(PanelSection::Threads),
+                PanelRow::Section(PanelSection::Jobs),
+                PanelRow::Item(1),
+            ],
+            "threads start folded, failed jobs not"
+        );
+        update(&mut state, key('j'));
         let cmds = update(&mut state, key('j'));
         assert!(cmds.is_empty(), "selecting a job fetches nothing");
         assert!(state.gitlab.job_logs.is_empty());
@@ -1857,7 +2008,13 @@ mod tests {
         );
 
         update(&mut state, key('h'));
-        assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 1 });
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel {
+                cursor: 2,
+                scroll: 0
+            }
+        );
         assert!(
             update(&mut state, enter()).is_empty(),
             "a loaded log is not fetched again"

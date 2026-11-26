@@ -19,7 +19,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             " j/k scroll  l threads  c claude  w worktree  o browser  O mr  esc back"
         }
         _ => {
-            " j/k move  ⏎ panel  t ticket  p by project  o browser  alt+1 board  r refresh  q quit"
+            " j/k move  ⏎ panel  d desc  t threads  \\ ticket  p by project  o browser  alt+1 board  r refresh  q quit"
         }
     };
 

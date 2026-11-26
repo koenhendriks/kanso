@@ -5,7 +5,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, mr, theme, thread};
-use crate::app::state::{DetailState, MERGED_PAGE, MrPane, State};
+use crate::app::state::{DetailState, MERGED_PAGE, MrPane, PanelSection, State};
+use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{MergeRequest, MrState};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
@@ -118,8 +119,9 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
 /// reviews it, its ticket, and the open review threads and failed jobs.
 fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest) {
     let current = theme::current();
-    let picking = match state.gitlab.pane {
-        MrPane::Threads { cursor } => Some(cursor),
+    // The panel's cursor row (see GitlabState::panel_rows), while focused.
+    let cursor = match state.gitlab.pane {
+        MrPane::Panel { cursor, .. } => Some(cursor),
         _ => None,
     };
     let mut selected_line = None;
@@ -216,82 +218,82 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     thread::render_job(frame, area, title, log, (from_bottom, state.spinner));
                     return;
                 }
+                // Rows are counted in the order of GitlabState::panel_rows.
+                let mut row = 0;
+                let mut is_cursor = |line: usize, lines_after: usize| {
+                    let here = cursor == Some(row);
+                    if here {
+                        selected_line = Some(line..lines_after);
+                    }
+                    row += 1;
+                    here
+                };
+                let folds = state.gitlab.folds;
+                let width = area.width.saturating_sub(4);
+
                 let description = detail.description.trim();
                 if !description.is_empty() {
-                    lines.push(Line::styled(
-                        "Description",
-                        theme::bold().fg(current.accent),
-                    ));
-                    lines.extend(thread::markdown(description, area.width.saturating_sub(2)));
-                    lines.push(Line::default());
-                }
-                // Merged and closed merge requests have nothing left to discuss.
-                let open = mr.state == MrState::Opened;
-                if open {
-                    let heading = format!("Open threads ({})", detail.threads.len());
-                    lines.push(Line::styled(heading, theme::bold().fg(current.accent)));
-                }
-                for (i, thread) in detail.threads.iter().enumerate().filter(|_| open) {
-                    let selected = picking == Some(i);
+                    let folded = folds.folded(PanelSection::Description);
                     let start = lines.len();
-                    let (marker, author_style) = if selected {
-                        (
-                            "▸ ",
-                            Style::new()
-                                .fg(current.on_accent)
-                                .bg(current.accent)
-                                .add_modifier(Modifier::BOLD),
-                        )
-                    } else {
-                        ("✎ ", theme::bold())
-                    };
-                    let mut head = vec![
-                        Span::styled(marker, Style::new().fg(current.accent)),
-                        Span::styled(thread.author.clone(), author_style),
-                    ];
-                    if let Some(location) = &thread.location {
-                        head.push(Span::styled(format!("  {location}"), theme::muted()));
+                    let selected = is_cursor(start, start + 1);
+                    lines.push(section_header(
+                        "Description",
+                        None,
+                        folded,
+                        selected,
+                        current.accent,
+                    ));
+                    if !folded {
+                        lines.extend(indent(thread::markdown(description, width)));
                     }
-                    match thread.replies.len() {
-                        0 => {}
-                        1 => head.push(Span::styled("  · 1 reply", theme::muted())),
-                        n => head.push(Span::styled(format!("  · {n} replies"), theme::muted())),
-                    }
-                    lines.push(Line::from(head));
-                    for body_line in thread.body.lines().take(6) {
-                        lines.push(Line::raw(format!("  {body_line}")));
-                    }
-                    if selected {
-                        selected_line = Some(start..lines.len());
-                    }
-                }
-                if open && !detail.failed_jobs.is_empty() {
                     lines.push(Line::default());
-                    lines.push(Line::styled("Failed jobs", theme::bold().fg(current.red)));
-                    for (j, job) in detail.failed_jobs.iter().enumerate() {
-                        let selected = picking == Some(detail.threads.len() + j);
-                        if selected {
-                            selected_line = Some(lines.len()..lines.len() + 1);
+                }
+
+                // Merged and closed merge requests have nothing left to discuss.
+                if mr.state == MrState::Opened {
+                    if detail.threads.is_empty() {
+                        lines.push(Line::styled("No open review threads", theme::muted()));
+                    } else {
+                        let folded = folds.folded(PanelSection::Threads);
+                        let start = lines.len();
+                        let selected = is_cursor(start, start + 1);
+                        let count = Some(detail.threads.len());
+                        lines.push(section_header(
+                            "Open threads",
+                            count,
+                            folded,
+                            selected,
+                            current.accent,
+                        ));
+                        for thread in detail.threads.iter().filter(|_| !folded) {
+                            let start = lines.len();
+                            let body_lines = thread.body.lines().take(6).count();
+                            let selected = is_cursor(start, start + 1 + body_lines);
+                            lines.push(thread_line(thread, selected));
+                            for body_line in thread.body.lines().take(6) {
+                                lines.push(Line::raw(format!("    {body_line}")));
+                            }
                         }
-                        let (marker, name_style) = if selected {
-                            (
-                                "▸ ",
-                                Style::new()
-                                    .fg(current.on_accent)
-                                    .bg(current.red)
-                                    .add_modifier(Modifier::BOLD),
-                            )
-                        } else {
-                            ("✗ ", Style::new())
-                        };
-                        let mut spans = vec![
-                            Span::styled(marker, Style::new().fg(current.red)),
-                            Span::styled(format!("{} ({})", job.name, job.stage), name_style),
-                        ];
-                        if selected {
-                            spans.push(Span::styled("  ⏎ show the log", theme::muted()));
+                    }
+
+                    if !detail.failed_jobs.is_empty() {
+                        lines.push(Line::default());
+                        let folded = folds.folded(PanelSection::Jobs);
+                        let start = lines.len();
+                        let selected = is_cursor(start, start + 1);
+                        let count = Some(detail.failed_jobs.len());
+                        lines.push(section_header(
+                            "Failed jobs",
+                            count,
+                            folded,
+                            selected,
+                            current.red,
+                        ));
+                        for job in detail.failed_jobs.iter().filter(|_| !folded) {
+                            let start = lines.len();
+                            let selected = is_cursor(start, start + 1);
+                            lines.push(job_line(job, selected));
                         }
-                        lines.push(Line::from(spans));
                     }
                 }
             }
@@ -305,22 +307,26 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             format!(" {} {} ", mr.project, mr.reference()),
             theme::bold(),
         ));
-    let hints = match state.gitlab.pane {
-        MrPane::Threads { .. } => Some(" j/k thread · ⏎ open · h back "),
-        MrPane::Panel { .. } => Some(" j/k scroll · ⏎ threads · t ticket · h back "),
-        _ => None,
-    };
-    if let Some(hints) = hints {
+    if matches!(state.gitlab.pane, MrPane::Panel { .. }) {
         block = block
             .border_style(Style::new().fg(current.accent))
-            .title_bottom(Line::styled(hints, theme::muted()).right_aligned());
+            .title_bottom(
+                Line::styled(
+                    " ⏎ fold/open · d desc · t threads · \\ ticket · h back ",
+                    theme::muted(),
+                )
+                .right_aligned(),
+            );
     }
     let inner = block.inner(area);
-    let scroll = match (selected_line, state.gitlab.pane) {
-        (Some(picked), _) => thread::scroll_to(&lines, picked, inner),
-        (None, MrPane::Panel { scroll }) => scroll,
+    // Follow the cursor; Ctrl-d/u add scrolling on top, for long sections.
+    let extra = match state.gitlab.pane {
+        MrPane::Panel { scroll, .. } => scroll,
         _ => 0,
     };
+    let follow = selected_line.map_or(0, |picked| thread::scroll_to(&lines, picked, inner));
+    let most = thread::wrapped_rows(&lines, inner.width).saturating_sub(inner.height);
+    let scroll = follow.saturating_add(extra).min(most.max(follow));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -328,6 +334,98 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             .block(block),
         area,
     );
+}
+
+/// `▾ Open threads 3`: folded sections point right, unfolded ones down.
+fn section_header(
+    title: &str,
+    count: Option<usize>,
+    folded: bool,
+    selected: bool,
+    color: Color,
+) -> Line<'static> {
+    let current = theme::current();
+    let arrow = if folded { "▸ " } else { "▾ " };
+    let style = if selected {
+        Style::new()
+            .fg(current.on_accent)
+            .bg(color)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        theme::bold().fg(color)
+    };
+    let mut spans = vec![Span::styled(format!("{arrow}{title}"), style)];
+    if let Some(count) = count {
+        spans.push(Span::styled(format!(" {count}"), theme::muted()));
+    }
+    if selected {
+        let hint = if folded { "  ⏎ unfold" } else { "  ⏎ fold" };
+        spans.push(Span::styled(hint, theme::muted()));
+    }
+    Line::from(spans)
+}
+
+fn thread_line(thread: &ReviewThread, selected: bool) -> Line<'static> {
+    let current = theme::current();
+    let (marker, author_style) = if selected {
+        (
+            "  ▸ ",
+            Style::new()
+                .fg(current.on_accent)
+                .bg(current.accent)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("  ✎ ", theme::bold())
+    };
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(current.accent)),
+        Span::styled(thread.author.clone(), author_style),
+    ];
+    if let Some(location) = &thread.location {
+        spans.push(Span::styled(format!("  {location}"), theme::muted()));
+    }
+    match thread.replies.len() {
+        0 => {}
+        1 => spans.push(Span::styled("  · 1 reply", theme::muted())),
+        n => spans.push(Span::styled(format!("  · {n} replies"), theme::muted())),
+    }
+    Line::from(spans)
+}
+
+fn job_line(job: &FailedJob, selected: bool) -> Line<'static> {
+    let current = theme::current();
+    let (marker, name_style) = if selected {
+        (
+            "  ▸ ",
+            Style::new()
+                .fg(current.on_accent)
+                .bg(current.red)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("  ✗ ", Style::new())
+    };
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(current.red)),
+        Span::styled(format!("{} ({})", job.name, job.stage), name_style),
+    ];
+    if selected {
+        spans.push(Span::styled("  ⏎ show the log", theme::muted()));
+    }
+    Line::from(spans)
+}
+
+/// Section content sits two columns in, under its header.
+fn indent(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut indented = Line::from(Span::raw("  ")).style(line.style);
+            indented.spans.extend(line.spans);
+            indented
+        })
+        .collect()
 }
 
 /// `▍ riverfront  acmecorp/ 3`: the project name in its own color, the
