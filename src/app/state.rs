@@ -7,6 +7,7 @@ use crate::claude::Intent;
 use crate::config::RepoConfig;
 use crate::domain::filter::is_mine;
 use crate::domain::link::link;
+use crate::domain::mr::ReviewThread;
 use crate::domain::{
     BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
     MrId, MrState, Person, Scope, Sprint, Status, Transition,
@@ -441,6 +442,9 @@ pub struct State {
     pub board: BoardView,
     pub preview: bool,
     pub detail_scroll: u16,
+    /// Thread navigation in the ticket detail, like the Merge requests
+    /// view's pane; `List` is the ticket itself.
+    pub detail_pane: MrPane,
     pub sync: SyncStatus,
     pub gitlab: GitlabState,
     pub repos: Vec<RepoConfig>,
@@ -476,6 +480,7 @@ impl State {
             board: BoardView::default(),
             preview: false,
             detail_scroll: 0,
+            detail_pane: MrPane::List,
             sync: SyncStatus::default(),
             gitlab: GitlabState::default(),
             repos: Vec::new(),
@@ -606,6 +611,20 @@ impl State {
             });
         }
         gitlab.links = links;
+    }
+
+    /// The open review threads of a ticket's merge requests, in the order
+    /// the ticket detail lists them. Only loaded threads count.
+    pub fn ticket_threads(&self, key: &IssueKey) -> Vec<(&MergeRequest, &ReviewThread)> {
+        self.linked_mrs(key)
+            .into_iter()
+            .filter(|mr| mr.state == MrState::Opened)
+            .filter_map(|mr| match self.gitlab.detail(&mr.id) {
+                Some(DetailState::Ready(detail)) => Some((mr, detail)),
+                _ => None,
+            })
+            .flat_map(|(mr, detail)| detail.threads.iter().map(move |thread| (mr, thread)))
+            .collect()
     }
 
     pub fn linked_mrs(&self, key: &IssueKey) -> Vec<&MergeRequest> {

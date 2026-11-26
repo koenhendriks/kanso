@@ -199,6 +199,7 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
         MenuAction::OpenDetail => {
             state.mode = Mode::Detail;
             state.detail_scroll = 0;
+            state.detail_pane = super::state::MrPane::List;
             super::update::fetch_details(state)
         }
         MenuAction::Claude => launch::start(state, Intent::Claude { resume: false }),

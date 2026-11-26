@@ -1,14 +1,11 @@
-use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{SPINNER, mr, theme};
+use super::{SPINNER, mr, theme, thread};
 use crate::app::state::{DetailState, MERGED_PAGE, MrPane, State};
-use crate::domain::mr::ReviewThread;
 use crate::domain::{MergeRequest, MrState};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
@@ -140,7 +137,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
     };
     lines.push(fact("Branch", mr.source_branch.clone()));
     if let Some(at) = mr.merged_at {
-        lines.push(fact("Merged", format_time(at)));
+        lines.push(fact("Merged", thread::format_time(at)));
     }
     if !mr.partial {
         lines.push(fact("Author", mr.author.name.clone()));
@@ -193,10 +190,15 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             )),
             Some(DetailState::Ready(detail)) => {
                 if let MrPane::Thread { index, scroll } = state.gitlab.pane
-                    && let Some(thread) = detail.threads.get(index)
+                    && let Some(open) = detail.threads.get(index)
                 {
-                    let position = (index, detail.threads.len());
-                    render_thread(frame, area, mr, thread, position, scroll);
+                    let title = format!(
+                        " {} · thread {}/{} ",
+                        mr.reference(),
+                        index + 1,
+                        detail.threads.len()
+                    );
+                    thread::render(frame, area, title, open, scroll);
                     return;
                 }
                 let heading = format!("Open threads ({})", detail.threads.len());
@@ -263,15 +265,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                 Line::styled(" j/k thread · ⏎ open · h back ", theme::muted()).right_aligned(),
             );
     }
-    // Keep the thread being picked in view: scroll once it would fall below
-    // the pane, leaving some context above it.
     let inner = block.inner(area);
-    let scroll = selected_line.map_or(0, |thread| {
-        let above = wrapped_rows(&lines[..thread.start], inner.width);
-        let bottom = above + wrapped_rows(&lines[thread], inner.width);
-        // Only as far as needed to show the whole thread, never past its top.
-        bottom.saturating_sub(inner.height).min(above)
-    });
+    let scroll = selected_line.map_or(0, |picked| thread::scroll_to(&lines, picked, inner));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -279,93 +274,6 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             .block(block),
         area,
     );
-}
-
-/// One review thread with all its replies, scrollable.
-fn render_thread(
-    frame: &mut Frame,
-    area: Rect,
-    mr: &MergeRequest,
-    thread: &ReviewThread,
-    (index, total): (usize, usize),
-    scroll: u16,
-) {
-    let current = theme::current();
-    let mut lines = Vec::new();
-    if let Some(location) = &thread.location {
-        lines.push(Line::styled(location.clone(), theme::muted()));
-        lines.push(Line::default());
-    }
-    let notes = std::iter::once((&thread.author, &thread.body, thread.created_at)).chain(
-        thread
-            .replies
-            .iter()
-            .map(|reply| (&reply.author, &reply.body, reply.created_at)),
-    );
-    let inner_width = area.width.saturating_sub(2);
-    // Indented under the author; tables are wrapped to what is left.
-    let markdown = tui_markdown::Options::default().table_width(inner_width.saturating_sub(2));
-    for (i, (author, body, created_at)) in notes.enumerate() {
-        if i > 0 {
-            lines.push(Line::styled(
-                "─".repeat(usize::from(inner_width)),
-                theme::border(),
-            ));
-        }
-        let mut head = vec![
-            Span::styled(
-                if i == 0 { "✎ " } else { "↳ " },
-                Style::new().fg(current.accent),
-            ),
-            Span::styled(author.clone(), theme::bold()),
-        ];
-        if let Some(at) = created_at {
-            head.push(Span::styled(
-                format!("  {}", format_time(at)),
-                theme::muted(),
-            ));
-        }
-        lines.push(Line::from(head));
-        for line in tui_markdown::from_str_with_options(body, &markdown).lines {
-            let mut indented = Line::from(Span::raw("  ")).style(line.style);
-            indented.spans.extend(line.spans);
-            lines.push(indented);
-        }
-        lines.push(Line::default());
-    }
-
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(current.accent))
-        .title(Line::styled(
-            format!(" {} · thread {}/{total} ", mr.reference(), index + 1),
-            theme::bold(),
-        ))
-        .title_bottom(Line::styled(" j/k scroll · h back ", theme::muted()).right_aligned());
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((scroll, 0))
-            .block(block),
-        area,
-    );
-}
-
-fn wrapped_rows(lines: &[Line], width: u16) -> u16 {
-    let width = usize::from(width.max(1));
-    lines
-        .iter()
-        .map(|line| line.width().max(1).div_ceil(width) as u16)
-        .sum()
-}
-
-fn format_time(at: Timestamp) -> String {
-    let tz = if cfg!(test) {
-        TimeZone::UTC
-    } else {
-        TimeZone::system()
-    };
-    at.to_zoned_datetime(tz).strftime("%d %b %H:%M").to_string()
 }
 
 /// `▍ riverfront  acmecorp/ 3`: the project name in its own color, the
@@ -428,7 +336,7 @@ fn row(state: &State, mr: &MergeRequest, selected: bool) -> Line<'static> {
     }
     if let Some(at) = mr.merged_at {
         spans.push(Span::styled(
-            format!("  {}", format_time(at)),
+            format!("  {}", thread::format_time(at)),
             theme::muted(),
         ));
     }

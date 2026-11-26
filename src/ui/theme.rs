@@ -28,6 +28,8 @@ pub struct Theme {
     pub blue: Color,
     pub magenta: Color,
     pub cyan: Color,
+    /// Slightly raised background, for code blocks.
+    pub surface: Color,
 }
 
 impl Theme {
@@ -43,6 +45,8 @@ impl Theme {
         blue: Color::Blue,
         magenta: Color::Magenta,
         cyan: Color::Cyan,
+        // The terminal's own background: code blocks then rely on their bar.
+        surface: Color::Reset,
     };
 
     /// Builds a theme from Omarchy's `colors.toml` keys. Keys a theme leaves
@@ -67,6 +71,7 @@ impl Theme {
             blue: get("blue", base.blue),
             magenta: get("magenta", base.magenta),
             cyan: get("cyan", base.cyan),
+            surface: get("lighter_background", base.surface),
         }
     }
 }

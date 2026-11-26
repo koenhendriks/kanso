@@ -1,24 +1,48 @@
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::text::{Line, Span, Text};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{mr, theme};
-use crate::app::state::DetailState;
+use super::{mr, theme, thread};
+use crate::app::state::{DetailState, MrPane};
 use crate::domain::{Issue, MergeRequest, MrState};
 
 /// A ticket's merge request with its review detail, when loaded.
 pub type LinkedMr<'a> = (&'a MergeRequest, Option<&'a DetailState>);
 
+/// `focused` is the full detail view (with `pane` for thread navigation);
+/// otherwise this is the board's preview pane.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
     issue: &Issue,
     mrs: &[LinkedMr],
-    scroll: u16,
+    (scroll, pane): (u16, MrPane),
     focused: bool,
 ) {
+    let pane = if focused { pane } else { MrPane::List };
+    if let MrPane::Thread { index, scroll } = pane {
+        let threads = open_threads(mrs);
+        if let Some((mr, open)) = threads.get(index) {
+            let title = format!(
+                " {} · {} · thread {}/{} ",
+                issue.key,
+                mr.reference(),
+                index + 1,
+                threads.len()
+            );
+            thread::render(frame, area, title, open, scroll);
+            return;
+        }
+    }
+    let picking = match pane {
+        MrPane::Threads { cursor } => Some(cursor),
+        _ => None,
+    };
+
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(if focused {
@@ -38,14 +62,16 @@ pub fn render(
             .right_aligned(),
         );
     if focused {
-        block = block.title_bottom(
-            Line::styled(
-                " esc back · j/k scroll · c claude · w worktree · o browser ",
-                theme::muted(),
-            )
-            .right_aligned(),
-        );
+        let hints = if picking.is_some() {
+            " j/k thread · ⏎ open · h back "
+        } else if !open_threads(mrs).is_empty() {
+            " esc back · j/k scroll · l threads · c claude · o browser "
+        } else {
+            " esc back · j/k scroll · c claude · w worktree · o browser "
+        };
+        block = block.title_bottom(Line::styled(hints, theme::muted()).right_aligned());
     }
+    let inner = block.inner(area);
 
     let mut meta = vec![Span::styled(
         issue.status.name.clone(),
@@ -80,20 +106,25 @@ pub fn render(
     }
     lines.push(Line::default());
 
+    let mut picked = None;
     if !mrs.is_empty() {
-        lines.extend(merge_request_lines(mrs, focused));
+        let offset = lines.len();
+        let (mr_lines, selected) = merge_request_lines(mrs, focused, picking);
+        picked = selected.map(|range| range.start + offset..range.end + offset);
+        lines.extend(mr_lines);
         lines.push(Line::default());
     }
 
-    let mut text = Text::from(lines);
     if issue.description_md.trim().is_empty() {
-        text.push_line(Line::styled("No description.", theme::muted()));
+        lines.push(Line::styled("No description.", theme::muted()));
     } else {
-        text.extend(tui_markdown::from_str(&issue.description_md).lines);
+        lines.extend(thread::markdown(&issue.description_md, inner.width));
     }
 
+    // While picking a thread, follow the selection instead of the scroll.
+    let scroll = picked.map_or(scroll, |range| thread::scroll_to(&lines, range, inner));
     frame.render_widget(
-        Paragraph::new(text)
+        Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0))
             .block(block),
@@ -101,14 +132,36 @@ pub fn render(
     );
 }
 
+/// Loaded open review threads, in the order they are listed; the same
+/// order as `State::ticket_threads`, which the keys navigate.
+fn open_threads<'a>(
+    mrs: &[LinkedMr<'a>],
+) -> Vec<(&'a MergeRequest, &'a crate::domain::mr::ReviewThread)> {
+    mrs.iter()
+        .filter(|(mr, _)| mr.state == MrState::Opened)
+        .filter_map(|(mr, detail)| match detail {
+            Some(DetailState::Ready(detail)) => Some((*mr, detail)),
+            _ => None,
+        })
+        .flat_map(|(mr, detail)| detail.threads.iter().map(move |t| (mr, t)))
+        .collect()
+}
+
 /// Threads and failed jobs are only listed in the full detail view; the
-/// preview pane keeps to one status line per merge request.
-fn merge_request_lines(mrs: &[LinkedMr], full: bool) -> Vec<Line<'static>> {
+/// preview pane keeps to one status line per merge request. Returns the
+/// lines and, while picking, the range of the selected thread.
+fn merge_request_lines(
+    mrs: &[LinkedMr],
+    full: bool,
+    picking: Option<usize>,
+) -> (Vec<Line<'static>>, Option<Range<usize>>) {
     let current = theme::current();
     let mut lines = vec![Line::styled(
         "Merge requests",
         theme::bold().fg(current.accent),
     )];
+    let mut picked = None;
+    let mut thread_index = 0;
     for (mr, detail) in mrs {
         let mut head = vec![Span::raw("  ")];
         head.extend(mr::badge(mr));
@@ -154,19 +207,39 @@ fn merge_request_lines(mrs: &[LinkedMr], full: bool) -> Vec<Line<'static>> {
             )),
             Some(DetailState::Ready(detail)) => {
                 for thread in &detail.threads {
+                    let selected = picking == Some(thread_index);
+                    let start = lines.len();
+                    let (marker, author_style) = if selected {
+                        (
+                            "    ▸ ",
+                            Style::new()
+                                .fg(current.on_accent)
+                                .bg(current.accent)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        ("    ✎ ", theme::bold())
+                    };
                     let first_line = thread.body.lines().next().unwrap_or_default();
                     let excerpt: String = first_line.chars().take(120).collect();
-                    let location = thread
-                        .location
-                        .as_ref()
-                        .map(|l| format!("{l}  "))
-                        .unwrap_or_default();
-                    lines.push(Line::from(vec![
-                        Span::styled("    ✎ ", Style::new().fg(current.accent)),
-                        Span::styled(format!("{} ", thread.author), theme::bold()),
-                        Span::styled(location, theme::muted()),
-                        Span::raw(excerpt),
-                    ]));
+                    let mut spans = vec![
+                        Span::styled(marker, Style::new().fg(current.accent)),
+                        Span::styled(thread.author.clone(), author_style),
+                    ];
+                    if let Some(location) = &thread.location {
+                        spans.push(Span::styled(format!("  {location}"), theme::muted()));
+                    }
+                    match thread.replies.len() {
+                        0 => {}
+                        1 => spans.push(Span::styled("  · 1 reply", theme::muted())),
+                        n => spans.push(Span::styled(format!("  · {n} replies"), theme::muted())),
+                    }
+                    spans.push(Span::raw(format!("  {excerpt}")));
+                    lines.push(Line::from(spans));
+                    if selected {
+                        picked = Some(start..lines.len());
+                    }
+                    thread_index += 1;
                 }
                 for job in &detail.failed_jobs {
                     lines.push(Line::from(vec![
@@ -178,7 +251,7 @@ fn merge_request_lines(mrs: &[LinkedMr], full: bool) -> Vec<Line<'static>> {
             None => {}
         }
     }
-    lines
+    (lines, picked)
 }
 
 pub fn render_empty(frame: &mut Frame, area: Rect) {

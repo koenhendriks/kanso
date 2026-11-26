@@ -157,6 +157,11 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if state.view == View::MergeRequests {
         return mr_view(state, action);
     }
+    if state.mode == Mode::Detail
+        && let Some(cmds) = detail_threads(state, action)
+    {
+        return cmds;
+    }
     match (state.mode, action) {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
@@ -201,6 +206,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             if state.selected_issue().is_some() {
                 state.mode = Mode::Detail;
                 state.detail_scroll = 0;
+                state.detail_pane = MrPane::List;
                 return fetch_details(state);
             }
         }
@@ -328,11 +334,13 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match state.gitlab.pane {
         MrPane::List => mr_list(state, action),
         MrPane::Threads { cursor } => {
-            state.gitlab.pane = threads_pane(state, cursor, action);
+            let count = selected_threads(state).map_or(0, <[_]>::len);
+            state.gitlab.pane = threads_pane(count, cursor, action);
             vec![]
         }
         MrPane::Thread { index, scroll } => {
-            state.gitlab.pane = thread_pane(state, index, scroll, action);
+            let thread = selected_threads(state).and_then(|t| t.get(index));
+            state.gitlab.pane = thread_pane(thread, index, scroll, action);
             vec![]
         }
     }
@@ -347,8 +355,57 @@ fn selected_threads(state: &State) -> Option<&[ReviewThread]> {
     }
 }
 
-fn threads_pane(state: &State, cursor: usize, action: Action) -> MrPane {
-    let count = selected_threads(state).map_or(0, <[_]>::len);
+/// Thread navigation in the ticket detail, the same as in the Merge
+/// requests view. `None` leaves the action to the normal detail keys.
+fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
+    let key = state.board.selected_key()?.clone();
+    let navigation = matches!(
+        action,
+        Action::Down
+            | Action::Up
+            | Action::Top
+            | Action::Bottom
+            | Action::HalfPageDown
+            | Action::HalfPageUp
+            | Action::Right
+            | Action::Left
+            | Action::Open
+            | Action::Back
+            | Action::Quit
+    );
+    let pane = match state.detail_pane {
+        MrPane::List if matches!(action, Action::Right | Action::Open) => {
+            if !state.ticket_threads(&key).is_empty() {
+                MrPane::Threads { cursor: 0 }
+            } else {
+                let loading = state
+                    .linked_mrs(&key)
+                    .iter()
+                    .any(|mr| matches!(state.gitlab.detail(&mr.id), Some(DetailState::Loading)));
+                state.notice = Some(Notice::info(if loading {
+                    "Review threads are still loading"
+                } else {
+                    "This ticket's merge requests have no open review threads"
+                }));
+                MrPane::List
+            }
+        }
+        MrPane::Threads { cursor } if navigation => {
+            threads_pane(state.ticket_threads(&key).len(), cursor, action)
+        }
+        MrPane::Thread { index, scroll } if navigation => {
+            let threads = state.ticket_threads(&key);
+            thread_pane(threads.get(index).map(|(_, t)| *t), index, scroll, action)
+        }
+        _ => return None,
+    };
+    state.detail_pane = pane;
+    Some(vec![])
+}
+
+/// Picking one of `count` threads; shared by the Merge requests view and
+/// the ticket detail.
+fn threads_pane(count: usize, cursor: usize, action: Action) -> MrPane {
     if count == 0 {
         return MrPane::List;
     }
@@ -371,8 +428,8 @@ fn threads_pane(state: &State, cursor: usize, action: Action) -> MrPane {
     }
 }
 
-fn thread_pane(state: &State, index: usize, scroll: u16, action: Action) -> MrPane {
-    let Some(thread) = selected_threads(state).and_then(|threads| threads.get(index)) else {
+fn thread_pane(thread: Option<&ReviewThread>, index: usize, scroll: u16, action: Action) -> MrPane {
+    let Some(thread) = thread else {
         return MrPane::List;
     };
     // Upper bound on the rendered lines, generous because Markdown adds
@@ -460,6 +517,7 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
                     state.view = View::Board;
                     state.mode = Mode::Detail;
                     state.detail_scroll = 0;
+                    state.detail_pane = MrPane::List;
                     return fetch_details(state);
                 }
                 Some(key) => {
@@ -1495,5 +1553,79 @@ mod tests {
         update(&mut state, key('p'));
         assert_eq!(order(&state), [4, 3, 2, 1]);
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
+    }
+
+    #[test]
+    fn ticket_detail_navigates_threads_like_the_merge_request_pane() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{MrDetail, ReviewThread};
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        update(&mut state, enter()); // menu
+        update(&mut state, enter()); // open details, starts loading threads
+        assert_eq!(state.mode, Mode::Detail);
+
+        update(&mut state, key('l'));
+        assert_eq!(
+            state.detail_pane,
+            MrPane::List,
+            "nothing to pick while loading"
+        );
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("loading"))
+        );
+
+        let id = MrId::new("group/api", 4);
+        let updated = state.gitlab.mrs[&id].updated_at;
+        let thread = |author: &str| ReviewThread {
+            author: author.into(),
+            location: None,
+            body: "Why?".into(),
+            created_at: None,
+            replies: vec![],
+        };
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    threads: vec![thread("Ada"), thread("Grace")],
+                    failed_jobs: vec![],
+                }),
+            ),
+        );
+
+        update(&mut state, key('l'));
+        assert_eq!(state.detail_pane, MrPane::Threads { cursor: 0 });
+        update(&mut state, key('j'));
+        update(&mut state, enter());
+        assert_eq!(
+            state.detail_pane,
+            MrPane::Thread {
+                index: 1,
+                scroll: 0
+            }
+        );
+
+        // Other keys still work while in the threads, e.g. o opens Jira.
+        assert!(matches!(
+            update(&mut state, key('o')).as_slice(),
+            [Cmd::OpenUrl(_)]
+        ));
+
+        update(&mut state, key('h'));
+        update(&mut state, key('h'));
+        assert_eq!(state.detail_pane, MrPane::List);
+        assert_eq!(state.mode, Mode::Detail);
+        update(&mut state, key('h'));
+        assert_eq!(state.mode, Mode::Board);
     }
 }

@@ -135,6 +135,9 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             | KeyCode::Char('h')
             | KeyCode::Left
             | KeyCode::Backspace => Some(Back),
+            // Into the review threads of the ticket's merge requests.
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
+            KeyCode::Enter => Some(Open),
             _ => None,
         },
     }

@@ -6,6 +6,7 @@ mod modal;
 mod mr;
 mod statusbar;
 pub mod theme;
+mod thread;
 mod titlebar;
 
 use ratatui::Frame;
@@ -56,7 +57,7 @@ fn board_view(
                 main,
                 issue,
                 &linked(state, issue),
-                state.detail_scroll,
+                (state.detail_scroll, state.detail_pane),
                 true,
             );
             None
@@ -68,7 +69,15 @@ fn board_view(
             let anchor = board::render(frame, board_area, state);
             match state.selected_issue() {
                 Some(issue) => {
-                    detail::render(frame, preview_area, issue, &linked(state, issue), 0, false)
+                    let linked = linked(state, issue);
+                    detail::render(
+                        frame,
+                        preview_area,
+                        issue,
+                        &linked,
+                        (0, crate::app::state::MrPane::List),
+                        false,
+                    )
                 }
                 None => detail::render_empty(frame, preview_area),
             }
@@ -364,6 +373,19 @@ mod tests {
             scroll: 0,
         };
         assert_snapshot!(render(&state, 130, 16));
+    }
+
+    #[test]
+    fn ticket_detail_picks_and_opens_threads() {
+        let mut state = with_merge_requests(state());
+        state.mode = Mode::Detail;
+        state.detail_pane = crate::app::state::MrPane::Threads { cursor: 0 };
+        assert_snapshot!("ticket_detail_picking_a_thread", render(&state, 90, 22));
+        state.detail_pane = crate::app::state::MrPane::Thread {
+            index: 0,
+            scroll: 0,
+        };
+        assert_snapshot!("ticket_detail_open_thread", render(&state, 90, 16));
     }
 
     #[test]
