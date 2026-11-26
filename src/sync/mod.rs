@@ -30,14 +30,22 @@ pub fn spawn_jira(
         let mut mr_links = HashMap::new();
         let mut mr_sources = Vec::new();
         let mut links_fetched: Option<Instant> = None;
+        // Logged as a warning once, not on every retry.
+        let mut links_error: Option<String> = None;
         let mut forced = false;
         loop {
             if tx.send(Msg::Sync(SyncEvent::Started)).is_err() {
                 return;
             }
+            let started = Instant::now();
             let delay = match jira::fetch_snapshot(&client, &config).await {
                 Ok(mut snapshot) => {
                     failures = 0;
+                    tracing::debug!(
+                        issues = snapshot.issues.len(),
+                        ms = started.elapsed().as_millis(),
+                        "Jira sync done"
+                    );
                     // Development-panel links change rarely and cost a
                     // request per linked ticket, so they refresh slower.
                     let due =
@@ -45,13 +53,22 @@ pub fn spawn_jira(
                     if due {
                         let keys: Vec<String> =
                             snapshot.issues.iter().map(|i| i.key.0.clone()).collect();
+                        // Retried at the same slower pace when it fails: an
+                        // account without access gets Forbidden every time.
+                        links_fetched = Some(Instant::now());
                         match jira::fetch_mr_links(&client, &keys, &mut mr_sources).await {
                             Ok(links) => {
                                 mr_links = links;
-                                links_fetched = Some(Instant::now());
+                                links_error = None;
                             }
                             Err(err) => {
-                                tracing::warn!(?err, "could not read Jira development links")
+                                let text = format!("{err:?}");
+                                if links_error.as_ref() != Some(&text) {
+                                    tracing::warn!(err = %text, "could not read Jira development links");
+                                } else {
+                                    tracing::debug!(err = %text, "Jira development links still failing");
+                                }
+                                links_error = Some(text);
                             }
                         }
                     }
@@ -104,9 +121,16 @@ pub fn spawn_gitlab(
                 return;
             }
             let wanted = referenced.borrow_and_update().clone();
+            let started = Instant::now();
             let (event, delay) = match gitlab::fetch_snapshot(&client, &projects, &wanted).await {
                 Ok(snapshot) => {
                     failures = 0;
+                    tracing::debug!(
+                        projects = projects.len(),
+                        mrs = snapshot.mrs.len(),
+                        ms = started.elapsed().as_millis(),
+                        "GitLab sync done"
+                    );
                     let busy = snapshot.mrs.iter().any(|mr| {
                         mr.state == MrState::Opened && mr.pipeline.is_some_and(|p| p.is_active())
                     });

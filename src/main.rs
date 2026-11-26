@@ -33,11 +33,15 @@ async fn main() -> Result<()> {
         }
         Some(Command::Config(ConfigCommand::Check)) => check_config(&paths).await,
         Some(Command::Context { key }) => print_context(&paths, &key).await,
+        Some(Command::Log) => {
+            println!("{}", paths.log_file().display());
+            Ok(())
+        }
         None => {
             paths
                 .create_dirs()
                 .wrap_err("creating cache/state directories")?;
-            let _log_guard = init_logging(&paths)?;
+            let _log_guard = init_logging(&paths, cli.debug)?;
             let mut doc = config::ConfigDoc::open(&paths.config)?;
             // Before the wizard, so it is themed too. The typed config does
             // not exist yet at this point, hence reading the raw document.
@@ -137,19 +141,29 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
 }
 
 /// The TUI owns stdout, so logs only ever go to a file.
-fn init_logging(paths: &Paths) -> Result<tracing_appender::non_blocking::WorkerGuard> {
+/// `KANSO_LOG` (an `EnvFilter`, e.g. `kanso=trace`) wins over `--debug`.
+fn init_logging(
+    paths: &Paths,
+    verbose: bool,
+) -> Result<tracing_appender::non_blocking::WorkerGuard> {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(paths.log_file())
         .wrap_err("opening log file")?;
     let (writer, guard) = tracing_appender::non_blocking(file);
+    let default = if verbose { "kanso=debug" } else { "kanso=info" };
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_env("KANSO_LOG").unwrap_or_else(|_| EnvFilter::new("kanso=info")),
+            EnvFilter::try_from_env("KANSO_LOG").unwrap_or_else(|_| EnvFilter::new(default)),
         )
         .with_writer(writer)
         .with_ansi(false)
         .init();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        verbose,
+        "kanso started"
+    );
     Ok(guard)
 }

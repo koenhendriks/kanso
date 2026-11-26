@@ -14,6 +14,18 @@ UI state is an enum whose variants are the states a screen can be in, each carry
 - Something opened (the ticket detail, a pane) starts from its constructor or `Default`, so nothing carries over from the last time it was open.
 - Lists that change under the cursor (syncs, regrouping, loading more) keep the selection by identity, as `GitlabState::selection` and `reselect` do, never by row number alone.
 
+## Logging
+
+Logs go to the file `kanso log` prints (the TUI owns the terminal), through `tracing`. Write them so a screen that stays empty or wrong can be traced back to its cause from the log alone:
+
+- Every request to Jira, GitLab or another service runs through `Request::start(..)` / `finish(..)` in `app/cmd.rs`: the start and duration at `debug`, a failure at `warn`, each naming what was asked (`details of group/api!482`). New `Cmd`s that do I/O use it too.
+- Where `update` drops or ignores a result (it arrived for something no longer shown, a list no longer has it), say so at `debug` with the id involved.
+- Anything the user would otherwise wait on forever gets an answer instead: a missing client or a dropped result still ends in a `Failed` state or a removed `Loading` entry, and a log line.
+- `warn` is for what the user should know about and `debug` for the rest; a failure that repeats every sync is warned about once, then logged at `debug`.
+- Never log tokens, passwords or full request bodies.
+
+Check new logging with `kanso --debug` and `tail -f "$(kanso log)"`.
+
 ## Claude on every screen
 
 `c` starts Claude for whatever is focused, `C` does the same with the prompt opened for editing. `app/claude_task.rs::current` maps each view, pane and panel row to a `claude::task::Task`; it is the single place that decides what Claude is asked.

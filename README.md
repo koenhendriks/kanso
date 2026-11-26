@@ -132,3 +132,7 @@ Inside tmux, Claude opens in a new tmux window (or split, see `claude.launcher`)
 `kanso context PROJ-123` prints the context document Claude gets.
 
 If Kanso is ever killed in a way that leaves your terminal in a strange state, run `reset`.
+
+## Logs
+
+Kanso writes a log to the file `kanso log` prints (`~/.local/state/kanso/kanso.log`). By default it has warnings: failed requests, with what was asked for. Start Kanso with `--debug` to log every request to Jira and GitLab and how long it took, and follow along in another terminal with `tail -f "$(kanso log)"`. `KANSO_LOG` takes a full filter instead, e.g. `KANSO_LOG=kanso=trace`.

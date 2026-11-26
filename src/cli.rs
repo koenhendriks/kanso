@@ -10,6 +10,10 @@ pub struct Cli {
     #[arg(long, env = "KANSO_CONFIG", global = true)]
     pub config: Option<PathBuf>,
 
+    /// Log every request to Jira and GitLab, not only failures (see `kanso log`)
+    #[arg(long)]
+    pub debug: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -21,6 +25,8 @@ pub enum Command {
     Config(ConfigCommand),
     /// Print the ticket context Kanso hands to Claude, e.g. `kanso context PROJ-123`
     Context { key: String },
+    /// Print the log file path, e.g. `tail -f "$(kanso log)"`
+    Log,
 }
 
 #[derive(Debug, Subcommand)]

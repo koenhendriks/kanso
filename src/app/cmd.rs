@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use jiff::Timestamp;
 use tokio::sync::mpsc::UnboundedSender;
@@ -94,6 +95,43 @@ pub struct Executor {
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
 }
 
+/// One request to Jira or GitLab, logged from start to end: what was asked
+/// and how long it took at debug, failures as warnings. A screen that
+/// stays empty can then be traced to the request behind it.
+struct Request {
+    what: String,
+    started: Instant,
+}
+
+impl Request {
+    fn start(what: impl Into<String>) -> Self {
+        let what = what.into();
+        tracing::debug!(%what, "request started");
+        Self {
+            what,
+            started: Instant::now(),
+        }
+    }
+
+    fn finish<T, E: std::fmt::Display>(self, result: Result<T, E>) -> Result<T, String> {
+        let ms = self.started.elapsed().as_millis();
+        match result {
+            Ok(value) => {
+                tracing::debug!(what = %self.what, ms, "request done");
+                Ok(value)
+            }
+            Err(err) => {
+                tracing::warn!(what = %self.what, ms, %err, "request failed");
+                Err(err.to_string())
+            }
+        }
+    }
+}
+
+/// Without GitLab set up there is nobody to ask; answering keeps the
+/// screen from waiting forever.
+const NO_GITLAB: &str = "GitLab is not set up";
+
 impl Executor {
     pub fn run(&mut self, cmd: Cmd) {
         match cmd {
@@ -167,14 +205,16 @@ impl Executor {
                 });
             }
             Cmd::FetchMrDetail(mr) => {
-                let Some(client) = self.gitlab.clone() else {
-                    return;
-                };
-                let tx = self.tx.clone();
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = gitlab::fetch_detail(&client, &mr)
-                        .await
-                        .map_err(|e| e.to_string());
+                    let request = Request::start(format!("details of {}", mr.id));
+                    let result = match gitlab {
+                        Some(client) => gitlab::fetch_detail(&client, &mr)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err(NO_GITLAB.to_owned()),
+                    };
+                    let result = request.finish(result);
                     let _ = tx.send(Msg::MrDetail {
                         id: mr.id.clone(),
                         result,
@@ -182,54 +222,62 @@ impl Executor {
                 });
             }
             Cmd::FetchJobLog { project, job_id } => {
-                let Some(client) = self.gitlab.clone() else {
-                    return;
-                };
-                let tx = self.tx.clone();
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = gitlab::fetch_job_log(&client, &project, job_id)
-                        .await
-                        .map_err(|e| e.to_string());
+                    let request = Request::start(format!("log of job {job_id} in {project}"));
+                    let result = match gitlab {
+                        Some(client) => gitlab::fetch_job_log(&client, &project, job_id)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err(NO_GITLAB.to_owned()),
+                    };
+                    let result = request.finish(result);
                     let _ = tx.send(Msg::JobLog { job_id, result });
                 });
             }
             Cmd::FetchMerged(limit) => {
-                let Some(client) = self.gitlab.clone() else {
-                    return;
-                };
-                let tx = self.tx.clone();
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = gitlab::fetch_merged(&client, limit)
-                        .await
-                        .map_err(|e| e.to_string());
+                    let request = Request::start(format!("my last {limit} merged merge requests"));
+                    let result = match gitlab {
+                        Some(client) => gitlab::fetch_merged(&client, limit)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err(NO_GITLAB.to_owned()),
+                    };
+                    let result = request.finish(result);
                     let _ = tx.send(Msg::Merged { limit, result });
                 });
             }
             Cmd::Assign { key, account_id } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = jira
-                        .assign(&key.0, account_id.as_deref())
-                        .await
-                        .map_err(|e| e.to_string());
+                    let request = Request::start(match &account_id {
+                        Some(_) => format!("assign {key} to me"),
+                        None => format!("unassign {key}"),
+                    });
+                    let result = request.finish(jira.assign(&key.0, account_id.as_deref()).await);
                     let _ = tx.send(Msg::Assigned { key, result });
                 });
             }
             Cmd::FetchImage { project, src } => {
                 let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
                 tokio::spawn(async move {
+                    let request = Request::start(format!("image {src} of {project}"));
                     let result = match gitlab {
                         Some(client) => gitlab::fetch_image(&client, &project, &src)
                             .await
                             .map(|image| crate::app::state::ImageData(Arc::new(image))),
-                        None => Err("GitLab is not configured".to_owned()),
+                        None => Err(NO_GITLAB.to_owned()),
                     };
+                    let result = request.finish(result);
                     let _ = tx.send(Msg::Image { src, result });
                 });
             }
             Cmd::FetchIssue(key) => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
+                    let request = Request::start(format!("ticket {key}"));
                     // Keys come from IssueKey parsing: letters, digits and a dash.
                     let jql = format!("key = {}", key.0);
                     let result = match jira.search(&jql).await {
@@ -240,6 +288,7 @@ impl Executor {
                             .ok_or_else(|| format!("{key} was not found in Jira")),
                         Err(error) => Err(error.to_string()),
                     };
+                    let result = request.finish(result);
                     let _ = tx.send(Msg::Issue {
                         key,
                         result: result.map(Box::new),
@@ -249,11 +298,10 @@ impl Executor {
             Cmd::FetchTransitions(key) => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = jira
-                        .transitions(&key.0)
-                        .await
-                        .map(|list| list.into_iter().map(crate::jira::map::transition).collect())
-                        .map_err(|e| e.to_string());
+                    let request = Request::start(format!("transitions of {key}"));
+                    let result = request
+                        .finish(jira.transitions(&key.0).await)
+                        .map(|list| list.into_iter().map(crate::jira::map::transition).collect());
                     let _ = tx.send(Msg::Transitions { key, result });
                 });
             }
@@ -264,10 +312,8 @@ impl Executor {
             } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let result = jira
-                        .transition(&key.0, &transition_id)
-                        .await
-                        .map_err(|e| e.to_string());
+                    let request = Request::start(format!("move {key} to {to}"));
+                    let result = request.finish(jira.transition(&key.0, &transition_id).await);
                     let _ = tx.send(Msg::Transitioned { key, to, result });
                 });
             }
@@ -366,7 +412,10 @@ impl Executor {
                     warnings: workspace.warnings,
                 },
                 Ok(Prepared::Focused) => LaunchEvent::Focused { key },
-                Err(err) => LaunchEvent::Failed(err),
+                Err(err) => {
+                    tracing::warn!(%key, %err, "could not start Claude");
+                    LaunchEvent::Failed(err)
+                }
             };
             let _ = tx.send(Msg::Launch(event));
         }));
