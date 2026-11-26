@@ -6,42 +6,12 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::{SPINNER, theme};
-use crate::app::state::{BoardFilter, Focus, ItemView, MrPane, State, TicketPane};
-
-/// The keys that work where the user is, most used first.
-fn hints(focus: Focus) -> &'static str {
-    match focus {
-        Focus::Filter => " type to filter  ↑/↓ move  ⏎ keep  esc clear",
-        Focus::Ticket(TicketPane::Chat) | Focus::Mr(MrPane::Chat) => {
-            " type a message  ⏎ send  pgup/pgdn scroll  ctrl-o continue in Claude Code  esc leave"
-        }
-        Focus::Board => {
-            " ⏎ menu  / filter  H/L move  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
-        }
-        Focus::Ticket(TicketPane::Ticket) => {
-            " j/k scroll  l threads  a chat  c/C claude  w worktree  o browser  O mr  esc back"
-        }
-        Focus::Ticket(TicketPane::Picking { .. }) => {
-            " j/k pick  ⏎ open  c/C claude  o browser  h back"
-        }
-        Focus::Ticket(TicketPane::Item(item)) | Focus::Mr(MrPane::Item(item)) => match item {
-            ItemView::Thread { .. } => " j/k scroll  c/C claude  o browser  h back",
-            ItemView::Job { .. } => " k/j scroll  g/G start/end  c/C claude  o browser  h back",
-        },
-        Focus::Mr(MrPane::List) => {
-            " j/k move  ⏎ panel  a chat  c/C claude  d desc  t threads  \\ ticket  p by project  o browser  r refresh  q quit"
-        }
-        Focus::Mr(MrPane::Panel { .. }) => {
-            " j/k move  ⏎ fold/open  a chat  c/C claude  d desc  t threads  \\ ticket  o browser  h back"
-        }
-        Focus::Mr(MrPane::Image { .. }) => " j/k next/previous  c/C claude  o browser  esc back",
-    }
-}
+use crate::app::state::{BoardFilter, Focus, State};
 
 /// Shortcuts on the left, always: when the line is too narrow they are cut
 /// off at the end rather than dropped. Notices and sync state sit on the right.
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let hints = hints(state.focus());
+    let hints = super::keys::hint_line(state.focus());
 
     let mut right = Vec::new();
     if let Some(notice) = &state.notice {

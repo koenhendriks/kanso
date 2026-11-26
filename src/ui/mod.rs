@@ -3,6 +3,7 @@ mod chat;
 mod detail;
 pub mod images;
 pub mod input;
+mod keys;
 mod merge_requests;
 mod modal;
 mod mr;
@@ -199,6 +200,13 @@ mod tests {
     #[test]
     fn board() {
         assert_snapshot!(render(&state(), 90, 16));
+    }
+
+    #[test]
+    fn help_lists_the_keys_of_the_screen_under_it() {
+        let mut state = state();
+        state.modal = Some(crate::app::state::Modal::Help);
+        assert_snapshot!(render(&state, 90, 32));
     }
 
     #[test]

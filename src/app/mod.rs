@@ -175,13 +175,19 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     let mut input = Some(InputTask::start(tx.clone()));
     let mut spinner = tokio::time::interval(SPINNER_TICK);
     let mut next_draw = Instant::now();
-    let mut foreground: Option<Box<LaunchSpec>> = None;
+    let mut foreground: Option<Foreground> = None;
 
     // Every exit, errors included, goes through tui::shutdown below.
     let result: Result<()> = async {
         loop {
-            if let Some(spec) = foreground.take() {
-                run_foreground(&mut terminal, &mut input, *spec, &tx).await?;
+            if let Some(away) = foreground.take() {
+                match away {
+                    Foreground::Claude(spec) => {
+                        run_foreground(&mut terminal, &mut input, *spec, &tx).await?;
+                    }
+                    Foreground::Suspend => suspend(&mut terminal, &mut input, &tx).await?,
+                }
+                // The terminal was someone else's meanwhile.
                 ui::images::forget();
                 state.dirty = true;
             }
@@ -280,12 +286,7 @@ async fn repo_projects(config: &Config, host: &str) -> HashMap<String, String> {
     projects
 }
 
-fn handle(
-    state: &mut State,
-    msg: Msg,
-    exec: &mut Executor,
-    foreground: &mut Option<Box<LaunchSpec>>,
-) {
+fn handle(state: &mut State, msg: Msg, exec: &mut Executor, foreground: &mut Option<Foreground>) {
     // The theme lives outside State (see ui::theme), so it is applied here.
     if let Msg::Theme(theme) = msg {
         ui::theme::set(theme);
@@ -294,10 +295,64 @@ fn handle(
     }
     for cmd in update::update(state, msg) {
         match cmd {
-            Cmd::RunForeground(spec) => *foreground = Some(spec),
+            Cmd::RunForeground(spec) => *foreground = Some(Foreground::Claude(spec)),
+            Cmd::Suspend => *foreground = Some(Foreground::Suspend),
             cmd => exec.run(cmd),
         }
     }
+}
+
+/// What the app loop hands the terminal to, outside the TUI.
+enum Foreground {
+    Claude(Box<LaunchSpec>),
+    /// `Ctrl-z`: back to the shell until `fg`.
+    Suspend,
+}
+
+/// Stops Kanso like a shell job. In raw mode `Ctrl-z` is a key, not a
+/// signal, so Kanso gives the terminal back and stops itself; `fg`
+/// continues right after `raise`, where the terminal is taken back.
+async fn suspend(
+    terminal: &mut DefaultTerminal,
+    input: &mut Option<InputTask>,
+    tx: &UnboundedSender<Msg>,
+) -> Result<()> {
+    if !started_from_shell() {
+        let _ = tx.send(Msg::Error(
+            "Ctrl-z needs a shell to come back to with fg; Kanso was not started from one".into(),
+        ));
+        return Ok(());
+    }
+    if let Some(task) = input.take() {
+        task.stop().await;
+    }
+    tui::restore()?;
+    tracing::info!("suspended");
+    // SAFETY: raise only sends a signal to this process.
+    unsafe {
+        libc::raise(libc::SIGTSTP);
+    }
+    tracing::info!("resumed");
+    tui::enter()?;
+    terminal.clear()?;
+    *input = Some(InputTask::start(tx.clone()));
+    Ok(())
+}
+
+/// Whether the parent process is a shell with job control. Started any
+/// other way (as a tmux window's command, from a launcher) a stopped Kanso
+/// would have nobody to continue it.
+fn started_from_shell() -> bool {
+    const SHELLS: [&str; 12] = [
+        "bash", "zsh", "fish", "sh", "dash", "ksh", "mksh", "nu", "xonsh", "elvish", "tcsh", "csh",
+    ];
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { libc::getppid() };
+    std::fs::read_to_string(format!("/proc/{parent}/comm"))
+        .is_ok_and(|name| SHELLS.contains(&name.trim().trim_start_matches('-')))
 }
 
 /// Hands the terminal to `claude` and takes it back afterwards.

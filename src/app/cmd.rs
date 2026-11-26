@@ -50,6 +50,8 @@ pub enum Cmd {
     LoadPrompt(Box<Task>),
     /// Handled by the app loop itself, which owns the terminal.
     RunForeground(Box<LaunchSpec>),
+    /// `Ctrl-z`; also handled by the app loop.
+    Suspend,
     SpawnTmux {
         spec: Box<LaunchSpec>,
         launcher: Launcher,
@@ -539,8 +541,8 @@ impl Executor {
                     }
                 });
             }
-            Cmd::RunForeground(_) => {
-                unreachable!("RunForeground is intercepted by the app loop")
+            Cmd::RunForeground(_) | Cmd::Suspend => {
+                unreachable!("the app loop handles these, it owns the terminal")
             }
         }
     }

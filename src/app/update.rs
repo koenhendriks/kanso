@@ -54,6 +54,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Prompt { .. })) {
                 return launch::prompt_key(state, key);
             }
+            if state.modal == Some(Modal::Help) {
+                state.modal = None;
+                return vec![];
+            }
             if state.modal.is_some() {
                 return keymap::modal_action(key)
                     .map(|action| launch::modal_key(state, action))
@@ -316,6 +320,11 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Claude => return launch::start(state, Intent::Claude { resume: false }, false),
         Action::ClaudeEdit => return launch::start(state, Intent::Claude { resume: false }, true),
         Action::Chat => return chat::open(state),
+        Action::Help => {
+            state.modal = Some(Modal::Help);
+            return vec![];
+        }
+        Action::Suspend => return vec![Cmd::Suspend],
         _ => {}
     }
     if state.view == View::MergeRequests {
@@ -2930,6 +2939,35 @@ mod tests {
         );
         assert_eq!(state.focus(), Focus::Ticket(TicketPane::Ticket));
         assert!(state.chats.is_empty());
+    }
+
+    #[test]
+    fn question_mark_shows_help_and_ctrl_z_suspends() {
+        let mut state = kan_board();
+        update(&mut state, key('?'));
+        assert_eq!(state.modal, Some(Modal::Help));
+        update(&mut state, key('j'));
+        assert_eq!(state.modal, None, "any key closes it");
+        assert_eq!(
+            selected(&state),
+            Some("KAN-1"),
+            "without acting on the board"
+        );
+
+        update(&mut state, alt('2'));
+        update(&mut state, key('?'));
+        assert_eq!(
+            state.modal,
+            Some(Modal::Help),
+            "in the Merge requests view too"
+        );
+        update(&mut state, key('q'));
+        assert!(!state.quit);
+
+        assert!(matches!(
+            update(&mut state, ctrl('z')).as_slice(),
+            [Cmd::Suspend]
+        ));
     }
 
     #[test]

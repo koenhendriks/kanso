@@ -81,6 +81,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         }
         Modal::Launch(progress) => render_progress(frame, progress, state.spinner),
         Modal::Prompt { task, editor } => render_prompt(frame, task, editor),
+        Modal::Help => render_help(frame, state),
     }
 }
 
@@ -343,6 +344,32 @@ fn render_prompt(frame: &mut Frame, task: &Task, editor: &TextArea) {
         inner.x + cursor.1 as u16,
         inner.y + (cursor.0 - skip) as u16,
     ));
+}
+
+/// `?`: the keys of the screen under it, then those that work everywhere.
+fn render_help(frame: &mut Frame, state: &State) {
+    let section = |title: &str, keys: &[super::keys::Key]| {
+        let width = keys
+            .iter()
+            .map(|(key, _)| key.chars().count())
+            .max()
+            .unwrap_or(0);
+        let mut lines = vec![
+            Line::default(),
+            Line::styled(format!(" {title}"), theme::bold().fg(theme::accent())),
+        ];
+        lines.extend(keys.iter().map(|(key, what)| {
+            Line::from(vec![
+                Span::styled(format!("   {key:<width$}  "), theme::bold()),
+                Span::raw((*what).to_owned()),
+            ])
+        }));
+        lines
+    };
+    let mut lines = section("Here", super::keys::keys(state.focus()));
+    lines.extend(section("Everywhere", super::keys::EVERYWHERE));
+    lines.push(Line::default());
+    popup(frame, "Keys", lines, " any key closes ", false);
 }
 
 fn render_progress(frame: &mut Frame, progress: &LaunchProgress, spinner: usize) {

@@ -221,6 +221,8 @@ pub enum Modal {
         editor: TextArea,
     },
     Launch(LaunchProgress),
+    /// `?`: every key of the screen under it; any key closes it.
+    Help,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

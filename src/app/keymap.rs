@@ -36,6 +36,10 @@ pub enum Action {
     Filter,
     /// `a`: chat with Claude about the ticket or merge request.
     Chat,
+    /// `?`: all keys of this screen.
+    Help,
+    /// `Ctrl-z`: back to the shell until `fg`.
+    Suspend,
     GroupByProject,
     GoToTicket,
     JumpDescription,
@@ -84,6 +88,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
     if ctrl {
         return match key.code {
             KeyCode::Char('c') => Some(Quit),
+            KeyCode::Char('z') => Some(Suspend),
             KeyCode::Char('d') => Some(HalfPageDown),
             KeyCode::Char('u') => Some(HalfPageUp),
             _ => None,
@@ -110,6 +115,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('a') => Some(Chat),
+            KeyCode::Char('?') => Some(Help),
             _ => None,
         };
     }
@@ -125,6 +131,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('c') => Some(Claude),
         KeyCode::Char('C') => Some(ClaudeEdit),
         KeyCode::Char('a') => Some(Chat),
+        KeyCode::Char('?') => Some(Help),
         KeyCode::Char('w') => Some(Worktree),
         KeyCode::Char('o') => Some(OpenInBrowser),
         KeyCode::Char('O') => Some(OpenMr),

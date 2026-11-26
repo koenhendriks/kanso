@@ -104,6 +104,8 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
 | `O` | show the ticket's merge request in the Merge requests view |
+| `?` | every key of the screen you are on |
+| `Ctrl-z` | suspend Kanso like any shell job; `fg` brings it back |
 | `q`, `Ctrl-c` | quit |
 
 ## Claude Code sessions
