@@ -320,6 +320,18 @@ mod tests {
         state.gitlab.mrs.insert(infra.id.clone(), infra);
         state.gitlab.by_project = true;
         assert_snapshot!(render(&state, 100, 20));
+
+        // The two project headers ("▍api", "▍infra") get different colors.
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|frame| view(frame, &state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let header_colors: Vec<_> = (0..20)
+            .filter(|&y| buffer[(2, y)].symbol() == "▍")
+            .map(|y| buffer[(2, y)].fg)
+            .take(2)
+            .collect();
+        assert_eq!(header_colors.len(), 2);
+        assert_ne!(header_colors[0], header_colors[1]);
     }
 
     #[test]

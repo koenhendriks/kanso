@@ -27,6 +27,7 @@ pub struct Theme {
     pub green: Color,
     pub blue: Color,
     pub magenta: Color,
+    pub cyan: Color,
 }
 
 impl Theme {
@@ -41,6 +42,7 @@ impl Theme {
         green: Color::Green,
         blue: Color::Blue,
         magenta: Color::Magenta,
+        cyan: Color::Cyan,
     };
 
     /// Builds a theme from Omarchy's `colors.toml` keys. Keys a theme leaves
@@ -64,6 +66,7 @@ impl Theme {
             green: get("green", base.green),
             blue: get("blue", base.blue),
             magenta: get("magenta", base.magenta),
+            cyan: get("cyan", base.cyan),
         }
     }
 }

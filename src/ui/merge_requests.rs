@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
@@ -46,6 +46,12 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let mut lines: Vec<Line> = Vec::new();
     let mut selected_line = 0;
     let mut index = 0;
+    // Every project in the view, sorted: its position picks its color, so a
+    // project has one color across sections and neighbouring groups differ.
+    let mut projects: Vec<String> = gitlab.rows().iter().map(|mr| mr.project.clone()).collect();
+    projects.sort();
+    projects.dedup();
+    let palette = project_palette();
     for (title, list) in gitlab.sections() {
         if !lines.is_empty() {
             lines.push(Line::default());
@@ -68,10 +74,9 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
             if gitlab.by_project && project != Some(mr.project.as_str()) {
                 project = Some(mr.project.as_str());
                 let count = list.iter().filter(|m| m.project == mr.project).count();
-                lines.push(Line::from(vec![
-                    Span::styled(format!("   {} ", mr.project), theme::bold()),
-                    Span::styled(count.to_string(), theme::muted()),
-                ]));
+                let position = projects.iter().position(|p| *p == mr.project).unwrap_or(0);
+                let color = palette[position % palette.len()];
+                lines.push(project_header(&mr.project, count, color));
             }
             let selected = index == gitlab.cursor;
             if selected {
@@ -361,6 +366,41 @@ fn format_time(at: Timestamp) -> String {
         TimeZone::system()
     };
     at.to_zoned_datetime(tz).strftime("%d %b %H:%M").to_string()
+}
+
+/// `▍ riverfront  acmecorp/ 3`: the project name in its own color, the
+/// group dimmed.
+fn project_header(project: &str, count: usize, color: Color) -> Line<'static> {
+    let (group, name) = match project.rsplit_once('/') {
+        Some((group, name)) => (format!("{group}/"), name),
+        None => (String::new(), project),
+    };
+    Line::from(vec![
+        Span::styled("  ▍", Style::new().fg(color)),
+        Span::styled(name.to_owned(), theme::bold().fg(color)),
+        Span::styled(format!("  {group}"), theme::muted()),
+        Span::styled(format!(" {count}"), theme::muted()),
+    ])
+}
+
+/// The theme's distinct colors for project headers. Themes often reuse a
+/// color (matte-black's blue is its accent), so duplicates are dropped. Red
+/// is left out: it means "failed" elsewhere.
+fn project_palette() -> Vec<Color> {
+    let current = theme::current();
+    let mut palette = Vec::new();
+    for color in [
+        current.accent,
+        current.blue,
+        current.magenta,
+        current.green,
+        current.cyan,
+    ] {
+        if !palette.contains(&color) {
+            palette.push(color);
+        }
+    }
+    palette
 }
 
 fn row(state: &State, mr: &MergeRequest, selected: bool) -> Line<'static> {
