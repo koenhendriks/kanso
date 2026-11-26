@@ -14,8 +14,8 @@ use crate::domain::link::link;
 use crate::domain::markdown::{ImageRef, images_in};
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{
-    BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
-    MrId, MrState, Person, Scope, Sprint, Status, Transition,
+    BoardLayout, ClaudeSession, Comments, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest,
+    MrDetail, MrId, MrState, Person, Scope, Sprint, Status, Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -768,6 +768,9 @@ pub struct State {
     pub notice: Option<Notice>,
     /// Per ticket: the status the transitions were fetched for, and them.
     pub transitions: HashMap<IssueKey, (String, Loadable<Vec<Transition>>)>,
+    /// Per ticket: its `updated` time when the comments were fetched, and
+    /// them. A new comment changes `updated`, which fetches them again.
+    pub comments: HashMap<IssueKey, (Timestamp, Loadable<Comments>)>,
     pub pending_moves: HashMap<IssueKey, PendingMove>,
     pub pending_assigns: HashMap<IssueKey, PendingAssign>,
     /// An `H` or `L` waiting for the transitions of its ticket to load.
@@ -805,6 +808,7 @@ impl State {
             modal: None,
             notice: None,
             transitions: HashMap::new(),
+            comments: HashMap::new(),
             pending_moves: HashMap::new(),
             pending_assigns: HashMap::new(),
             queued_step: None,

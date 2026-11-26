@@ -3,8 +3,8 @@ use jiff::Timestamp;
 use super::{adf, dto};
 use crate::config::JiraConfig;
 use crate::domain::{
-    BoardLayout, ColumnDef, Issue, IssueKey, JiraMrRef, Me, MrId, MrState, Person, Status,
-    StatusCategory, Transition,
+    BoardLayout, ColumnDef, Comment, Comments, Issue, IssueKey, JiraMrRef, Me, MrId, MrState,
+    Person, Status, StatusCategory, Transition,
 };
 
 pub fn me(user: dto::User) -> Me {
@@ -86,6 +86,24 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
     }
 }
 
+/// Jira lists them newest first; Kanso shows them as a conversation.
+pub fn comments(page: dto::CommentPage) -> Comments {
+    let total = page.total.max(page.comments.len());
+    let mut latest: Vec<Comment> = page
+        .comments
+        .into_iter()
+        .map(|raw| Comment {
+            author: raw
+                .author
+                .map_or_else(|| "Someone".to_owned(), |a| a.display_name),
+            created: parse_timestamp(&raw.created),
+            body_md: raw.body.as_ref().map(adf::to_markdown).unwrap_or_default(),
+        })
+        .collect();
+    latest.reverse();
+    Comments { latest, total }
+}
+
 pub fn transition(raw: dto::Transition) -> Transition {
     Transition {
         id: raw.id,
@@ -144,6 +162,37 @@ pub fn parse_timestamp(value: &str) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_read_oldest_first_from_jiras_newest_first() {
+        let page: dto::CommentPage = serde_json::from_value(serde_json::json!({
+            "total": 7,
+            "comments": [
+                {
+                    "author": { "accountId": "2", "displayName": "Grace" },
+                    "created": "2026-11-21T10:00:00.000+0000",
+                    "body": { "type": "doc", "version": 1, "content": [
+                        { "type": "paragraph", "content": [{ "type": "text", "text": "Second" }] }
+                    ]}
+                },
+                {
+                    "created": "2026-11-20T10:00:00.000+0000",
+                    "body": { "type": "doc", "version": 1, "content": [
+                        { "type": "paragraph", "content": [{ "type": "text", "text": "First" }] }
+                    ]}
+                }
+            ]
+        }))
+        .unwrap();
+        let comments = comments(page);
+        assert_eq!(comments.total, 7);
+        let read: Vec<(&str, &str)> = comments
+            .latest
+            .iter()
+            .map(|c| (c.author.as_str(), c.body_md.trim()))
+            .collect();
+        assert_eq!(read, [("Someone", "First"), ("Grace", "Second")]);
+    }
 
     #[test]
     fn parses_jira_timestamps() {

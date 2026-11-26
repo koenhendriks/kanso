@@ -1,5 +1,5 @@
 use super::prompt::PromptKind;
-use crate::domain::{Issue, IssueKey, MergeRequest, MrDetail};
+use crate::domain::{Comments, Issue, IssueKey, MergeRequest, MrDetail};
 
 /// What a Claude session is started for: everything `c` needs from the
 /// screen it was pressed on.
@@ -24,6 +24,8 @@ pub enum Subject {
         issue: Box<Issue>,
         /// The ticket's merge requests, open first.
         mrs: Vec<MergeRequest>,
+        /// Fetched at launch when not loaded yet.
+        comments: Option<Comments>,
     },
     MergeRequest {
         mr: Box<MergeRequest>,

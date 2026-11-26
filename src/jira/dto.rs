@@ -189,6 +189,21 @@ pub struct DevBranch {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CommentPage {
+    #[serde(default)]
+    pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub total: usize,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Comment {
+    pub author: Option<User>,
+    pub created: String,
+    pub body: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Transitions {
     #[serde(default)]
     pub transitions: Vec<Transition>,

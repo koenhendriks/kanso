@@ -28,6 +28,10 @@ pub enum Msg {
         key: IssueKey,
         result: Result<Box<Issue>, String>,
     },
+    Comments {
+        key: IssueKey,
+        result: Result<crate::domain::Comments, String>,
+    },
     Transitions {
         key: IssueKey,
         result: Result<Vec<Transition>, String>,

@@ -177,6 +177,15 @@ impl JiraClient {
         })
     }
 
+    /// The newest `max` comments of a ticket, newest first.
+    pub async fn comments(&self, key: &str, max: usize) -> Result<dto::CommentPage, JiraError> {
+        self.get(
+            &format!("/rest/api/3/issue/{key}/comment"),
+            &[("orderBy", "-created"), ("maxResults", &max.to_string())],
+        )
+        .await
+    }
+
     pub async fn transitions(&self, key: &str) -> Result<Vec<dto::Transition>, JiraError> {
         let page: dto::Transitions = self
             .get(

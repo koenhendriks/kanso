@@ -3,13 +3,15 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::domain::{Issue, MergeRequest, MrDetail, MrState};
+use crate::domain::{Comments, Issue, MergeRequest, MrDetail, MrState};
 
 /// The ticket as Markdown, passed to Claude as extra system prompt.
 /// Per review thread, so one long comment cannot crowd out the rest.
 const THREAD_CHARS: usize = 600;
 const MAX_THREADS: usize = 30;
 const MR_DESCRIPTION_CHARS: usize = 2000;
+/// The latest Jira comments handed to Claude.
+const CONTEXT_COMMENTS: usize = 5;
 
 /// The ticket and its merge requests as Markdown, passed to Claude as
 /// extra system prompt. Review feedback comes before the description so
@@ -17,6 +19,7 @@ const MR_DESCRIPTION_CHARS: usize = 2000;
 pub fn build(
     issue: &Issue,
     mrs: &[(MergeRequest, Option<MrDetail>)],
+    comments: Option<&Comments>,
     budget_chars: usize,
 ) -> String {
     let mut out = String::new();
@@ -48,6 +51,9 @@ pub fn build(
     let _ = writeln!(out);
     for (mr, detail) in mrs {
         write_merge_request(&mut out, mr, detail.as_ref());
+    }
+    if let Some(comments) = comments {
+        write_comments(&mut out, comments);
     }
     let _ = writeln!(out, "## Description");
     let _ = writeln!(out);
@@ -104,6 +110,28 @@ pub fn build_mr(
         }
     }
     out
+}
+
+/// Recent Jira comments, before the description so the budget cuts that
+/// first; often they hold what changed since the description was written.
+fn write_comments(out: &mut String, comments: &Comments) {
+    let recent = comments.latest.len().saturating_sub(CONTEXT_COMMENTS);
+    let recent = &comments.latest[recent..];
+    if recent.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "## Recent comments");
+    let _ = writeln!(out);
+    for comment in recent {
+        let when = comment
+            .created
+            .map(|at| format!(" ({})", at.strftime("%Y-%m-%d")))
+            .unwrap_or_default();
+        let body: String = comment.body_md.chars().take(THREAD_CHARS).collect();
+        let body = body.trim().replace('\n', "\n  ");
+        let _ = writeln!(out, "- {}{when}: {body}", comment.author);
+    }
+    let _ = writeln!(out);
 }
 
 fn write_merge_request(out: &mut String, mr: &MergeRequest, detail: Option<&MrDetail>) {
@@ -222,14 +250,24 @@ mod tests {
         ticket.labels = vec!["billing".into()];
         ticket.description_md =
             "Finance needs a CSV.\n\n## Acceptance criteria\n\n- has headers".into();
-        assert_snapshot!(build(&ticket, &[], 10_000));
+        let comment = |n: usize| crate::domain::Comment {
+            author: format!("Person {n}"),
+            created: Some(jiff::Timestamp::from_second(1_764_000_000 + n as i64 * 86_400).unwrap()),
+            body_md: format!("Comment {n}\nwith a second line"),
+        };
+        // Seven loaded, the latest five go to Claude.
+        let comments = Comments {
+            latest: (1..=7).map(comment).collect(),
+            total: 9,
+        };
+        assert_snapshot!(build(&ticket, &[], Some(&comments), 10_000));
     }
 
     #[test]
     fn long_descriptions_are_cut_at_a_paragraph() {
         let mut ticket = issue("KAN-8", "1", 0);
         ticket.description_md = format!("{}\n\n{}", "a".repeat(150), "b".repeat(500));
-        let context = build(&ticket, &[], 400);
+        let context = build(&ticket, &[], None, 400);
         assert!(context.contains(&"a".repeat(150)));
         assert!(!context.contains("bb"));
         assert!(
@@ -272,7 +310,7 @@ mod tests {
                 web_url: None,
             }],
         };
-        let context = build(&ticket, &[(open, Some(detail))], 1200);
+        let context = build(&ticket, &[(open, Some(detail))], None, 1200);
         assert_snapshot!(context);
         assert!(
             context.contains("[Truncated."),

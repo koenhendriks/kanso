@@ -13,8 +13,13 @@ use crate::domain::repo::branch_name;
 use crate::domain::{ClaudeSession, IssueKey, MergeRequest, MrDetail, MrState};
 use crate::git::{self, Workspace};
 use crate::gitlab::{self, GitlabClient};
+use crate::jira::JiraClient;
 use launch::{LaunchSpec, Launcher, SessionMode, SpecInput};
 use task::{Subject, Task};
+
+/// Comments fetched for Claude when the ticket's are not loaded yet; the
+/// context keeps the latest few of them.
+const CONTEXT_COMMENTS_FETCHED: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -33,6 +38,7 @@ pub struct Request {
     pub previous: Option<ClaudeSession>,
     pub launcher: Launcher,
     pub gitlab: Option<GitlabClient>,
+    pub jira: JiraClient,
 }
 
 #[derive(Debug)]
@@ -67,7 +73,7 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         Some(branch) => branch,
         None => match &req.task.subject {
             // Reviewers comment on the MR's branch, so that is the one to work on.
-            Subject::Ticket { issue, mrs } => mrs
+            Subject::Ticket { issue, mrs, .. } => mrs
                 .iter()
                 .find(|mr| mr.state == MrState::Opened)
                 .map(|mr| mr.source_branch.clone())
@@ -145,13 +151,37 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
 async fn build_context(req: &Request, log: git::Log<'_>) -> String {
     let budget = req.claude.context_budget_chars;
     match &req.task.subject {
-        Subject::Ticket { issue, mrs } => {
+        Subject::Ticket {
+            issue,
+            mrs,
+            comments,
+        } => {
             let mut with_details = Vec::new();
             for mr in mrs {
                 let detail = fetch_detail(req.gitlab.as_ref(), mr, log).await;
                 with_details.push((mr.clone(), detail));
             }
-            context::build(issue, &with_details, budget)
+            let comments = match comments {
+                Some(comments) => Some(comments.clone()),
+                None => {
+                    log(format!("Reading the comments of {}", issue.key));
+                    match req
+                        .jira
+                        .comments(&issue.key.0, CONTEXT_COMMENTS_FETCHED)
+                        .await
+                    {
+                        Ok(page) => Some(crate::jira::map::comments(page)),
+                        Err(err) => {
+                            tracing::warn!(key = %issue.key, %err, "starting Claude without the comments");
+                            log(format!(
+                                "Could not read the comments, going on without them: {err}"
+                            ));
+                            None
+                        }
+                    }
+                }
+            };
+            context::build(issue, &with_details, comments.as_ref(), budget)
         }
         Subject::MergeRequest {
             mr,

@@ -9,22 +9,34 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme, thread};
 use crate::app::state::{DetailState, ItemView, Loadable, ReviewItem, TicketPane};
-use crate::domain::{Issue, MergeRequest, MrState};
+use crate::domain::{Comments, Issue, MergeRequest, MrState};
 
 /// A ticket's merge request with its review detail, when loaded.
 pub type LinkedMr<'a> = (&'a MergeRequest, Option<&'a DetailState>);
+
+/// What the detail shows of one ticket.
+pub struct Ticket<'a> {
+    pub issue: &'a Issue,
+    pub mrs: &'a [LinkedMr<'a>],
+    /// `None` where they are not loaded, as in the board's preview.
+    pub comments: Option<&'a Loadable<Comments>>,
+}
 
 /// `focused` is the full detail view (with `pane` for thread navigation);
 /// otherwise this is the board's preview pane.
 pub fn render(
     frame: &mut Frame,
     area: Rect,
-    issue: &Issue,
-    mrs: &[LinkedMr],
+    ticket: Ticket,
     (scroll, pane): (u16, TicketPane),
     focused: bool,
     job_logs: (&HashMap<u64, Loadable<Vec<String>>>, usize),
 ) {
+    let Ticket {
+        issue,
+        mrs,
+        comments,
+    } = ticket;
     let pane = if focused { pane } else { TicketPane::Ticket };
     let items = open_items(mrs);
     match (pane, &items) {
@@ -138,6 +150,10 @@ pub fn render(
     } else {
         lines.extend(thread::markdown(&issue.description_md, inner.width));
     }
+    if let Some(comments) = comments {
+        lines.push(Line::default());
+        lines.extend(comment_lines(comments, inner.width));
+    }
 
     // While picking a thread, follow the selection instead of the scroll.
     let scroll = picked.map_or(scroll, |range| thread::scroll_to(&lines, range, inner));
@@ -148,6 +164,58 @@ pub fn render(
             .block(block),
         area,
     );
+}
+
+/// The ticket's latest comments as a conversation, newest at the bottom.
+fn comment_lines(comments: &Loadable<Comments>, width: u16) -> Vec<Line<'static>> {
+    let heading = |count: String| {
+        Line::from(vec![
+            Span::styled("Comments", theme::bold().fg(theme::accent())),
+            Span::styled(count, theme::muted()),
+        ])
+    };
+    match comments {
+        Loadable::Loading => vec![
+            heading(String::new()),
+            Line::styled("  Loading the comments…", theme::muted()),
+        ],
+        Loadable::Failed(error) => vec![
+            heading(String::new()),
+            Line::styled(
+                format!("  Could not load the comments: {error}"),
+                Style::new().fg(theme::error()),
+            ),
+        ],
+        Loadable::Ready(comments) if comments.latest.is_empty() => {
+            vec![Line::styled("No comments.", theme::muted())]
+        }
+        Loadable::Ready(comments) => {
+            let shown = comments.latest.len();
+            let count = if comments.total > shown {
+                format!(" {} · the latest {shown}", comments.total)
+            } else {
+                format!(" {shown}")
+            };
+            let mut lines = vec![heading(count)];
+            for comment in &comments.latest {
+                lines.push(Line::default());
+                let mut head = vec![Span::styled(comment.author.clone(), theme::bold())];
+                if let Some(at) = comment.created {
+                    head.push(Span::styled(
+                        format!("  {}", thread::format_time(at)),
+                        theme::muted(),
+                    ));
+                }
+                lines.push(Line::from(head));
+                lines.extend(thread::wrap_indented(
+                    thread::markdown(&comment.body_md, width.saturating_sub(2)),
+                    width,
+                    "  ",
+                ));
+            }
+            lines
+        }
+    }
 }
 
 /// Loaded review threads, then failed jobs, per open merge request: the

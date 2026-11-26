@@ -90,11 +90,15 @@ fn board_view(
         (Some(open), Some(issue)) => {
             let (board_area, panel) = split(main);
             let anchor = board_area.and_then(|area| board::render(frame, area, state));
+            let mrs = linked(state, issue);
             detail::render(
                 frame,
                 panel,
-                issue,
-                &linked(state, issue),
+                detail::Ticket {
+                    issue,
+                    mrs: &mrs,
+                    comments: state.comments.get(&issue.key).map(|(_, c)| c),
+                },
                 (open.scroll, open.pane),
                 true,
                 (&state.gitlab.job_logs, state.spinner),
@@ -112,8 +116,11 @@ fn board_view(
                     detail::render(
                         frame,
                         preview_area,
-                        issue,
-                        &linked,
+                        detail::Ticket {
+                            issue,
+                            mrs: &linked,
+                            comments: None,
+                        },
                         (0, crate::app::state::TicketPane::Ticket),
                         false,
                         (&state.gitlab.job_logs, state.spinner),
@@ -453,6 +460,7 @@ mod tests {
                 subject: Subject::Ticket {
                     issue: Box::new(issue),
                     mrs: vec![],
+                    comments: None,
                 },
                 prompt: None,
             }),
@@ -506,6 +514,36 @@ mod tests {
         let mut state = with_merge_requests(state());
         state.open_detail(None);
         assert_snapshot!(render(&state, 140, 20));
+    }
+
+    #[test]
+    fn ticket_detail_ends_with_the_latest_comments() {
+        use crate::app::state::Loadable;
+        use crate::domain::{Comment, Comments};
+
+        let mut state = state();
+        state.open_detail(None);
+        let key = state.selected_key().unwrap().clone();
+        let updated = state.issues[&key].updated;
+        let comment = |author: &str, body: &str, day: i64| Comment {
+            author: author.into(),
+            created: Some(Timestamp::from_second(1_763_000_000 + day * 86_400).unwrap()),
+            body_md: body.into(),
+        };
+        state.comments.insert(
+            key,
+            (
+                updated,
+                Loadable::Ready(Comments {
+                    latest: vec![
+                        comment("Ada", "Finance wants **semicolons**, not commas.", 0),
+                        comment("Grace", "Agreed, and a header row please.", 1),
+                    ],
+                    total: 5,
+                }),
+            ),
+        );
+        assert_snapshot!(render(&state, 70, 24));
     }
 
     #[test]

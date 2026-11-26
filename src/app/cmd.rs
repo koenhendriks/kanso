@@ -60,6 +60,8 @@ pub enum Cmd {
     FetchTransitions(IssueKey),
     /// A ticket that is not on the board.
     FetchIssue(IssueKey),
+    /// The latest comments of a ticket, for its detail.
+    FetchComments(IssueKey),
     /// An image from a description of a merge request in `project`.
     FetchImage {
         project: String,
@@ -145,6 +147,9 @@ impl Request {
 /// Without GitLab set up there is nobody to ask; answering keeps the
 /// screen from waiting forever.
 const NO_GITLAB: &str = "GitLab is not set up";
+
+/// Comments a ticket's detail shows, the newest ones.
+pub const COMMENTS_SHOWN: usize = 20;
 
 impl Executor {
     pub fn run(&mut self, cmd: Cmd) {
@@ -315,6 +320,16 @@ impl Executor {
                     });
                 });
             }
+            Cmd::FetchComments(key) => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::start(format!("comments of {key}"));
+                    let result = request
+                        .finish(jira.comments(&key.0, COMMENTS_SHOWN).await)
+                        .map(crate::jira::map::comments);
+                    let _ = tx.send(Msg::Comments { key, result });
+                });
+            }
             Cmd::FetchTransitions(key) => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
@@ -410,6 +425,7 @@ impl Executor {
             previous,
             launcher: Launcher::resolve(self.config.claude.launcher, tmux::in_tmux()),
             gitlab: self.gitlab.clone(),
+            jira: self.jira.clone(),
         };
         if let Some(task) = self.launch_task.take() {
             task.abort();

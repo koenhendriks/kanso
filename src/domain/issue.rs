@@ -85,6 +85,20 @@ pub struct Issue {
     pub sprint: Option<Sprint>,
 }
 
+/// The latest comments on a ticket, oldest first, and how many it has.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Comments {
+    pub latest: Vec<Comment>,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub author: String,
+    pub created: Option<Timestamp>,
+    pub body_md: String,
+}
+
 /// A status change Jira allows from an issue's current status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transition {

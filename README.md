@@ -65,7 +65,7 @@ With GitLab connected (the setup asks once; it prefills the host from your repo'
 
 A ticket's merge requests come from two places: Jira's development panel (the GitLab for Jira integration), and branches or titles that mention the ticket key. Merge requests Jira links in projects Kanso does not watch are fetched as well.
 
-- The ticket detail lists each merge request with its open review threads (file and line) and failed jobs.
+- The ticket detail lists each merge request with its open review threads (file and line) and failed jobs, and ends with the ticket's latest Jira comments.
 - `O`, or "Open merge request" in the `Enter` menu, shows the merge request in the Merge requests view (Alt+2). A merge request that is not yours or waiting for your review is pinned on top of the list.
 - The Merge requests view lists your open merge requests, the ones waiting for your review, the ones you already approved (Approved by me) and your last 5 merged ones (Recently merged; `⏎` on "load more" fetches 5 more). The side panel shows the selected one: pipeline, approvals and who gave them, reviewers, its description, open review threads and failed jobs. `\` goes to the ticket, `o` opens the merge request in the browser.
 - `⏎` (or `l`) focuses the side panel. Description, Open threads and Failed jobs are sections you fold and unfold with `⏎`; description and threads start folded. `d` jumps to the description and `t` to the open threads, unfolding them. `j`/`k` move between section headers and the threads and jobs of unfolded sections, `Ctrl-d`/`Ctrl-u` scroll a long description. `⏎` on a thread opens it with all its replies; on a failed job, the end of its log (fetched only then, in its own colors). `h` steps back one level at a time. The ticket view navigates its merge requests' threads and jobs the same way (`l`).
@@ -111,7 +111,7 @@ Pressing `c` on a ticket:
 
 1. picks the repo from `[[repos]]` (by Jira project, component or label; a picker appears when several match),
 2. creates or reuses a branch and worktree named after the ticket (`{key}-{slug}`), running any `post_worktree` commands,
-3. writes the ticket to `~/.cache/kanso/sessions/<KEY>/context.md` and passes it to Claude with `--append-system-prompt-file`,
+3. writes the ticket, its merge requests' feedback and its latest comments to `~/.cache/kanso/sessions/<KEY>/context.md` and passes it to Claude with `--append-system-prompt-file`,
 4. starts `claude` with a session id that Kanso remembers, so the next `c` can resume the same conversation.
 
 `c` works on whatever is focused, in every view, and the first message Claude gets depends on it. Each kind has its own prompt file in `~/.config/kanso/prompts/`, written with Kanso's default on first start; edit them to change what Claude is asked. `{name}` variables are filled in, and `<!-- -->` comments (the defaults list their variables in one) are left out.

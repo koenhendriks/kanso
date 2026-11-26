@@ -116,11 +116,11 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
         }
         Err(err) => tracing::warn!(%err, "could not open the cache"),
     }
+    let token = config.jira.token.resolve().wrap_err("jira.token")?;
+    let client = jira::JiraClient::new(&config.jira.host, &config.jira.email, token)?;
     let issue = match state.issues.get(&key) {
         Some(issue) => issue.clone(),
         None => {
-            let token = config.jira.token.resolve().wrap_err("jira.token")?;
-            let client = jira::JiraClient::new(&config.jira.host, &config.jira.email, token)?;
             let raw = client
                 .search(&format!("key = \"{key}\""))
                 .await?
@@ -128,6 +128,13 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
                 .next()
                 .ok_or_else(|| color_eyre::eyre::eyre!("{key} not found in Jira"))?;
             jira::map::issue(raw, 0, client.host())
+        }
+    };
+    let comments = match client.comments(&key.0, 10).await {
+        Ok(page) => Some(jira::map::comments(page)),
+        Err(err) => {
+            tracing::warn!(%key, %err, "leaving out the comments");
+            None
         }
     };
 
@@ -156,7 +163,12 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
     }
     print!(
         "{}",
-        claude::context::build(&issue, &mrs, config.claude.context_budget_chars)
+        claude::context::build(
+            &issue,
+            &mrs,
+            comments.as_ref(),
+            config.claude.context_budget_chars
+        )
     );
     Ok(())
 }

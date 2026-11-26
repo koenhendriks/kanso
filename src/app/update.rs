@@ -158,6 +158,19 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             vec![]
         }
+        Msg::Comments { key, result } => {
+            match state.comments.get_mut(&key) {
+                Some((_, comments)) => {
+                    *comments = match result {
+                        Ok(loaded) => Loadable::Ready(loaded),
+                        Err(error) => Loadable::Failed(error),
+                    };
+                    state.dirty = true;
+                }
+                None => tracing::debug!(%key, "dropping comments nobody waits for"),
+            }
+            vec![]
+        }
         Msg::Transitions { key, result } => {
             match state.transitions.get_mut(&key) {
                 Some((_, cached)) => {
@@ -402,6 +415,34 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 /// Fetches review threads and failed jobs for the open merge requests of
 /// the selected ticket that are not already loaded.
 pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
+    let mut cmds = fetch_mr_details(state);
+    cmds.extend(fetch_comments(state, true));
+    cmds
+}
+
+/// The selected ticket's comments, unless already loaded for its current
+/// `updated` time. `retry_failed` is for opening the detail; syncs leave a
+/// failed load alone until the ticket changes.
+fn fetch_comments(state: &mut State, retry_failed: bool) -> Vec<Cmd> {
+    let Some(issue) = state.selected_issue() else {
+        return vec![];
+    };
+    let (key, updated) = (issue.key.clone(), issue.updated);
+    let current = match state.comments.get(&key) {
+        Some((at, Loadable::Failed(_))) => *at == updated && !retry_failed,
+        Some((at, _)) => *at == updated,
+        None => false,
+    };
+    if current {
+        return vec![];
+    }
+    state
+        .comments
+        .insert(key.clone(), (updated, Loadable::Loading));
+    vec![Cmd::FetchComments(key)]
+}
+
+fn fetch_mr_details(state: &mut State) -> Vec<Cmd> {
     let Some(key) = state.selected_key().cloned() else {
         return vec![];
     };
@@ -966,7 +1007,7 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
             state.apply_gitlab((*snapshot).clone());
             let mut cmds = vec![Cmd::SaveGitlab { snapshot, at }];
             if state.view == View::Board && state.mode() == Mode::Detail {
-                cmds.extend(fetch_details(state));
+                cmds.extend(fetch_mr_details(state));
             }
             cmds.extend(fetch_shown_mr_detail(state));
             return cmds;
@@ -1029,7 +1070,19 @@ fn scroll_detail(state: &mut State, by: u16) {
             _ => 4,
         })
         .sum();
-    let max = issue.description_md.lines().count() + DETAIL_HEADER_LINES + mr_lines;
+    let comment_lines: usize = match state.comments.get(&issue.key) {
+        Some((_, Loadable::Ready(comments))) => {
+            comments
+                .latest
+                .iter()
+                // Heading, blank line, author, and wrapping room.
+                .map(|c| 3 + c.body_md.lines().count() * 2)
+                .sum::<usize>()
+                + 2
+        }
+        _ => 3,
+    };
+    let max = issue.description_md.lines().count() + DETAIL_HEADER_LINES + mr_lines + comment_lines;
     let max = u16::try_from(max).unwrap_or(u16::MAX);
     if let Some(detail) = &mut state.detail {
         detail.scroll = detail.scroll.saturating_add(by).min(max);
@@ -1061,10 +1114,15 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             {
                 state.close_detail();
             }
-            vec![
+            let mut cmds = vec![
                 Cmd::SaveBoard { snapshot, at },
                 Cmd::WatchMrs(state.gitlab.jira_referenced()),
-            ]
+            ];
+            // A new comment changes the ticket's `updated` time.
+            if state.mode() == Mode::Detail {
+                cmds.extend(fetch_comments(state, false));
+            }
+            cmds
         }
         SyncEvent::Failed { error, retry_in } => {
             state.sync.in_flight = false;
@@ -1640,7 +1698,10 @@ mod tests {
         let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         update(&mut state, enter()); // action menu
         let cmds = update(&mut state, enter()); // "Open details"
-        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 4));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::FetchMrDetail(mr), Cmd::FetchComments(key)] if mr.iid == 4 && key.0 == "KAN-1"
+        ));
 
         update(&mut state, key('q'));
         update(&mut state, enter());
@@ -1686,8 +1747,8 @@ mod tests {
             "the merge request links to the fetched ticket"
         );
         assert!(
-            cmds.is_empty(),
-            "its threads were requested when the merge request was selected"
+            matches!(cmds.as_slice(), [Cmd::FetchComments(key)] if key.0 == "OPS-7"),
+            "its threads were requested when the merge request was selected; only its comments are new: {cmds:?}"
         );
 
         update(&mut state, key('q'));
@@ -1737,8 +1798,8 @@ mod tests {
         assert_eq!(state.mode(), Mode::Detail);
         assert_eq!(selected(&state), Some("KAN-3"));
         assert!(
-            cmds.is_empty(),
-            "threads were already requested when the merge request was selected"
+            matches!(cmds.as_slice(), [Cmd::FetchComments(key)] if key.0 == "KAN-3"),
+            "threads were already requested when the merge request was selected; only the comments are new: {cmds:?}"
         );
         assert!(
             state

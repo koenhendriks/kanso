@@ -66,6 +66,10 @@ pub fn ticket(state: &State, key: &IssueKey) -> Result<Task, String> {
         subject: Subject::Ticket {
             issue: Box::new(issue.clone()),
             mrs: state.linked_mrs(key).into_iter().cloned().collect(),
+            comments: match state.comments.get(key) {
+                Some((_, Loadable::Ready(comments))) => Some(comments.clone()),
+                _ => None,
+            },
         },
         prompt: None,
     })
