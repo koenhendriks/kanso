@@ -8,12 +8,12 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use super::msg::{LaunchEvent, Msg};
+use super::msg::{LaunchEvent, Msg, Saved, SettingsEvent};
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::{LaunchSpec, Launcher};
 use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
-use crate::config::{Config, ConfigDoc, RepoConfig};
+use crate::config::{Config, ConfigDoc, RepoConfig, settings};
 use crate::domain::ClaudeSession;
 use crate::domain::notify::Notification;
 use crate::domain::{IssueKey, MergeRequest, MrId};
@@ -102,6 +102,15 @@ pub enum Cmd {
     },
     /// Tells the GitLab sync which Jira-linked merge requests to fetch.
     WatchMrs(Vec<MrId>),
+    LoadSettings,
+    /// Writes the settings changes (field index, new text) to the config
+    /// file; the ones that apply right away also take effect here.
+    SaveSettings(Vec<(usize, Option<String>)>),
+    /// Signs in to Jira and GitLab with the config these changes make,
+    /// without saving them.
+    TestSettings(Vec<(usize, Option<String>)>),
+    /// The Jira boards the account these changes make can see.
+    FetchBoards(Vec<(usize, Option<String>)>),
 }
 
 pub struct Executor {
@@ -217,6 +226,41 @@ fn show_notification(notification: &Notification) {
         Ok(_) => tracing::info!(id = %notification.id, "notified"),
         Err(err) => tracing::warn!(id = %notification.id, %err, "could not show a notification"),
     }
+}
+
+/// The config the file would make with `changes`, which are not saved.
+fn edited_config(
+    path: &std::path::Path,
+    changes: &[(usize, Option<String>)],
+) -> Result<Config, String> {
+    let mut doc = ConfigDoc::open(path).map_err(|e| e.to_string())?;
+    settings::apply(&mut doc, changes)
+}
+
+async fn boards(config: &Config) -> Result<Vec<(u64, String)>, String> {
+    let token = config
+        .jira
+        .token
+        .resolve()
+        .map_err(|e| format!("the Jira token: {e}"))?;
+    let client =
+        JiraClient::new(&config.jira.host, &config.jira.email, token).map_err(|e| e.to_string())?;
+    let mut boards: Vec<(u64, String)> = client
+        .boards()
+        .await
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|board| {
+            let place = board
+                .location
+                .and_then(|l| l.project_key)
+                .map(|project| format!("  ({project})"))
+                .unwrap_or_default();
+            (board.id, format!("{}{place}", board.name))
+        })
+        .collect();
+    boards.sort_by_key(|(_, name)| name.to_lowercase());
+    Ok(boards)
 }
 
 /// Without GitLab set up there is nobody to ask; answering keeps the
@@ -541,10 +585,112 @@ impl Executor {
                     }
                 });
             }
+            Cmd::LoadSettings => {
+                let (path, tx) = (self.config_path.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let result = ConfigDoc::open(&path)
+                        .map(|doc| settings::read(&doc))
+                        .map_err(|e| e.to_string());
+                    if let Err(err) = &result {
+                        tracing::warn!(path = %path.display(), %err, "could not read the config for the settings");
+                    }
+                    let _ = tx.send(Msg::Settings(SettingsEvent::Loaded(result)));
+                });
+            }
+            // Written here, not in a task, so the config the executor holds
+            // changes in the same step as the file.
+            Cmd::SaveSettings(changes) => {
+                let result = self.save_settings(&changes);
+                let _ = self.tx.send(Msg::Settings(SettingsEvent::Saved(result)));
+            }
+            Cmd::TestSettings(changes) => {
+                let (path, tx) = (self.config_path.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = match edited_config(&path, &changes) {
+                        Ok(config) => {
+                            let request = Request::start("connection test from the settings");
+                            let (jira, gitlab) = tokio::join!(
+                                crate::doctor::check_jira(&config),
+                                crate::doctor::check_gitlab(&config)
+                            );
+                            let _ = request.finish(Ok::<(), String>(()));
+                            for check in [&jira, &gitlab] {
+                                tracing::info!(name = check.name, verdict = ?check.verdict, detail = %check.detail, "settings test");
+                            }
+                            Ok(vec![jira, gitlab])
+                        }
+                        Err(err) => Err(err),
+                    };
+                    let _ = tx.send(Msg::Settings(SettingsEvent::Tested(result)));
+                });
+            }
+            Cmd::FetchBoards(changes) => {
+                let (path, tx) = (self.config_path.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = match edited_config(&path, &changes) {
+                        Ok(config) => {
+                            let request = Request::start("boards for the settings");
+                            request.finish(boards(&config).await)
+                        }
+                        Err(err) => Err(err),
+                    };
+                    let _ = tx.send(Msg::Settings(SettingsEvent::Boards(result)));
+                });
+            }
             Cmd::RunForeground(_) | Cmd::Suspend => {
                 unreachable!("the app loop handles these, it owns the terminal")
             }
         }
+    }
+
+    /// A token typed in plain goes to the system keyring and the file
+    /// points there; without a keyring it is written to the file itself.
+    fn save_settings(&mut self, changes: &[(usize, Option<String>)]) -> Result<Saved, String> {
+        let names: Vec<String> = changes
+            .iter()
+            .filter_map(|(index, _)| settings::FIELDS.get(*index))
+            .map(|field| format!("{}.{}", field.table, field.key))
+            .collect();
+        let mut to_keyring = Vec::new();
+        let mut written = changes.to_vec();
+        for (index, change) in &mut written {
+            if let Some(text) = change.as_deref()
+                && settings::is_plain_secret(text)
+                && let Some(entry) = settings::FIELDS
+                    .get(*index)
+                    .and_then(settings::keyring_entry)
+            {
+                to_keyring.push((entry, text.to_owned(), *index));
+                *change = Some(format!("keyring:{entry}"));
+            }
+        }
+        let open = || ConfigDoc::open(&self.config_path).map_err(|e| e.to_string());
+        let mut doc = open()?;
+        // Checked before anything is stored, so a refused change leaves the
+        // keyring as it was too.
+        let mut config = settings::apply(&mut doc, &written)?;
+        let mut in_file = false;
+        for (entry, token, index) in &to_keyring {
+            if let Err(err) = crate::config::store_in_keyring(entry, token) {
+                tracing::warn!(entry, %err, "no keyring; the token goes into the config file");
+                if let Some(change) = written.iter_mut().find(|(i, _)| i == index) {
+                    change.1 = Some(token.clone());
+                }
+                in_file = true;
+            }
+        }
+        if in_file {
+            doc = open()?;
+            config = settings::apply(&mut doc, &written)?;
+        }
+        doc.save()
+            .map_err(|err| format!("could not write {}: {err}", self.config_path.display()))?;
+        tracing::info!(changed = ?names, "settings saved");
+        self.config = Arc::new(config);
+        Ok(Saved {
+            file: settings::read(&doc),
+            on_restart: settings::on_restart(changes),
+        })
     }
 
     fn launch(&mut self, task: Task, repo: &str, intent: Intent, previous: Option<ClaudeSession>) {

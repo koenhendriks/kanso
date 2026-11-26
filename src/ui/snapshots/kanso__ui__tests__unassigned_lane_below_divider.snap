@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 16)"
 ---
-" kanso   1 Board   2 Merge requests  │ Board · Mine + unassigned · 4 issues            Me "
+" kanso   1 Board   2 Merge requests   3 Settings  │ Board · Mine + unassigned · 4 issueMe "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "To Do 2 ↓                     Doing 1                        Done 1                       "
 "┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓                                ╭ KAN-4 ───────────── Story ╮"

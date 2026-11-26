@@ -1,7 +1,7 @@
 //! The keys of each screen, in one place: the status bar shows as many as
 //! fit, most used first, and the `?` overlay shows them all.
 
-use crate::app::state::{Focus, ItemView, MrPane, TicketPane};
+use crate::app::state::{Focus, ItemView, MrPane, SettingsFocus, TicketPane};
 
 /// A key, or keys, and what it does there. An empty key is a hint without
 /// one, such as "type to filter".
@@ -100,6 +100,25 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("h", "back"),
             ("?", "help"),
         ],
+        Focus::Settings(SettingsFocus::List) => &[
+            ("j/k", "move"),
+            ("⏎", "change"),
+            ("x", "default"),
+            ("s", "save"),
+            ("t", "test"),
+            ("u", "discard"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
+        Focus::Settings(SettingsFocus::Editing) => {
+            &[("", "type the value"), ("⏎", "keep"), ("esc", "cancel")]
+        }
+        Focus::Settings(SettingsFocus::Boards) => &[
+            ("j/k", "move"),
+            ("⏎", "pick"),
+            ("e", "type the id"),
+            ("esc", "cancel"),
+        ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),
             ("c/C", "claude"),
@@ -112,7 +131,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
-    ("alt+1/2", "board / merge requests"),
+    ("alt+1/2/3", "board / merge requests / settings"),
     ("g/G", "first / last"),
     ("ctrl-d/u", "half a page down / up"),
     ("ctrl-z", "suspend, like a shell job"),

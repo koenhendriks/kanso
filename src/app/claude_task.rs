@@ -43,6 +43,8 @@ pub fn current(state: &State) -> Result<Task, String> {
                 None => ticket(state, key),
             }
         }
+        // The settings are Kanso's own, nothing Claude works on.
+        Focus::Settings(_) => Err("Claude works on tickets and merge requests".to_owned()),
         // Keys go to the query while typing, so `c` is typed, not pressed.
         Focus::Board | Focus::Filter => {
             let key = state.selected_key().ok_or("No ticket selected")?;

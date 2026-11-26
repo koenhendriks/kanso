@@ -1,0 +1,274 @@
+//! The settings screen (Alt+3): the config file's values, changed one at a
+//! time and written together with `s`. See `config::settings` for the
+//! fields and how their text becomes config.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::cmd::Cmd;
+use super::keymap::Action;
+use super::msg::SettingsEvent;
+use super::state::{Loadable, Notice, SettingsPane, SettingsView, State, TextField, View};
+use crate::config::settings::{FIELDS, HIDDEN, Kind};
+
+/// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
+const PAGE: usize = 10;
+
+/// The screen came into view: read the file again, unless there are
+/// changes in it that are not saved yet.
+pub fn shown(state: &mut State) -> Vec<Cmd> {
+    if let Loadable::Ready(settings) = &state.settings
+        && !settings.changes.is_empty()
+    {
+        return vec![];
+    }
+    if !matches!(state.settings, Loadable::Ready(_)) {
+        state.settings = Loadable::Loading;
+    }
+    vec![Cmd::LoadSettings]
+}
+
+/// Keeps unsaved changes from being lost to `q`: shows them instead.
+pub fn stop_quit(state: &mut State) -> bool {
+    let unsaved = matches!(&state.settings, Loadable::Ready(s) if !s.changes.is_empty());
+    if unsaved {
+        state.view = View::Settings;
+        state.notice = Some(Notice::info(
+            "Settings are not saved: s saves, u discards them",
+        ));
+    }
+    unsaved
+}
+
+pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
+    if action == Action::Quit {
+        state.quit = true;
+        return vec![];
+    }
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let last = FIELDS.len() - 1;
+    match action {
+        Action::Up => settings.cursor = settings.cursor.saturating_sub(1),
+        Action::Down => settings.cursor = (settings.cursor + 1).min(last),
+        Action::HalfPageUp => settings.cursor = settings.cursor.saturating_sub(PAGE),
+        Action::HalfPageDown => settings.cursor = (settings.cursor + PAGE).min(last),
+        Action::Top => settings.cursor = 0,
+        Action::Bottom => settings.cursor = last,
+        Action::Open => return change(settings),
+        Action::Reset => {
+            let index = settings.cursor;
+            settings.set(index, None);
+        }
+        Action::Discard => {
+            if !settings.changes.is_empty() {
+                settings.changes.clear();
+                state.notice = Some(Notice::info("Changes discarded"));
+            }
+        }
+        Action::Save => {
+            if settings.changes.is_empty() {
+                state.notice = Some(Notice::info("Nothing changed"));
+                return vec![];
+            }
+            return vec![Cmd::SaveSettings(settings.change_list())];
+        }
+        Action::Test => {
+            settings.test = Some(Loadable::Loading);
+            return vec![Cmd::TestSettings(settings.change_list())];
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+/// `⏎` on a field: a toggle flips, a choice moves to the next option, the
+/// board is picked from a list, anything else is typed.
+fn change(settings: &mut SettingsView) -> Vec<Cmd> {
+    let index = settings.cursor;
+    let field = &FIELDS[index];
+    let current = settings.value(index).unwrap_or(field.default).to_owned();
+    match field.kind {
+        Kind::Toggle => {
+            let flipped = if current == "true" { "false" } else { "true" };
+            settings.set(index, Some(flipped.to_owned()));
+        }
+        Kind::Event(_) => {
+            let flipped = if current == "on" { "off" } else { "on" };
+            settings.set(index, Some(flipped.to_owned()));
+        }
+        Kind::Choice(options) => {
+            let next = options
+                .iter()
+                .position(|o| *o == current)
+                .map_or(0, |i| (i + 1) % options.len());
+            settings.set(index, Some(options[next].to_owned()));
+        }
+        Kind::Number if (field.table, field.key) == ("jira", "board_id") => {
+            settings.pane = SettingsPane::Boards {
+                boards: Loadable::Loading,
+                cursor: 0,
+            };
+            return vec![Cmd::FetchBoards(settings.change_list())];
+        }
+        Kind::Text | Kind::Number | Kind::List | Kind::Secret => {
+            // A token in the file is not shown, so it is typed anew.
+            let text = settings
+                .value(index)
+                .filter(|text| *text != HIDDEN)
+                .unwrap_or_default();
+            settings.pane =
+                SettingsPane::Editing(TextField(tui_input::Input::new(text.to_owned())));
+        }
+    }
+    vec![]
+}
+
+/// Keys while typing a value or picking a board.
+pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let cancel = key.code == KeyCode::Esc
+        || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'));
+    if cancel {
+        settings.pane = SettingsPane::List;
+        return vec![];
+    }
+    let index = settings.cursor;
+    match &mut settings.pane {
+        SettingsPane::List => {}
+        SettingsPane::Editing(input) => {
+            if key.code == KeyCode::Enter {
+                let text = input.0.value().trim().to_owned();
+                let field = &FIELDS[index];
+                let kept_hidden = field.kind == Kind::Secret
+                    && text.is_empty()
+                    && settings.value(index) == Some(HIDDEN);
+                // An empty number has no meaning but the default.
+                let value = match field.kind {
+                    Kind::Number if text.is_empty() => None,
+                    _ => Some(text),
+                };
+                if !kept_hidden {
+                    settings.set(index, value);
+                }
+                settings.pane = SettingsPane::List;
+            } else if let Some(request) = crate::ui::input::request(key) {
+                input.0.handle(request);
+            }
+        }
+        SettingsPane::Boards { boards, cursor } => {
+            let count = match boards {
+                Loadable::Ready(list) => list.len(),
+                _ => 0,
+            };
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+                    *cursor = (*cursor + 1).min(count.saturating_sub(1));
+                }
+                KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+                    *cursor = cursor.saturating_sub(1);
+                }
+                KeyCode::Char('g') | KeyCode::Home => *cursor = 0,
+                KeyCode::Char('G') | KeyCode::End => *cursor = count.saturating_sub(1),
+                KeyCode::Enter => {
+                    if let Loadable::Ready(list) = boards
+                        && let Some((id, _)) = list.get(*cursor)
+                    {
+                        let id = id.to_string();
+                        settings.set(index, Some(id));
+                    }
+                    settings.pane = SettingsPane::List;
+                }
+                // The id itself, when the list is no help.
+                KeyCode::Char('e') => {
+                    let text = settings.value(index).unwrap_or_default().to_owned();
+                    settings.pane = SettingsPane::Editing(TextField(tui_input::Input::new(text)));
+                }
+                _ => {}
+            }
+        }
+    }
+    vec![]
+}
+
+pub fn paste(state: &mut State, text: &str) {
+    if state.view == View::Settings
+        && let Loadable::Ready(settings) = &mut state.settings
+        && let SettingsPane::Editing(input) = &mut settings.pane
+    {
+        crate::ui::input::paste(&mut input.0, text);
+    }
+}
+
+pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
+    match event {
+        SettingsEvent::Loaded(Ok(file)) => match &mut state.settings {
+            // Changes made meanwhile stay; the file underneath is the new one.
+            Loadable::Ready(settings) => settings.file = file,
+            other => *other = Loadable::Ready(SettingsView::new(file)),
+        },
+        SettingsEvent::Loaded(Err(error)) => match &state.settings {
+            Loadable::Ready(_) => state.notice = Some(Notice::error(error)),
+            _ => state.settings = Loadable::Failed(error),
+        },
+        SettingsEvent::Saved(result) => {
+            let Loadable::Ready(settings) = &mut state.settings else {
+                tracing::debug!("settings saved while the screen was not loaded");
+                return vec![];
+            };
+            match result {
+                Ok(saved) => {
+                    settings.file = saved.file;
+                    settings.changes.clear();
+                    state.notice = Some(Notice::info(if saved.on_restart.is_empty() {
+                        "Saved".to_owned()
+                    } else {
+                        format!(
+                            "Saved; {} apply after a restart",
+                            saved.on_restart.join(", ")
+                        )
+                    }));
+                }
+                Err(error) => state.notice = Some(Notice::error(format!("Not saved: {error}"))),
+            }
+        }
+        SettingsEvent::Tested(result) => match &mut state.settings {
+            Loadable::Ready(settings) => {
+                settings.test = Some(match result {
+                    Ok(checks) => Loadable::Ready(checks),
+                    Err(error) => Loadable::Failed(error),
+                });
+            }
+            _ => tracing::debug!("connection test result without a settings screen"),
+        },
+        SettingsEvent::Boards(result) => match &mut state.settings {
+            Loadable::Ready(SettingsView {
+                pane: SettingsPane::Boards { boards, cursor },
+                file,
+                changes,
+                cursor: field,
+                ..
+            }) => {
+                *boards = match result {
+                    Ok(list) => {
+                        // Start on the board set now.
+                        let current = match changes.get(field) {
+                            Some(change) => change.as_deref(),
+                            None => file.get(*field).and_then(Option::as_deref),
+                        };
+                        *cursor = list
+                            .iter()
+                            .position(|(id, _)| Some(id.to_string().as_str()) == current)
+                            .unwrap_or(0);
+                        Loadable::Ready(list)
+                    }
+                    Err(error) => Loadable::Failed(error),
+                };
+            }
+            _ => tracing::debug!("boards arrived after the picker closed"),
+        },
+    }
+    vec![]
+}

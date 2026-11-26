@@ -25,6 +25,10 @@ pub enum SecretSource {
 /// The keyring service Kanso's secrets are stored under.
 const KEYRING_SERVICE: &str = "kanso";
 
+/// The keyring entries of the tokens typed into the setup or the settings.
+pub const JIRA_KEYRING_ENTRY: &str = "jira-token";
+pub const GITLAB_KEYRING_ENTRY: &str = "gitlab-token";
+
 impl std::fmt::Debug for SecretSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

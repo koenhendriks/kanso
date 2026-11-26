@@ -1,0 +1,650 @@
+//! What the settings screen can change, and how its text turns into config.
+//! Changes are written with `toml_edit`, key by key, so the rest of the
+//! file, comments included, stays as it was.
+
+use super::secret::SecretSource;
+use super::{Config, ConfigDoc};
+use crate::domain::notify::EventKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Number,
+    Toggle,
+    Choice(&'static [&'static str]),
+    /// Comma-separated.
+    List,
+    /// `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY`, or the token itself.
+    Secret,
+    /// Whether this kind is in `[notifications] events`.
+    Event(EventKind),
+}
+
+/// When a change takes effect: what is read per use applies right away,
+/// what is set up at startup (clients, sync loops, the theme) on restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applies {
+    Now,
+    Restart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field {
+    pub section: &'static str,
+    pub table: &'static str,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: Kind,
+    /// What applies while the key is not set.
+    pub default: &'static str,
+    pub help: &'static str,
+    pub applies: Applies,
+}
+
+const fn field(
+    section: &'static str,
+    (table, key): (&'static str, &'static str),
+    label: &'static str,
+    kind: Kind,
+    default: &'static str,
+    help: &'static str,
+    applies: Applies,
+) -> Field {
+    Field {
+        section,
+        table,
+        key,
+        label,
+        kind,
+        default,
+        help,
+        applies,
+    }
+}
+
+const fn event(kind: EventKind, label: &'static str, help: &'static str) -> Field {
+    field(
+        "Notifications",
+        ("notifications", "events"),
+        label,
+        Kind::Event(kind),
+        "on",
+        help,
+        Applies::Now,
+    )
+}
+
+use Applies::{Now, Restart};
+
+pub const FIELDS: &[Field] = &[
+    field(
+        "Jira",
+        ("jira", "host"),
+        "Site",
+        Kind::Text,
+        "",
+        "Your Jira site, e.g. https://example.atlassian.net",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "email"),
+        "Email",
+        Kind::Text,
+        "",
+        "The email you sign in to Jira with",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "token"),
+        "Token",
+        Kind::Secret,
+        "",
+        "env:NAME, cmd:COMMAND, keyring:ENTRY, or the API token itself",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "board_id"),
+        "Board",
+        Kind::Number,
+        "",
+        "The board Kanso shows; ⏎ picks it from the boards Jira lists",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "team"),
+        "Team",
+        Kind::Text,
+        "none",
+        "Active sprints whose name contains this are shown; empty shows all",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "backlog_sprint"),
+        "Backlog sprint",
+        Kind::Text,
+        "<team> Backlog",
+        "The inactive sprint shown as the backlog lane; empty turns it off",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "only_active_sprint"),
+        "Active sprints only",
+        Kind::Toggle,
+        "true",
+        "On sprint boards, only tickets in active sprints",
+        Restart,
+    ),
+    field(
+        "Jira",
+        ("jira", "jql_extra"),
+        "Extra JQL",
+        Kind::Text,
+        "",
+        "Added to the board's query, e.g. component = API",
+        Restart,
+    ),
+    field(
+        "GitLab",
+        ("gitlab", "host"),
+        "Site",
+        Kind::Text,
+        "",
+        "Your GitLab, e.g. https://gitlab.com; empty turns GitLab off",
+        Restart,
+    ),
+    field(
+        "GitLab",
+        ("gitlab", "token"),
+        "Token",
+        Kind::Secret,
+        "",
+        "env:NAME, cmd:COMMAND, keyring:ENTRY, or the token itself",
+        Restart,
+    ),
+    field(
+        "GitLab",
+        ("gitlab", "projects"),
+        "Extra projects",
+        Kind::List,
+        "",
+        "Projects to watch besides your repos' origins, e.g. group/api, group/web",
+        Restart,
+    ),
+    field(
+        "Worktree",
+        ("worktree", "strategy"),
+        "Strategy",
+        Kind::Choice(&["worktree", "checkout", "none"]),
+        "worktree",
+        "A worktree per ticket, a branch in the repo itself, or neither",
+        Now,
+    ),
+    field(
+        "Worktree",
+        ("worktree", "root"),
+        "Root",
+        Kind::Text,
+        "<repo>.worktrees",
+        "Where worktrees go; empty puts them next to the repo",
+        Now,
+    ),
+    field(
+        "Worktree",
+        ("worktree", "branch_template"),
+        "Branch name",
+        Kind::Text,
+        "{key}-{slug}",
+        "{key} and {slug} are filled in",
+        Now,
+    ),
+    field(
+        "Claude",
+        ("claude", "binary"),
+        "Program",
+        Kind::Text,
+        "claude",
+        "The Claude Code command",
+        Now,
+    ),
+    field(
+        "Claude",
+        ("claude", "launcher"),
+        "Opens in",
+        Kind::Choice(&["auto", "suspend", "tmux-window", "tmux-split"]),
+        "auto",
+        "auto: a tmux window inside tmux, else the whole terminal",
+        Now,
+    ),
+    field(
+        "Claude",
+        ("claude", "extra_args"),
+        "Extra arguments",
+        Kind::List,
+        "",
+        "Passed to every claude command, e.g. --model, opus",
+        Now,
+    ),
+    field(
+        "Claude",
+        ("claude", "context_budget_chars"),
+        "Context size",
+        Kind::Number,
+        "12000",
+        "Characters of ticket and merge request context Claude gets",
+        Now,
+    ),
+    field(
+        "Sync",
+        ("sync", "jira_interval_secs"),
+        "Jira every",
+        Kind::Number,
+        "60",
+        "Seconds between Jira syncs",
+        Restart,
+    ),
+    field(
+        "Sync",
+        ("sync", "gitlab_interval_secs"),
+        "GitLab every",
+        Kind::Number,
+        "30",
+        "Seconds between GitLab syncs, at least 5",
+        Restart,
+    ),
+    field(
+        "Sync",
+        ("sync", "gitlab_active_interval_secs"),
+        "While a pipeline runs",
+        Kind::Number,
+        "10",
+        "Seconds between GitLab syncs while a pipeline you watch runs",
+        Restart,
+    ),
+    field(
+        "Notifications",
+        ("notifications", "enabled"),
+        "Enabled",
+        Kind::Toggle,
+        "true",
+        "Desktop notifications about your work",
+        Now,
+    ),
+    event(
+        EventKind::PipelineFailed,
+        "Pipeline failed",
+        "A pipeline of your merge request failed",
+    ),
+    event(
+        EventKind::PipelinePassed,
+        "Pipeline passed",
+        "A pipeline of your merge request passed after running",
+    ),
+    event(
+        EventKind::MrApproved,
+        "Approved",
+        "Someone approved your merge request",
+    ),
+    event(
+        EventKind::NewThread,
+        "New thread",
+        "Your merge request got new unresolved threads",
+    ),
+    event(
+        EventKind::ReviewRequested,
+        "Review asked",
+        "Someone asked for your review",
+    ),
+    event(
+        EventKind::AssignedToMe,
+        "Assigned to you",
+        "Someone else assigned a ticket to you",
+    ),
+    event(
+        EventKind::StatusChangedByOther,
+        "Moved by someone",
+        "Someone else moved one of your tickets",
+    ),
+    field(
+        "Interface",
+        ("ui", "default_scope"),
+        "Board shows",
+        Kind::Choice(&["mine-unassigned", "mine", "all"]),
+        "mine-unassigned",
+        "Which tickets the board starts with (m cycles)",
+        Restart,
+    ),
+    field(
+        "Interface",
+        ("ui", "theme"),
+        "Colors",
+        Kind::Choice(&["auto", "terminal"]),
+        "auto",
+        "auto: the Omarchy theme when there is one, else the terminal's",
+        Restart,
+    ),
+];
+
+/// The config file's text per field; `None` where the default applies.
+pub fn read(doc: &ConfigDoc) -> Vec<Option<String>> {
+    let events = doc.text("notifications", "events");
+    FIELDS
+        .iter()
+        .map(|field| match field.kind {
+            Kind::Secret => doc.secret(field.table, field.key).map(|s| secret_text(&s)),
+            Kind::Event(kind) => events.as_ref().map(|list| {
+                let on = list.split(',').any(|e| e.trim() == event_name(kind));
+                if on { "on" } else { "off" }.to_owned()
+            }),
+            _ => doc.text(field.table, field.key),
+        })
+        .collect()
+}
+
+/// Writes `changes` (field index, new text or `None` for the default)
+/// into `doc` and returns the config it now makes, if that is valid.
+pub fn apply(doc: &mut ConfigDoc, changes: &[(usize, Option<String>)]) -> Result<Config, String> {
+    let mut events_changed = false;
+    for (index, change) in changes {
+        let field = FIELDS.get(*index).ok_or("no such setting")?;
+        let (table, key) = (field.table, field.key);
+        if let Kind::Event(_) = field.kind {
+            events_changed = true;
+            continue;
+        }
+        let Some(text) = change else {
+            doc.remove(table, key);
+            continue;
+        };
+        let text = text.trim();
+        match field.kind {
+            Kind::Text => doc.set_str(table, key, text),
+            Kind::Number => {
+                let number: i64 = text
+                    .parse()
+                    .map_err(|_| format!("{}: {text:?} is not a whole number", field.label))?;
+                doc.set_int(table, key, number);
+            }
+            Kind::Toggle => doc.set_bool(table, key, text == "true"),
+            Kind::Choice(options) => {
+                if !options.contains(&text) {
+                    return Err(format!("{}: one of {}", field.label, options.join(", ")));
+                }
+                doc.set_str(table, key, text);
+            }
+            Kind::List => {
+                let items: Vec<String> = text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                doc.set_list(table, key, &items);
+            }
+            Kind::Secret => doc.set_secret(table, key, &parse_secret(text)),
+            Kind::Event(_) => {}
+        }
+    }
+    if events_changed {
+        // The list as it would be with every event change applied.
+        let current = read(doc);
+        let on: Vec<String> = FIELDS
+            .iter()
+            .enumerate()
+            .filter_map(|(index, field)| match field.kind {
+                Kind::Event(kind) => {
+                    let text = changes
+                        .iter()
+                        .find(|(i, _)| *i == index)
+                        .map(|(_, change)| change.clone().unwrap_or_else(|| "on".into()))
+                        .or_else(|| current[index].clone())
+                        .unwrap_or_else(|| "on".into());
+                    (text == "on").then(|| event_name(kind).to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        doc.set_list("notifications", "events", &on);
+    }
+    doc.to_config().map_err(|e| e.to_string())
+}
+
+/// How a secret source shows, also as the text that edits it. A token in
+/// the file itself is not shown.
+pub fn secret_text(source: &SecretSource) -> String {
+    match source {
+        SecretSource::Env { env } => format!("env:{env}"),
+        SecretSource::Cmd { cmd } => format!("cmd:{cmd}"),
+        SecretSource::Keyring { keyring } => format!("keyring:{keyring}"),
+        SecretSource::Plain(_) => HIDDEN.to_owned(),
+    }
+}
+
+/// Shown for a token kept in the config file itself.
+pub const HIDDEN: &str = "(in this file, hidden)";
+
+/// Where a token typed in plain for `field` is kept instead of the file.
+pub fn keyring_entry(field: &Field) -> Option<&'static str> {
+    match (field.kind, field.table) {
+        (Kind::Secret, "jira") => Some(super::JIRA_KEYRING_ENTRY),
+        (Kind::Secret, "gitlab") => Some(super::GITLAB_KEYRING_ENTRY),
+        _ => None,
+    }
+}
+
+/// A token typed as itself, not as where to find it.
+pub fn is_plain_secret(text: &str) -> bool {
+    matches!(parse_secret(text), SecretSource::Plain(_))
+}
+
+fn parse_secret(text: &str) -> SecretSource {
+    let text = text.trim();
+    if let Some(env) = text.strip_prefix("env:") {
+        SecretSource::Env {
+            env: env.trim().to_owned(),
+        }
+    } else if let Some(cmd) = text.strip_prefix("cmd:") {
+        SecretSource::Cmd {
+            cmd: cmd.trim().to_owned(),
+        }
+    } else if let Some(keyring) = text.strip_prefix("keyring:") {
+        SecretSource::Keyring {
+            keyring: keyring.trim().to_owned(),
+        }
+    } else {
+        SecretSource::Plain(text.to_owned())
+    }
+}
+
+fn event_name(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::PipelineFailed => "pipeline_failed",
+        EventKind::PipelinePassed => "pipeline_passed",
+        EventKind::MrApproved => "mr_approved",
+        EventKind::NewThread => "new_thread",
+        EventKind::ReviewRequested => "review_requested",
+        EventKind::AssignedToMe => "assigned_to_me",
+        EventKind::StatusChangedByOther => "status_changed_by_other",
+    }
+}
+
+/// Labels of the changed fields that apply only after a restart.
+pub fn on_restart(changes: &[(usize, Option<String>)]) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for (index, _) in changes {
+        if let Some(field) = FIELDS.get(*index)
+            && field.applies == Applies::Restart
+            && !labels.contains(&field.label)
+        {
+            labels.push(field.label);
+        }
+    }
+    labels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"# My Kanso config
+[jira]
+host = "https://example.atlassian.net" # the site
+email = "me@example.com"
+token = { cmd = "pass show jira" }
+# Feature Teams
+board_id = 42
+
+[sync]
+# slower, the VPN is slow
+jira_interval_secs = 120
+"#;
+
+    fn doc() -> (tempfile::TempDir, ConfigDoc) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, FILE).unwrap();
+        let doc = ConfigDoc::open(&path).unwrap();
+        (dir, doc)
+    }
+
+    fn index(table: &str, key: &str, label: &str) -> usize {
+        FIELDS
+            .iter()
+            .position(|f| f.table == table && f.key == key && f.label == label)
+            .unwrap()
+    }
+
+    #[test]
+    fn reads_what_is_set_and_leaves_the_rest_to_defaults() {
+        let (_dir, doc) = doc();
+        let values = read(&doc);
+        assert_eq!(
+            values[index("jira", "token", "Token")].as_deref(),
+            Some("cmd:pass show jira")
+        );
+        assert_eq!(
+            values[index("jira", "board_id", "Board")].as_deref(),
+            Some("42")
+        );
+        assert_eq!(
+            values[index("sync", "jira_interval_secs", "Jira every")].as_deref(),
+            Some("120")
+        );
+        assert_eq!(values[index("claude", "launcher", "Opens in")], None);
+        assert_eq!(
+            values[index("notifications", "events", "Pipeline failed")],
+            None
+        );
+    }
+
+    #[test]
+    fn changes_keep_the_comments_and_untouched_keys() {
+        let (_dir, mut doc) = doc();
+        let config = apply(
+            &mut doc,
+            &[
+                (index("sync", "jira_interval_secs", "Jira every"), None),
+                (
+                    index("claude", "launcher", "Opens in"),
+                    Some("tmux-split".into()),
+                ),
+                (
+                    index("claude", "extra_args", "Extra arguments"),
+                    Some("--model, opus".into()),
+                ),
+                (
+                    index("jira", "token", "Token"),
+                    Some("keyring:jira-token".into()),
+                ),
+                (index("jira", "board_id", "Board"), Some("43".into())),
+                (
+                    index("notifications", "events", "Pipeline passed"),
+                    Some("off".into()),
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(config.sync.jira_interval_secs, 60, "back to the default");
+        assert_eq!(config.claude.extra_args, ["--model", "opus"]);
+        assert!(
+            !config
+                .notifications
+                .events
+                .contains(&EventKind::PipelinePassed)
+        );
+        assert_eq!(config.notifications.events.len(), EventKind::ALL.len() - 1);
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(doc.path()).unwrap();
+        assert!(text.starts_with(
+            "# My Kanso config\n[jira]\nhost = \"https://example.atlassian.net\" # the site\n"
+        ));
+        assert!(
+            text.contains("# Feature Teams\nboard_id = 43\n"),
+            "a changed value keeps its comment: {text}"
+        );
+        assert!(
+            !text.contains("jira_interval_secs"),
+            "a reset key is left out, with the comment about it"
+        );
+        assert!(text.contains(r#"token = { keyring = "jira-token" }"#));
+        assert!(text.contains(r#"launcher = "tmux-split""#));
+    }
+
+    #[test]
+    fn invalid_changes_are_refused_before_anything_is_written() {
+        let (_dir, mut doc) = doc();
+        let board = index("jira", "board_id", "Board");
+        assert!(
+            apply(&mut doc, &[(board, Some("forty".into()))])
+                .unwrap_err()
+                .contains("whole number")
+        );
+        let site = index("jira", "host", "Site");
+        assert!(
+            apply(&mut doc, &[(site, Some("example.atlassian.net".into()))])
+                .unwrap_err()
+                .contains("https://")
+        );
+        let launcher = index("claude", "launcher", "Opens in");
+        assert!(
+            apply(&mut doc, &[(launcher, Some("window".into()))])
+                .unwrap_err()
+                .contains("one of")
+        );
+        assert_eq!(std::fs::read_to_string(doc.path()).unwrap(), FILE);
+    }
+
+    #[test]
+    fn secrets_are_typed_with_a_prefix_and_a_pasted_token_is_hidden() {
+        assert!(
+            matches!(parse_secret("env:KANSO_TOKEN"), SecretSource::Env { env } if env == "KANSO_TOKEN")
+        );
+        assert!(
+            matches!(parse_secret("keyring: jira-token"), SecretSource::Keyring { keyring } if keyring == "jira-token")
+        );
+        assert!(matches!(parse_secret("ATATT3x"), SecretSource::Plain(t) if t == "ATATT3x"));
+        assert_eq!(secret_text(&SecretSource::Plain("ATATT3x".into())), HIDDEN);
+        assert!(is_plain_secret("ATATT3x") && !is_plain_secret("cmd:pass jira"));
+        let token = &FIELDS[index("gitlab", "token", "Token")];
+        assert_eq!(keyring_entry(token), Some("gitlab-token"));
+        assert_eq!(
+            keyring_entry(&FIELDS[index("jira", "email", "Email")]),
+            None
+        );
+    }
+
+    #[test]
+    fn every_event_kind_has_a_field() {
+        for kind in EventKind::ALL {
+            assert!(
+                FIELDS.iter().any(|f| f.kind == Kind::Event(kind)),
+                "{kind:?}"
+            );
+        }
+    }
+}

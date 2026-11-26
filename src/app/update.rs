@@ -8,10 +8,11 @@ use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
+use super::settings;
 use super::state::{
     BoardFilter, DetailState, Direction, Focus, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal,
-    Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection, State, TextField,
-    TicketPane, View,
+    Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection, SettingsFocus, State,
+    TextField, TicketPane, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -69,6 +70,12 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(
                 state.focus(),
+                Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards)
+            ) {
+                return settings::key(state, key);
+            }
+            if matches!(
+                state.focus(),
                 Focus::Ticket(TicketPane::Chat) | Focus::Mr(MrPane::Chat)
             ) {
                 return chat::key(state, key);
@@ -90,6 +97,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if state.modal.is_none() {
                 chat::paste(state, &text);
+                settings::paste(state, &text);
             }
             if state.modal.is_none()
                 && let BoardFilter::Typing(input) = &mut state.filter
@@ -282,6 +290,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             launch::prompt_loaded(state, task, text)
         }
+        Msg::Settings(event) => {
+            state.dirty = true;
+            settings::event(state, event)
+        }
         Msg::Error(error) => {
             state.notice = Some(Notice::error(error));
             state.dirty = true;
@@ -313,6 +325,12 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
             return cmds;
         }
+        if state.view == View::Settings {
+            return settings::shown(state);
+        }
+        return vec![];
+    }
+    if action == Action::Quit && settings::stop_quit(state) {
         return vec![];
     }
     // Claude works on whatever is focused, in every view (see claude_task).
@@ -326,6 +344,9 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         Action::Suspend => return vec![Cmd::Suspend],
         _ => {}
+    }
+    if state.view == View::Settings {
+        return settings::act(state, action);
     }
     if state.view == View::MergeRequests {
         return mr_view(state, action);
@@ -1213,6 +1234,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::app::msg::SettingsEvent;
     use crate::app::state::LaneKind;
     use crate::claude::prompt::PromptKind;
     use crate::domain::board::tests::{issue, layout};
@@ -3209,6 +3231,196 @@ mod tests {
         assert_eq!(claude_for(&state).0, PromptKind::Ticket);
         update(&mut state, key('l'));
         assert_eq!(claude_for(&state).0, PromptKind::ThreadReview);
+    }
+
+    #[test]
+    fn c_on_the_settings_says_what_claude_is_for() {
+        let mut state = board_state();
+        update(&mut state, alt('3'));
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::Loaded(Ok(vec![
+                None;
+                crate::config::settings::FIELDS.len()
+            ]))),
+        );
+        assert!(update(&mut state, key('c')).is_empty());
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.text.as_str()),
+            Some("Claude works on tickets and merge requests")
+        );
+    }
+
+    fn field(label: &str) -> usize {
+        crate::config::settings::FIELDS
+            .iter()
+            .position(|f| f.label == label)
+            .unwrap()
+    }
+
+    fn settings_state() -> State {
+        let mut state = board_state();
+        let cmds = update(&mut state, alt('3'));
+        assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
+        let mut file = vec![None; crate::config::settings::FIELDS.len()];
+        file[field("Board")] = Some("42".into());
+        file[field("Token")] = Some("cmd:pass jira".into());
+        update(&mut state, Msg::Settings(SettingsEvent::Loaded(Ok(file))));
+        state
+    }
+
+    fn settings(state: &State) -> &crate::app::state::SettingsView {
+        match &state.settings {
+            Loadable::Ready(settings) => settings,
+            other => panic!("settings not loaded: {other:?}"),
+        }
+    }
+
+    fn go_to(state: &mut State, label: &str) {
+        update(state, key('g'));
+        for _ in 0..field(label) {
+            update(state, key('j'));
+        }
+        assert_eq!(settings(state).cursor, field(label));
+    }
+
+    fn press(code: KeyCode) -> Msg {
+        Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn settings_change_on_screen_and_save_together() {
+        let mut state = settings_state();
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+
+        go_to(&mut state, "Opens in");
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(
+            settings(&state).value(field("Opens in")),
+            Some("suspend"),
+            "auto is next"
+        );
+
+        go_to(&mut state, "Pipeline passed");
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(
+            settings(&state).value(field("Pipeline passed")),
+            Some("off")
+        );
+        update(&mut state, press(KeyCode::Enter));
+        assert!(
+            !settings(&state)
+                .changes
+                .contains_key(&field("Pipeline passed")),
+            "back to what the file says is no change"
+        );
+
+        go_to(&mut state, "Context size");
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Editing));
+        for c in "8000".chars() {
+            update(&mut state, key(c));
+        }
+        assert!(update(&mut state, key('q')).is_empty(), "q is typed");
+        update(&mut state, press(KeyCode::Backspace));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(settings(&state).value(field("Context size")), Some("8000"));
+
+        let cmds = update(&mut state, key('s'));
+        let [Cmd::SaveSettings(changes)] = cmds.as_slice() else {
+            panic!("unexpected {cmds:?}");
+        };
+        assert_eq!(
+            changes,
+            &vec![
+                (field("Opens in"), Some("suspend".into())),
+                (field("Context size"), Some("8000".into())),
+            ]
+        );
+
+        let mut file = settings(&state).file.clone();
+        file[field("Opens in")] = Some("suspend".into());
+        file[field("Context size")] = Some("8000".into());
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::Saved(Ok(crate::app::msg::Saved {
+                file,
+                on_restart: vec![],
+            }))),
+        );
+        assert!(settings(&state).changes.is_empty());
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.text.as_str()),
+            Some("Saved")
+        );
+    }
+
+    #[test]
+    fn unsaved_settings_hold_off_quitting_until_saved_or_discarded() {
+        let mut state = settings_state();
+        go_to(&mut state, "Board");
+        update(&mut state, key('x'));
+        assert_eq!(settings(&state).value(field("Board")), None, "x resets");
+        update(&mut state, alt('1'));
+        update(&mut state, key('q'));
+        assert!(!state.quit);
+        assert_eq!(state.view, View::Settings, "the changes are shown");
+
+        assert!(
+            update(&mut state, alt('3')).is_empty(),
+            "the file is not read over the changes"
+        );
+        update(&mut state, key('u'));
+        update(&mut state, key('q'));
+        assert!(state.quit);
+    }
+
+    #[test]
+    fn the_board_is_picked_from_what_jira_lists() {
+        let mut state = settings_state();
+        go_to(&mut state, "Board");
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchBoards(changes)] if changes.is_empty()));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Boards));
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::Boards(Ok(vec![
+                (7, "Otter".into()),
+                (42, "Feature Teams".into()),
+                (50, "Support".into()),
+            ]))),
+        );
+        let crate::app::state::SettingsPane::Boards { cursor, .. } = &settings(&state).pane else {
+            panic!("not picking");
+        };
+        assert_eq!(*cursor, 1, "starts on the board set now");
+        update(&mut state, key('j'));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(settings(&state).value(field("Board")), Some("50"));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+    }
+
+    #[test]
+    fn a_token_in_the_file_is_typed_anew_and_kept_when_left_empty() {
+        let mut state = settings_state();
+        go_to(&mut state, "Token");
+        update(&mut state, press(KeyCode::Enter));
+        let crate::app::state::SettingsPane::Editing(input) = &settings(&state).pane else {
+            panic!("not editing");
+        };
+        assert_eq!(input.0.value(), "cmd:pass jira", "a command shows");
+
+        if let Loadable::Ready(view) = &mut state.settings {
+            view.file[field("Token")] = Some(crate::config::settings::HIDDEN.into());
+            view.pane = crate::app::state::SettingsPane::List;
+        }
+        update(&mut state, press(KeyCode::Enter));
+        let crate::app::state::SettingsPane::Editing(input) = &settings(&state).pane else {
+            panic!("not editing");
+        };
+        assert_eq!(input.0.value(), "", "a token in the file does not");
+        update(&mut state, press(KeyCode::Enter));
+        assert!(settings(&state).changes.is_empty());
     }
 
     #[test]

@@ -80,8 +80,7 @@ impl Storage {
 }
 
 /// Keyring entries for the tokens the wizard stores there.
-const JIRA_KEYRING_ENTRY: &str = "jira-token";
-const GITLAB_KEYRING_ENTRY: &str = "gitlab-token";
+use crate::config::{GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY};
 
 struct ConnectForm {
     host: Input,

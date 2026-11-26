@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 50, 6)"
 ---
-" kanso   1 Board   2 Merge requests               "
+" kanso   1 Board   2 Merge requests   3 Settings  "
 "──────────────────────────────────────────────────"
 "                                                  "
 "                  Loading board…                  "

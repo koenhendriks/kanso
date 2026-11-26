@@ -5,6 +5,7 @@ pub mod keymap;
 mod launch;
 mod menu;
 pub mod msg;
+mod settings;
 pub mod state;
 pub mod textarea;
 pub mod update;

@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&settings_state(), 110, 18)"
+---
+" kanso   1 Board   2 Merge requests   3 Settings                                                           Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"  Jira                                                          ╭ Board ─────────────────────────────────────╮"
+"    Site                   https://example.atlassian.net        │                                            │"
+"    Email                  me@example.com                       │ The board Kanso shows; ⏎ picks it from the │"
+"    Token                  keyring:jira-token                   │ boards Jira lists                          │"
+"  ▸ Board                  50  •                                │                                            │"
+"    Team                   none                                 │ Default   none, it must be set             │"
+"    Backlog sprint         <team> Backlog                       │ Applies   after a restart                  │"
+"    Active sprints only    on                                   │ In file   [jira] board_id                  │"
+"    Extra JQL              not set                              │                                            │"
+"                                                                │ 1 unsaved change: s saves, u discards      │"
+"  GitLab                                                        │                                            │"
+"    Site                   not set                              │ ✓ jira    signed in as Me                  │"
+"    Token                  not set                              │                                            │"
+"    Extra projects         not set                              │                                            │"
+"                                                                ╰────────────────────────────────────────────╯"
+" j/k move  ⏎ change  x default  s save  t test  u discard  q quit  ? help                 synced 14 Nov 22:13 "

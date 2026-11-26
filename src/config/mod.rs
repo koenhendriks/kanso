@@ -1,12 +1,13 @@
 pub mod edit;
 mod model;
 mod secret;
+pub mod settings;
 
 use std::path::{Path, PathBuf};
 
 pub use edit::{ConfigDoc, Missing};
 pub use model::*;
-pub use secret::{SecretSource, store_in_keyring};
+pub use secret::{GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, SecretSource, store_in_keyring};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -49,7 +50,7 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-fn validate(config: &Config) -> Result<(), ConfigError> {
+pub(crate) fn validate(config: &Config) -> Result<(), ConfigError> {
     let host = &config.jira.host;
     if !(host.starts_with("https://") || host.starts_with("http://")) {
         return Err(ConfigError::Invalid(format!(

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -268,17 +268,19 @@ impl Notice {
 pub enum View {
     Board,
     MergeRequests,
+    Settings,
 }
 
 impl View {
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 2] = [Self::Board, Self::MergeRequests];
+    pub const ALL: [Self; 3] = [Self::Board, Self::MergeRequests, Self::Settings];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Board => "Board",
             Self::MergeRequests => "Merge requests",
+            Self::Settings => "Settings",
         }
     }
 
@@ -306,6 +308,94 @@ pub enum Focus {
     Filter,
     Ticket(TicketPane),
     Mr(MrPane),
+    Settings(SettingsFocus),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsFocus {
+    List,
+    /// Typing a value: keys go to the field.
+    Editing,
+    Boards,
+}
+
+/// The settings screen: the config file's values, the changes not saved
+/// yet, and what is being done to the selected one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsView {
+    /// Per `config::settings::FIELDS`, its text in the config file; `None`
+    /// where the default applies.
+    pub file: Vec<Option<String>>,
+    /// Changed fields by index; `None` resets one to its default.
+    pub changes: BTreeMap<usize, Option<String>>,
+    pub cursor: usize,
+    pub pane: SettingsPane,
+    /// The last connection test (`t`).
+    pub test: Option<Loadable<Vec<crate::doctor::Check>>>,
+}
+
+impl SettingsView {
+    pub fn new(file: Vec<Option<String>>) -> Self {
+        Self {
+            file,
+            changes: BTreeMap::new(),
+            cursor: 0,
+            pane: SettingsPane::List,
+            test: None,
+        }
+    }
+
+    /// The text that applies to field `index` once saved: the change, or
+    /// what the file has.
+    pub fn value(&self, index: usize) -> Option<&str> {
+        match self.changes.get(&index) {
+            Some(change) => change.as_deref(),
+            None => self.file.get(index).and_then(Option::as_deref),
+        }
+    }
+
+    /// Records `text` for field `index`; back to what the file amounts to,
+    /// its default included, is no change at all.
+    pub fn set(&mut self, index: usize, text: Option<String>) {
+        let default = crate::config::settings::FIELDS
+            .get(index)
+            .map_or("", |field| field.default);
+        let file = self.file.get(index).cloned().flatten();
+        if file.as_deref().unwrap_or(default) == text.as_deref().unwrap_or(default) {
+            self.changes.remove(&index);
+        } else {
+            self.changes.insert(index, text);
+        }
+    }
+
+    pub fn change_list(&self) -> Vec<(usize, Option<String>)> {
+        self.changes
+            .iter()
+            .map(|(index, text)| (*index, text.clone()))
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum SettingsPane {
+    #[default]
+    List,
+    Editing(TextField),
+    /// The Jira boards the account entered can see, to pick one from.
+    Boards {
+        boards: Loadable<Vec<(u64, String)>>,
+        cursor: usize,
+    },
+}
+
+impl SettingsPane {
+    pub fn focus(&self) -> SettingsFocus {
+        match self {
+            Self::List => SettingsFocus::List,
+            Self::Editing(_) => SettingsFocus::Editing,
+            Self::Boards { .. } => SettingsFocus::Boards,
+        }
+    }
 }
 
 /// What the Board view is showing; follows from `State::detail`.
@@ -851,6 +941,9 @@ pub struct State {
     /// Which syncs notify: the first live one of each only sets the baseline,
     /// so starting Kanso does not replay what happened while it was closed.
     pub armed: Armed,
+    /// Read from the config file each time the screen opens without
+    /// unsaved changes.
+    pub settings: Loadable<SettingsView>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -890,6 +983,7 @@ impl State {
             pending_assigns: HashMap::new(),
             queued_step: None,
             armed: Armed::default(),
+            settings: Loadable::Loading,
             spinner: 0,
             dirty: true,
             quit: false,
@@ -911,6 +1005,10 @@ impl State {
 
     pub fn focus(&self) -> Focus {
         match (self.view, &self.detail) {
+            (View::Settings, _) => Focus::Settings(match &self.settings {
+                Loadable::Ready(settings) => settings.pane.focus(),
+                _ => SettingsFocus::List,
+            }),
             (View::MergeRequests, _) => Focus::Mr(self.gitlab.pane),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) if matches!(self.filter, BoardFilter::Typing(_)) => Focus::Filter,
@@ -1139,6 +1237,9 @@ impl State {
                 )
             })
             || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
+            || matches!(&self.settings, Loadable::Ready(settings) if
+                matches!(settings.test, Some(Loadable::Loading))
+                || matches!(settings.pane, SettingsPane::Boards { boards: Loadable::Loading, .. }))
     }
 
     pub fn session_is_live(&self, key: &IssueKey) -> bool {

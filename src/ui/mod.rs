@@ -7,6 +7,7 @@ mod keys;
 mod merge_requests;
 mod modal;
 mod mr;
+mod settings;
 pub mod statusbar;
 pub mod theme;
 mod thread;
@@ -36,6 +37,10 @@ pub fn view(frame: &mut Frame, state: &State) {
         View::Board => board_view(frame, main, state),
         View::MergeRequests => {
             merge_requests::render(frame, main, state);
+            None
+        }
+        View::Settings => {
+            settings::render(frame, main, state);
             None
         }
     };
@@ -200,6 +205,44 @@ mod tests {
     #[test]
     fn board() {
         assert_snapshot!(render(&state(), 90, 16));
+    }
+
+    fn settings_state() -> State {
+        use crate::app::state::{Loadable, SettingsView};
+        use crate::config::settings::FIELDS;
+        let index = |label: &str| FIELDS.iter().position(|f| f.label == label).unwrap();
+        let mut file = vec![None; FIELDS.len()];
+        file[index("Site")] = Some("https://example.atlassian.net".into());
+        file[index("Email")] = Some("me@example.com".into());
+        file[index("Token")] = Some("keyring:jira-token".into());
+        file[index("Board")] = Some("42".into());
+        let mut settings = SettingsView::new(file);
+        settings.cursor = index("Board");
+        settings.set(index("Board"), Some("50".into()));
+        settings.test = Some(Loadable::Ready(vec![crate::doctor::Check {
+            name: "jira",
+            verdict: crate::doctor::Verdict::Ok,
+            detail: "signed in as Me".into(),
+        }]));
+        let mut state = state();
+        state.view = View::Settings;
+        state.settings = Loadable::Ready(settings);
+        state
+    }
+
+    #[test]
+    fn settings_show_the_file_with_changes_marked_and_the_field_explained() {
+        assert_snapshot!(render(&settings_state(), 110, 18));
+    }
+
+    #[test]
+    fn settings_edit_a_value_in_place() {
+        use crate::app::state::{Loadable, SettingsPane, TextField};
+        let mut state = settings_state();
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.pane = SettingsPane::Editing(TextField(tui_input::Input::new("51".into())));
+        }
+        assert_snapshot!(render(&state, 80, 30));
     }
 
     #[test]

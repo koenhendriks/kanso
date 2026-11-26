@@ -10,7 +10,8 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 - Milestone 2, Claude Code launcher with git worktrees: done
 - Milestone 3, GitLab merge requests: done
 - Ticket status changes from the board (part of milestone 4): done
-- Next: search, Jira comments, in-app chat with Claude, settings screen, notifications
+- Milestone 4, search, Jira comments and in-app chat with Claude: done
+- Milestone 5: notifications, `kanso doctor`, keyring tokens and the settings screen are in; next a configurable keymap and packaging
 
 ## Getting started
 
@@ -85,7 +86,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 
 | Key | Action |
 |---|---|
-| `Alt+1` / `Alt+2` | switch view: Board / Merge requests (shown as tabs in the title bar) |
+| `Alt+1` / `Alt+2` / `Alt+3` | switch view: Board / Merge requests / Settings (shown as tabs in the title bar) |
 | `h j k l` / arrows | move between columns and cards |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
@@ -150,7 +151,11 @@ If Kanso is ever killed in a way that leaves your terminal in a strange state, r
 
 ## Notifications
 
-While Kanso runs, it shows a desktop notification when something happens to your work: a pipeline of your merge request fails (urgent) or passes, someone approves it or opens new threads on it, someone asks for your review, assigns you a ticket or moves one of yours. Changes you make from Kanso itself are not news. Each notification is shown once, also across restarts, and the first sync after Kanso starts only sets the baseline, so starting it does not replay the day. Turn them off, or leave kinds out, under `[notifications]` in the config (see `config.example.toml`).
+While Kanso runs, it shows a desktop notification when something happens to your work: a pipeline of your merge request fails (urgent) or passes, someone approves it or opens new threads on it, someone asks for your review, assigns you a ticket or moves one of yours. Changes you make from Kanso itself are not news. Each notification is shown once, also across restarts, and the first sync after Kanso starts only sets the baseline, so starting it does not replay the day. Turn them off, or leave kinds out, on the Settings screen or under `[notifications]` in the config (see `config.example.toml`).
+
+## Settings
+
+Alt+3 shows the settings: Jira, GitLab, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
 
 ## Logs
 

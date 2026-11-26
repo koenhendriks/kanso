@@ -1,0 +1,282 @@
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+
+use super::{SPINNER, input, theme};
+use crate::app::state::{Loadable, SettingsPane, SettingsView, State};
+use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind};
+use crate::doctor::{Check, Verdict};
+
+/// Width of the label column, cursor marker included.
+const LABEL: usize = 26;
+
+pub fn render(frame: &mut Frame, area: Rect, state: &State) {
+    let settings = match &state.settings {
+        Loadable::Ready(settings) => settings,
+        Loadable::Loading => return message(frame, area, "Reading the config…"),
+        Loadable::Failed(error) => {
+            return message(frame, area, &format!("Could not read the config: {error}"));
+        }
+    };
+    let [list, side] = if area.width >= 100 {
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area)
+    } else {
+        Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
+    };
+    render_list(frame, list, settings);
+    match &settings.pane {
+        SettingsPane::Boards { boards, cursor } => {
+            render_boards(frame, side, boards, *cursor, state.spinner);
+        }
+        _ => render_side(frame, side, settings, state.spinner),
+    }
+}
+
+fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
+    let area = area.inner(ratatui::layout::Margin::new(1, 0));
+    let mut lines: Vec<Line> = Vec::new();
+    let mut selected_line = 0;
+    let mut section = "";
+    for (index, field) in FIELDS.iter().enumerate() {
+        if field.section != section {
+            section = field.section;
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(
+                format!(" {section}"),
+                theme::bold().fg(theme::accent()),
+            ));
+        }
+        let selected = index == settings.cursor;
+        if selected {
+            selected_line = lines.len();
+        }
+        let changed = settings.changes.contains_key(&index);
+        let marker = if selected { " ▸ " } else { "   " };
+        let label_style = if selected {
+            theme::bold().fg(theme::accent())
+        } else {
+            Style::new()
+        };
+        let mut spans = vec![
+            Span::styled(marker, theme::bold().fg(theme::accent())),
+            Span::styled(
+                format!("{:<width$}", field.label, width = LABEL - 3),
+                label_style,
+            ),
+        ];
+        spans.extend(value(settings, index));
+        if changed {
+            spans.push(Span::styled("  •", theme::bold().fg(theme::accent())));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    let height = usize::from(area.height);
+    let offset = selected_line.saturating_sub(height.saturating_sub(2));
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+
+    if let SettingsPane::Editing(field) = &settings.pane {
+        let row = (selected_line - offset) as u16;
+        let x = LABEL as u16;
+        if row < area.height && x < area.width {
+            let at = Rect::new(area.x + x, area.y + row, area.width - x, 1);
+            frame.render_widget(ratatui::widgets::Clear, at);
+            let text = field.0.value();
+            let masked = FIELDS[settings.cursor].kind == Kind::Secret
+                && !["env:", "cmd:", "keyring:"]
+                    .iter()
+                    .any(|prefix| text.starts_with(prefix));
+            input::render(frame, at, &field.0, true, masked, "");
+        }
+    }
+}
+
+/// How a field's value shows: what is set, or its default, dimmed.
+fn value(settings: &SettingsView, index: usize) -> Vec<Span<'static>> {
+    let field = &FIELDS[index];
+    let text = settings.value(index);
+    let shown = match (field.kind, text) {
+        (Kind::Toggle, Some(text)) => if text == "true" { "on" } else { "off" }.to_owned(),
+        (Kind::Secret, Some(text))
+            if !["env:", "cmd:", "keyring:"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix)) =>
+        {
+            HIDDEN.to_owned()
+        }
+        (_, Some("")) => "(empty)".to_owned(),
+        (_, Some(text)) => text.to_owned(),
+        (_, None) => {
+            let default = match (field.kind, field.default) {
+                (Kind::Toggle, "true") => "on",
+                (Kind::Toggle, _) => "off",
+                (_, "") => "not set",
+                (_, default) => default,
+            };
+            return vec![Span::styled(default.to_owned(), theme::muted())];
+        }
+    };
+    let style = match (field.kind, shown.as_str()) {
+        (Kind::Event(_) | Kind::Toggle, "off") => theme::muted(),
+        _ => Style::new(),
+    };
+    vec![Span::styled(shown, style)]
+}
+
+fn render_side(frame: &mut Frame, area: Rect, settings: &SettingsView, spinner: usize) {
+    let field = &FIELDS[settings.cursor];
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border())
+        .title(Span::styled(format!(" {} ", field.label), theme::bold()));
+    let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
+    frame.render_widget(block, area);
+
+    let default = match (field.kind, field.default) {
+        (_, "") => "none, it must be set".to_owned(),
+        (Kind::Toggle, "true") => "on".to_owned(),
+        (Kind::Toggle, _) => "off".to_owned(),
+        (_, default) => default.to_owned(),
+    };
+    let applies = match field.applies {
+        Applies::Now => "right away",
+        Applies::Restart => "after a restart",
+    };
+    let fact = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!("{label:<10}"), theme::muted()),
+            Span::raw(value),
+        ])
+    };
+    let key = format!("[{}] {}", field.table, field.key);
+    let mut lines = vec![
+        Line::raw(field.help),
+        Line::default(),
+        fact("Default", default),
+        fact("Applies", applies.to_owned()),
+        fact("In file", key),
+    ];
+
+    let unsaved = settings.changes.len();
+    if unsaved > 0 {
+        lines.push(Line::default());
+        let noun = if unsaved == 1 { "change" } else { "changes" };
+        lines.push(Line::styled(
+            format!("{unsaved} unsaved {noun}: s saves, u discards"),
+            theme::bold().fg(theme::accent()),
+        ));
+    }
+
+    match &settings.test {
+        None => {}
+        Some(Loadable::Loading) => {
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                format!(
+                    "{} Signing in to Jira and GitLab…",
+                    SPINNER[spinner % SPINNER.len()]
+                ),
+                theme::muted(),
+            ));
+        }
+        Some(Loadable::Failed(error)) => {
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                format!("✗ {error}"),
+                Style::new().fg(theme::error()),
+            ));
+        }
+        Some(Loadable::Ready(checks)) => {
+            lines.push(Line::default());
+            lines.extend(checks.iter().map(check));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        inner.inner(ratatui::layout::Margin::new(0, 1)),
+    );
+}
+
+fn check(check: &Check) -> Line<'static> {
+    let current = theme::current();
+    let (mark, color) = match check.verdict {
+        Verdict::Ok => ("✓", current.green),
+        Verdict::Warn => ("!", current.accent),
+        Verdict::Fail => ("✗", current.red),
+    };
+    Line::from(vec![
+        Span::styled(format!("{mark} "), Style::new().fg(color)),
+        Span::styled(format!("{:<8}", check.name), theme::bold()),
+        Span::raw(check.detail.clone()),
+    ])
+}
+
+fn render_boards(
+    frame: &mut Frame,
+    area: Rect,
+    boards: &Loadable<Vec<(u64, String)>>,
+    cursor: usize,
+    spinner: usize,
+) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::selected_border())
+        .title(Span::styled(" Boards ", theme::bold()));
+    let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 1));
+    frame.render_widget(block, area);
+    let lines: Vec<Line> = match boards {
+        Loadable::Loading => vec![Line::styled(
+            format!(
+                "{} Asking Jira for your boards…",
+                SPINNER[spinner % SPINNER.len()]
+            ),
+            theme::muted(),
+        )],
+        Loadable::Failed(error) => vec![
+            Line::styled(format!("✗ {error}"), Style::new().fg(theme::error())),
+            Line::default(),
+            Line::styled("e types the board id instead", theme::muted()),
+        ],
+        Loadable::Ready(list) if list.is_empty() => vec![
+            Line::styled("This account sees no boards.", theme::muted()),
+            Line::default(),
+            Line::styled("e types the board id instead", theme::muted()),
+        ],
+        Loadable::Ready(list) => list
+            .iter()
+            .enumerate()
+            .map(|(index, (id, name))| {
+                let selected = index == cursor;
+                let style = if selected {
+                    theme::bold().fg(theme::accent())
+                } else {
+                    Style::new()
+                };
+                Line::from(vec![
+                    Span::styled(if selected { "▸ " } else { "  " }, style),
+                    Span::styled(name.clone(), style),
+                    Span::styled(format!("  {id}"), theme::muted()),
+                ])
+            })
+            .collect(),
+    };
+    let height = usize::from(inner.height);
+    let offset = cursor.saturating_sub(height.saturating_sub(1));
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), inner);
+}
+
+fn message(frame: &mut Frame, area: Rect, text: &str) {
+    let lines = vec![
+        Line::styled("Settings", theme::bold().fg(theme::accent())),
+        Line::default(),
+        Line::styled(text.to_owned(), theme::muted()),
+    ];
+    let [middle] = Layout::vertical([Constraint::Length(lines.len() as u16)])
+        .flex(Flex::Center)
+        .areas(area);
+    frame.render_widget(Paragraph::new(lines).alignment(Alignment::Center), middle);
+}

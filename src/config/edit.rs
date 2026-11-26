@@ -140,16 +140,71 @@ impl ConfigDoc {
             .unwrap_or_default()
     }
 
+    /// A value as the settings screen shows it: strings as they are,
+    /// numbers and booleans written out, arrays joined with ", ".
+    pub fn text(&self, table: &str, key: &str) -> Option<String> {
+        let value = self.doc.get(table)?.get(key)?.as_value()?;
+        Some(match value {
+            toml_edit::Value::String(s) => s.value().clone(),
+            toml_edit::Value::Integer(i) => i.value().to_string(),
+            toml_edit::Value::Boolean(b) => b.value().to_string(),
+            toml_edit::Value::Array(items) => items
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            other => other.to_string().trim().to_owned(),
+        })
+    }
+
+    pub fn set_list(&mut self, table: &str, key: &str, values: &[String]) {
+        let array: toml_edit::Array = values.iter().map(String::as_str).collect();
+        self.put(table, key, value(array));
+    }
+
+    /// Sets a key, keeping the comments around it: `insert` would replace
+    /// the key and drop a comment line above it and one behind its value.
+    fn put(&mut self, table: &str, key: &str, new: Item) {
+        let table = self.table(table);
+        match (table.get_mut(key), new) {
+            (Some(Item::Value(old)), Item::Value(mut fresh)) => {
+                *fresh.decor_mut() = old.decor().clone();
+                *old = fresh;
+            }
+            (_, new) => {
+                table.insert(key, new);
+            }
+        }
+    }
+
+    /// Back to the default by leaving the key out.
+    pub fn remove(&mut self, table: &str, key: &str) {
+        if let Some(table) = self.doc.get_mut(table).and_then(Item::as_table_like_mut) {
+            table.remove(key);
+        }
+    }
+
+    /// The config this document would load as, checked like `config::load`.
+    pub fn to_config(&self) -> Result<super::Config, ConfigError> {
+        let config: super::Config =
+            toml::from_str(&self.doc.to_string()).map_err(|source| ConfigError::Parse {
+                path: self.path.clone(),
+                source: Box::new(source),
+            })?;
+        super::validate(&config)?;
+        Ok(config)
+    }
+
     pub fn set_str(&mut self, table: &str, key: &str, v: &str) {
-        self.table(table).insert(key, value(v));
+        self.put(table, key, value(v));
     }
 
     pub fn set_int(&mut self, table: &str, key: &str, v: i64) {
-        self.table(table).insert(key, value(v));
+        self.put(table, key, value(v));
     }
 
     pub fn set_bool(&mut self, table: &str, key: &str, v: bool) {
-        self.table(table).insert(key, value(v));
+        self.put(table, key, value(v));
     }
 
     pub fn set_secret(&mut self, table: &str, key: &str, source: &SecretSource) {
@@ -171,7 +226,7 @@ impl ConfigDoc {
                 value(t)
             }
         };
-        self.table(table).insert(key, item);
+        self.put(table, key, item);
     }
 
     pub fn add_repo(&mut self, name: &str, path: &str) {

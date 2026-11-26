@@ -46,6 +46,14 @@ pub enum Action {
     JumpThreads,
     /// Alt+number: the view at that position in `View::ALL`.
     SwitchView(usize),
+    /// Settings: back to the default value.
+    Reset,
+    /// Settings: write the changes to the config file.
+    Save,
+    /// Settings: sign in to Jira and GitLab with the values entered.
+    Test,
+    /// Settings: drop the unsaved changes.
+    Discard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +99,27 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('z') => Some(Suspend),
             KeyCode::Char('d') => Some(HalfPageDown),
             KeyCode::Char('u') => Some(HalfPageUp),
+            _ => None,
+        };
+    }
+
+    if view == View::Settings {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter | KeyCode::Char(' ') => Some(Open),
+            KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => Some(Reset),
+            KeyCode::Char('s') => Some(Save),
+            KeyCode::Char('t') => Some(Test),
+            KeyCode::Char('u') => Some(Discard),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('?') => Some(Help),
             _ => None,
         };
     }

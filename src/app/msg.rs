@@ -76,6 +76,7 @@ pub enum Msg {
         task: Box<crate::claude::task::Task>,
         text: String,
     },
+    Settings(SettingsEvent),
     TmuxLive(HashSet<String>),
     Theme(crate::ui::theme::Theme),
     Error(String),
@@ -139,4 +140,21 @@ pub enum LaunchEvent {
         key: IssueKey,
         code: Option<i32>,
     },
+}
+
+#[derive(Debug)]
+pub enum SettingsEvent {
+    /// The config file's text per settings field.
+    Loaded(Result<Vec<Option<String>>, String>),
+    Saved(Result<Saved, String>),
+    Tested(Result<Vec<crate::doctor::Check>, String>),
+    Boards(Result<Vec<(u64, String)>, String>),
+}
+
+#[derive(Debug)]
+pub struct Saved {
+    /// The file as it is now, per settings field.
+    pub file: Vec<Option<String>>,
+    /// Labels of the saved settings that apply after a restart.
+    pub on_restart: Vec<&'static str>,
 }

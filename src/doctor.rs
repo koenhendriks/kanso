@@ -82,7 +82,7 @@ pub async fn run(paths: &Paths) -> Vec<Check> {
     checks
 }
 
-async fn check_jira(config: &Config) -> Check {
+pub(crate) async fn check_jira(config: &Config) -> Check {
     let token = match config.jira.token.resolve() {
         Ok(token) => token,
         Err(err) => return Check::fail("jira", format!("the token: {err}")),
@@ -115,7 +115,7 @@ async fn check_jira(config: &Config) -> Check {
     }
 }
 
-async fn check_gitlab(config: &Config) -> Check {
+pub(crate) async fn check_gitlab(config: &Config) -> Check {
     let Some(token) = config
         .gitlab
         .token
