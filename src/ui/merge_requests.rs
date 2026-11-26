@@ -178,14 +178,17 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             "Only known from Jira's development panel; GitLab has not provided its details.",
             theme::muted(),
         ));
-    } else if mr.state == MrState::Opened {
+    } else {
         lines.push(Line::default());
         match state.gitlab.detail(&mr.id) {
             None | Some(DetailState::Loading) => {
-                lines.push(Line::styled("Loading review threads…", theme::muted()));
+                lines.push(Line::styled(
+                    "Loading the description and review threads…",
+                    theme::muted(),
+                ));
             }
             Some(DetailState::Failed(error)) => lines.push(Line::styled(
-                format!("Could not load review threads: {error}"),
+                format!("Could not load the merge request's details: {error}"),
                 Style::new().fg(current.red),
             )),
             Some(DetailState::Ready(detail)) => {
@@ -201,9 +204,22 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     thread::render(frame, area, title, open, scroll);
                     return;
                 }
-                let heading = format!("Open threads ({})", detail.threads.len());
-                lines.push(Line::styled(heading, theme::bold().fg(current.accent)));
-                for (i, thread) in detail.threads.iter().enumerate() {
+                let description = detail.description.trim();
+                if !description.is_empty() {
+                    lines.push(Line::styled(
+                        "Description",
+                        theme::bold().fg(current.accent),
+                    ));
+                    lines.extend(thread::markdown(description, area.width.saturating_sub(2)));
+                    lines.push(Line::default());
+                }
+                // Merged and closed merge requests have nothing left to discuss.
+                let open = mr.state == MrState::Opened;
+                if open {
+                    let heading = format!("Open threads ({})", detail.threads.len());
+                    lines.push(Line::styled(heading, theme::bold().fg(current.accent)));
+                }
+                for (i, thread) in detail.threads.iter().enumerate().filter(|_| open) {
                     let selected = picking == Some(i);
                     let start = lines.len();
                     let (marker, author_style) = if selected {
@@ -237,7 +253,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                         selected_line = Some(start..lines.len());
                     }
                 }
-                if !detail.failed_jobs.is_empty() {
+                if open && !detail.failed_jobs.is_empty() {
                     lines.push(Line::default());
                     lines.push(Line::styled("Failed jobs", theme::bold().fg(current.red)));
                     for job in &detail.failed_jobs {
@@ -258,15 +274,22 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             format!(" {} {} ", mr.project, mr.reference()),
             theme::bold(),
         ));
-    if picking.is_some() {
+    let hints = match state.gitlab.pane {
+        MrPane::Threads { .. } => Some(" j/k thread · ⏎ open · h back "),
+        MrPane::Panel { .. } => Some(" j/k scroll · ⏎ threads · t ticket · h back "),
+        _ => None,
+    };
+    if let Some(hints) = hints {
         block = block
             .border_style(Style::new().fg(current.accent))
-            .title_bottom(
-                Line::styled(" j/k thread · ⏎ open · h back ", theme::muted()).right_aligned(),
-            );
+            .title_bottom(Line::styled(hints, theme::muted()).right_aligned());
     }
     let inner = block.inner(area);
-    let scroll = selected_line.map_or(0, |picked| thread::scroll_to(&lines, picked, inner));
+    let scroll = match (selected_line, state.gitlab.pane) {
+        (Some(picked), _) => thread::scroll_to(&lines, picked, inner),
+        (None, MrPane::Panel { scroll }) => scroll,
+        _ => 0,
+    };
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })

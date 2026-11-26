@@ -67,8 +67,8 @@ A ticket's merge requests come from two places: Jira's development panel (the Gi
 
 - The ticket detail lists each merge request with its open review threads (file and line) and failed jobs.
 - `O`, or "Open merge request" in the `Enter` menu, shows the merge request in the Merge requests view (Alt+2). A merge request that is not yours or waiting for your review is pinned on top of the list.
-- The Merge requests view lists your open merge requests, the ones waiting for your review, the ones you already approved (Approved by me) and your last 5 merged ones (Recently merged; `⏎` on "load more" fetches 5 more). The detail pane shows the selected one: pipeline, approvals and who gave them, reviewers, open review threads and failed jobs. `⏎` jumps to the ticket, `o` opens the merge request in the browser.
-- `l` moves into the selected merge request's review threads: `j`/`k` pick one, `⏎` opens it with all its replies, `h` steps back.
+- The Merge requests view lists your open merge requests, the ones waiting for your review, the ones you already approved (Approved by me) and your last 5 merged ones (Recently merged; `⏎` on "load more" fetches 5 more). The side panel shows the selected one: pipeline, approvals and who gave them, reviewers, its description, open review threads and failed jobs. `t` goes to the ticket, `o` opens the merge request in the browser.
+- `⏎` (or `l`) focuses the side panel, where `j`/`k` scroll; `⏎` again moves into the review threads: `j`/`k` pick one, `⏎` opens it with all its replies, `h` steps back one level at a time. The ticket view navigates its merge requests' threads the same way (`l`).
 - `p` groups every section by project (riverfront, infra, ...) and back; Kanso remembers the choice.
 - `c` starts Claude on the merge request's branch and puts the review threads and failed jobs in its context.
 
@@ -85,7 +85,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `Alt+1` / `Alt+2` | switch view: Board / Merge requests (shown as tabs in the title bar) |
 | `h j k l` / arrows | move between columns and cards |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
-| `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details) |
+| `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
 | `t` | the action menu with "Move to" open; pick a status with `j`/`k` and `Enter`, or its number |
 | `Enter` then `a` | assign the ticket to yourself (also when someone else has it), or unassign yourself |
 | `p` | toggle preview pane |

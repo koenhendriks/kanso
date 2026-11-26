@@ -6,6 +6,7 @@ use crate::domain::{Issue, MergeRequest, MrDetail, MrState};
 /// Per review thread, so one long comment cannot crowd out the rest.
 const THREAD_CHARS: usize = 600;
 const MAX_THREADS: usize = 30;
+const MR_DESCRIPTION_CHARS: usize = 2000;
 
 /// The ticket and its merge requests as Markdown, passed to Claude as
 /// extra system prompt. Review feedback comes before the description so
@@ -103,6 +104,14 @@ fn write_merge_request(out: &mut String, mr: &MergeRequest, detail: Option<&MrDe
     let Some(detail) = detail else {
         return;
     };
+    let description = detail.description.trim();
+    if !description.is_empty() {
+        let description: String = description.chars().take(MR_DESCRIPTION_CHARS).collect();
+        let _ = writeln!(out, "### Description");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "{description}");
+        let _ = writeln!(out);
+    }
     if !detail.threads.is_empty() {
         let _ = writeln!(out, "### Unresolved review threads");
         let _ = writeln!(out);
@@ -197,6 +206,7 @@ mod tests {
         open.approvals_left = 1;
         open.unresolved_threads = 1;
         let detail = MrDetail {
+            description: "Adds a CSV export for finance.".into(),
             threads: vec![ReviewThread {
                 author: "Ada".into(),
                 location: Some("app/Export.php:41".into()),

@@ -180,6 +180,8 @@ impl MergeRequest {
 /// for the detail view and the Claude context.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MrDetail {
+    /// The merge request's own description, Markdown.
+    pub description: String,
     pub threads: Vec<ReviewThread>,
     pub failed_jobs: Vec<FailedJob>,
 }

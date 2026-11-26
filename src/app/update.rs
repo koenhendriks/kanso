@@ -331,11 +331,22 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         _ => {}
     }
+    if action == Action::GoToTicket {
+        return go_to_ticket(state);
+    }
     match state.gitlab.pane {
         MrPane::List => mr_list(state, action),
+        MrPane::Panel { scroll } => {
+            state.gitlab.pane = panel_pane(state, scroll, action);
+            vec![]
+        }
         MrPane::Threads { cursor } => {
             let count = selected_threads(state).map_or(0, <[_]>::len);
-            state.gitlab.pane = threads_pane(count, cursor, action);
+            // Stepping back out of the threads lands on the panel.
+            state.gitlab.pane = match threads_pane(count, cursor, action) {
+                MrPane::List => MrPane::Panel { scroll: 0 },
+                pane => pane,
+            };
             vec![]
         }
         MrPane::Thread { index, scroll } => {
@@ -472,23 +483,10 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
         let limit = state.gitlab.merged_limit.max(MERGED_PAGE) + MERGED_PAGE;
         return fetch_merged(state, limit);
     }
-    if action == Action::Right {
-        let Some(mr) = state.gitlab.selected() else {
-            return vec![];
-        };
-        let reference = mr.reference();
-        let notice = match state.gitlab.detail(&mr.id) {
-            Some(DetailState::Ready(detail)) if !detail.threads.is_empty() => {
-                state.gitlab.pane = MrPane::Threads { cursor: 0 };
-                return vec![];
-            }
-            Some(DetailState::Loading) => Notice::info("Review threads are still loading"),
-            Some(DetailState::Failed(error)) => {
-                Notice::error(format!("Could not load review threads: {error}"))
-            }
-            _ => Notice::info(format!("{reference} has no open review threads")),
-        };
-        state.notice = Some(notice);
+    if matches!(action, Action::Right | Action::Open) {
+        if state.gitlab.selected().is_some() {
+            state.gitlab.pane = MrPane::Panel { scroll: 0 };
+        }
         return vec![];
     }
     let gitlab = &mut state.gitlab;
@@ -508,33 +506,89 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
                 return vec![Cmd::OpenUrl(mr.web_url.clone())];
             }
         }
-        Action::Open => {
-            let Some(mr) = gitlab.selected().map(|mr| mr.id.clone()) else {
-                return vec![];
-            };
-            match state.ticket_of(&mr).cloned() {
-                Some(key) if state.select(&key) => {
-                    state.view = View::Board;
-                    state.mode = Mode::Detail;
-                    state.detail_scroll = 0;
-                    state.detail_pane = MrPane::List;
-                    return fetch_details(state);
-                }
-                Some(key) => {
-                    state.notice = Some(Notice::info(format!(
-                        "{key} is not on the board with the current filters (m, S)"
-                    )));
-                }
-                None => {
-                    state.notice = Some(Notice::info(
-                        "No ticket on the board mentions this merge request",
-                    ));
-                }
-            }
-        }
         _ => {}
     }
     vec![]
+}
+
+/// The selected merge request's ticket, opened on the board.
+fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
+    let Some(mr) = state.gitlab.selected().map(|mr| mr.id.clone()) else {
+        return vec![];
+    };
+    match state.ticket_of(&mr).cloned() {
+        Some(key) if state.select(&key) => {
+            state.view = View::Board;
+            state.mode = Mode::Detail;
+            state.detail_scroll = 0;
+            state.detail_pane = MrPane::List;
+            fetch_details(state)
+        }
+        Some(key) => {
+            state.notice = Some(Notice::info(format!(
+                "{key} is not on the board with the current filters (m, S)"
+            )));
+            vec![]
+        }
+        None => {
+            state.notice = Some(Notice::info(
+                "No ticket on the board mentions this merge request",
+            ));
+            vec![]
+        }
+    }
+}
+
+/// The side panel focused: scrolling, into the threads, or back to the list.
+fn panel_pane(state: &mut State, scroll: u16, action: Action) -> MrPane {
+    let detail = state
+        .gitlab
+        .selected()
+        .and_then(|mr| state.gitlab.detail(&mr.id).map(|d| (mr.reference(), d)));
+    // Upper bound on the panel's rows; the view clamps what it draws.
+    let max = match &detail {
+        Some((_, DetailState::Ready(d))) => {
+            d.description.lines().count() * 2
+                + d.threads
+                    .iter()
+                    .map(|t| t.body.lines().count().min(6) + 2)
+                    .sum::<usize>()
+                + 40
+        }
+        _ => 40,
+    };
+    let max = u16::try_from(max).unwrap_or(u16::MAX);
+    let scroll = match action {
+        Action::Down => scroll.saturating_add(1),
+        Action::Up => scroll.saturating_sub(1),
+        Action::HalfPageDown => scroll.saturating_add(DETAIL_PAGE),
+        Action::HalfPageUp => scroll.saturating_sub(DETAIL_PAGE),
+        Action::Top => 0,
+        Action::Bottom => max,
+        Action::Left | Action::Back | Action::Quit => return MrPane::List,
+        Action::Right | Action::Open => {
+            let notice = match detail {
+                Some((_, DetailState::Ready(d))) if !d.threads.is_empty() => {
+                    return MrPane::Threads { cursor: 0 };
+                }
+                Some((_, DetailState::Loading)) | None => {
+                    Notice::info("Review threads are still loading")
+                }
+                Some((_, DetailState::Failed(error))) => {
+                    Notice::error(format!("Could not load review threads: {error}"))
+                }
+                Some((reference, DetailState::Ready(_))) => {
+                    Notice::info(format!("{reference} has no open review threads"))
+                }
+            };
+            state.notice = Some(notice);
+            scroll
+        }
+        _ => scroll,
+    };
+    MrPane::Panel {
+        scroll: scroll.min(max),
+    }
 }
 
 /// Switches to the Merge requests view with `id` selected, pinning it on
@@ -558,7 +612,7 @@ fn fetch_selected_mr_detail(state: &mut State) -> Vec<Cmd> {
     let Some(mr) = state.gitlab.selected().cloned() else {
         return vec![];
     };
-    if mr.state != MrState::Opened || mr.partial || state.gitlab.details.contains_key(&mr.id) {
+    if mr.partial || state.gitlab.details.contains_key(&mr.id) {
         return vec![];
     }
     state
@@ -1224,10 +1278,14 @@ mod tests {
         update(&mut state, key('j'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
 
-        let cmds = update(
+        // Enter focuses the side panel; t goes to the ticket.
+        update(
             &mut state,
             Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         );
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
+        let cmds = update(&mut state, key('t'));
         assert_eq!(state.view, View::Board);
         assert_eq!(state.mode, Mode::Detail);
         assert_eq!(selected(&state), Some("KAN-3"));
@@ -1376,16 +1434,25 @@ mod tests {
         let id = MrId::new("group/api", 4);
         let updated = state.gitlab.mrs[&id].updated_at;
 
-        // While the threads load, l explains instead of moving.
+        // l focuses the panel; while the threads load, l again explains.
         update(&mut state, key('l'));
-        assert_eq!(state.gitlab.pane, MrPane::List);
+        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
+        update(&mut state, key('l'));
+        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
         assert!(state.notice.is_some());
+        update(&mut state, key('j'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel { scroll: 1 },
+            "j scrolls the panel"
+        );
 
         state.gitlab.details.insert(
             id,
             (
                 updated,
                 DetailState::Ready(MrDetail {
+                    description: String::new(),
                     threads: vec![thread("Ada", 2), thread("Grace", 0)],
                     failed_jobs: vec![],
                 }),
@@ -1424,6 +1491,8 @@ mod tests {
 
         update(&mut state, key('h'));
         assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 0 });
+        update(&mut state, key('q'));
+        assert_eq!(state.gitlab.pane, MrPane::Panel { scroll: 0 });
         update(&mut state, key('q'));
         assert_eq!(state.gitlab.pane, MrPane::List);
         assert!(!state.quit, "q steps back out of a pane first");
@@ -1597,6 +1666,7 @@ mod tests {
             (
                 updated,
                 DetailState::Ready(MrDetail {
+                    description: String::new(),
                     threads: vec![thread("Ada"), thread("Grace")],
                     failed_jobs: vec![],
                 }),

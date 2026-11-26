@@ -246,6 +246,8 @@ pub const MERGED_PAGE: usize = 5;
 pub enum MrPane {
     #[default]
     List,
+    /// The side panel has focus and scrolls by `scroll` rows.
+    Panel { scroll: u16 },
     /// Picking one of the selected merge request's open review threads.
     Threads { cursor: usize },
     /// One thread opened with all its replies.

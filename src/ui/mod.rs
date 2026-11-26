@@ -16,6 +16,9 @@ use crate::app::state::{Mode, State, View};
 
 pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
+/// From this width on, an opened ticket shows next to the board.
+const SIDE_PANEL_MIN_WIDTH: u16 = 120;
+
 pub fn view(frame: &mut Frame, state: &State) {
     let [title, main, status] = Layout::vertical([
         Constraint::Length(titlebar::HEIGHT),
@@ -52,15 +55,26 @@ fn board_view(
 ) -> Option<ratatui::layout::Rect> {
     match (state.mode, state.selected_issue()) {
         (Mode::Detail, Some(issue)) => {
+            // A side panel next to the board, like the Merge requests view;
+            // too narrow for both and the ticket takes the whole width.
+            let (board_area, panel) = if main.width >= SIDE_PANEL_MIN_WIDTH {
+                let [board_area, panel] =
+                    Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                        .areas(main);
+                (Some(board_area), panel)
+            } else {
+                (None, main)
+            };
+            let anchor = board_area.and_then(|area| board::render(frame, area, state));
             detail::render(
                 frame,
-                main,
+                panel,
                 issue,
                 &linked(state, issue),
                 (state.detail_scroll, state.detail_pane),
                 true,
             );
-            None
+            anchor
         }
         _ if state.preview => {
             let [board_area, preview_area] =
@@ -230,6 +244,8 @@ mod tests {
             (
                 export.updated_at,
                 crate::app::state::DetailState::Ready(MrDetail {
+                    description: "Adds a **CSV** export.\n\n```sql\nselect * from invoices;\n```"
+                        .into(),
                     threads: vec![ReviewThread {
                         author: "Ada".into(),
                         location: Some("app/Export.php:41".into()),
@@ -373,6 +389,21 @@ mod tests {
             scroll: 0,
         };
         assert_snapshot!(render(&state, 130, 16));
+    }
+
+    #[test]
+    fn merge_request_panel_focused_shows_the_description() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.pane = crate::app::state::MrPane::Panel { scroll: 0 };
+        assert_snapshot!(render(&state, 130, 26));
+    }
+
+    #[test]
+    fn opened_ticket_shows_next_to_the_board_on_wide_screens() {
+        let mut state = with_merge_requests(state());
+        state.mode = Mode::Detail;
+        assert_snapshot!(render(&state, 140, 20));
     }
 
     #[test]

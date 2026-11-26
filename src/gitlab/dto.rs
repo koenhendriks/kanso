@@ -150,6 +150,7 @@ pub struct DetailProject {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetailMr {
+    pub description: Option<String>,
     #[serde(default)]
     pub discussions: Nodes<Discussion>,
     pub head_pipeline: Option<DetailPipeline>,

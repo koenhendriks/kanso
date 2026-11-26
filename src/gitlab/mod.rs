@@ -65,6 +65,7 @@ const DETAIL: &str = r#"
 query Detail($path: ID!, $iid: String!) {
   project(fullPath: $path) {
     mergeRequest(iid: $iid) {
+      description
       discussions(first: 100) {
         nodes {
           resolvable resolved
@@ -266,6 +267,7 @@ pub async fn fetch_detail(
         })
         .collect();
     Ok(MrDetail {
+        description: raw.description.unwrap_or_default(),
         threads,
         failed_jobs,
     })
