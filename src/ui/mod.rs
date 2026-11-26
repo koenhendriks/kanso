@@ -298,6 +298,13 @@ mod tests {
     }
 
     #[test]
+    fn merge_requests_view_shows_selected_detail_side_by_side() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        assert_snapshot!(render(&state, 130, 18));
+    }
+
+    #[test]
     fn empty_board_before_first_sync() {
         let mut state = State::new(Scope::Mine);
         state.sync.in_flight = true;

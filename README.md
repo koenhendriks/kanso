@@ -66,8 +66,8 @@ With GitLab connected (the setup asks once; it prefills the host from your repo'
 A ticket's merge requests come from two places: Jira's development panel (the GitLab for Jira integration), and branches or titles that mention the ticket key. Merge requests Jira links in projects Kanso does not watch are fetched as well.
 
 - The ticket detail lists each merge request with its open review threads (file and line) and failed jobs.
-- `O` opens the ticket's merge request in the browser.
-- Alt+2 lists your open merge requests and the ones waiting for your review; `⏎` jumps to the ticket, `o` opens the merge request.
+- `O`, or "Open merge request" in the `Enter` menu, shows the merge request in the Merge requests view (Alt+2). A merge request that is not yours or waiting for your review is pinned on top of the list.
+- The Merge requests view lists your open merge requests and the ones waiting for your review, with a detail pane for the selected one: pipeline, approvals and who gave them, reviewers, open review threads and failed jobs. `⏎` jumps to the ticket, `o` opens the merge request in the browser.
 - `c` starts Claude on the merge request's branch and puts the review threads and failed jobs in its context.
 
 GitLab is polled every 30 seconds, every 10 while a pipeline you are watching runs.
@@ -92,7 +92,8 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `r` | refresh now |
 | `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
-| `o` / `O` | open the ticket / its merge request in the browser |
+| `o` | open the ticket in the browser |
+| `O` | show the ticket's merge request in the Merge requests view |
 | `q`, `Ctrl-c` | quit |
 
 ## Claude Code sessions

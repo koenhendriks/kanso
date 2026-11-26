@@ -211,6 +211,9 @@ pub struct GitlabState {
     pub warnings: Vec<String>,
     /// Selected row in the Merge requests view.
     pub cursor: usize,
+    /// A merge request opened from a ticket. Listed on top of the Merge
+    /// requests view when it is not one of mine or waiting for my review.
+    pub pinned: Option<(MrId, IssueKey)>,
 }
 
 impl GitlabState {
@@ -231,10 +234,30 @@ impl GitlabState {
         (authored, reviews)
     }
 
-    /// The row selected in the Merge requests view, in display order.
-    pub fn selected(&self) -> Option<&MergeRequest> {
+    /// The Merge requests view's sections, in display order.
+    pub fn sections(&self) -> Vec<(String, Vec<&MergeRequest>)> {
         let (authored, reviews) = self.my_lists();
-        authored.into_iter().chain(reviews).nth(self.cursor)
+        let mut sections = Vec::new();
+        if let Some((id, key)) = &self.pinned
+            && !authored.iter().chain(&reviews).any(|mr| mr.id == *id)
+            && let Some(mr) = self.get(id)
+        {
+            sections.push((format!("Opened from {key}"), vec![mr]));
+        }
+        sections.push(("My merge requests".to_owned(), authored));
+        sections.push(("Waiting for my review".to_owned(), reviews));
+        sections
+    }
+
+    pub fn rows(&self) -> Vec<&MergeRequest> {
+        self.sections()
+            .into_iter()
+            .flat_map(|(_, mrs)| mrs)
+            .collect()
+    }
+
+    pub fn selected(&self) -> Option<&MergeRequest> {
+        self.rows().get(self.cursor).copied()
     }
 
     pub fn detail(&self, id: &MrId) -> Option<&DetailState> {
@@ -471,10 +494,7 @@ impl State {
         gitlab
             .details
             .retain(|id, (updated, _)| mrs.get(id).is_some_and(|mr| mr.updated_at == *updated));
-        let count = {
-            let (authored, reviews) = gitlab.my_lists();
-            authored.len() + reviews.len()
-        };
+        let count = gitlab.rows().len();
         gitlab.cursor = gitlab.cursor.min(count.saturating_sub(1));
         self.relink();
     }

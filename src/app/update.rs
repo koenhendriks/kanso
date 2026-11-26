@@ -6,7 +6,7 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::state::{DetailState, LaneKind, Loadable, Modal, Mode, Notice, State, View};
 use crate::claude::Intent;
 use crate::domain::Scope;
-use crate::domain::{MergeRequest, MrState};
+use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
@@ -119,6 +119,9 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         if let Some(view) = View::from_number(number) {
             state.view = view;
         }
+        if state.view == View::MergeRequests {
+            return fetch_selected_mr_detail(state);
+        }
         return vec![];
     }
     if state.view == View::MergeRequests {
@@ -130,12 +133,12 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (_, Action::Claude) => return launch::start(state, Intent::Claude { resume: false }),
         (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly),
         (_, Action::OpenMr) => {
-            let url = state
-                .board
-                .selected_key()
-                .and_then(|key| state.linked_mrs(key).first().map(|mr| mr.web_url.clone()));
-            return match url {
-                Some(url) => vec![Cmd::OpenUrl(url)],
+            let first = state.board.selected_key().and_then(|key| {
+                let id = state.linked_mrs(key).first()?.id.clone();
+                Some((key.clone(), id))
+            });
+            return match first {
+                Some((key, id)) => show_mr(state, &key, id),
                 None => {
                     state.notice = Some(Notice::info("This ticket has no merge request"));
                     vec![]
@@ -264,19 +267,20 @@ pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
 }
 
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
-    let count = {
-        let (authored, reviews) = state.gitlab.my_lists();
-        authored.len() + reviews.len()
-    };
-    let last = count.saturating_sub(1);
+    let last = state.gitlab.rows().len().saturating_sub(1);
     let gitlab = &mut state.gitlab;
     match action {
         Action::Quit => state.quit = true,
         Action::Refresh => return vec![Cmd::Refresh],
-        Action::Down => gitlab.cursor = (gitlab.cursor + 1).min(last),
-        Action::Up => gitlab.cursor = gitlab.cursor.saturating_sub(1),
-        Action::Top => gitlab.cursor = 0,
-        Action::Bottom => gitlab.cursor = last,
+        Action::Down | Action::Up | Action::Top | Action::Bottom => {
+            gitlab.cursor = match action {
+                Action::Down => (gitlab.cursor + 1).min(last),
+                Action::Up => gitlab.cursor.saturating_sub(1),
+                Action::Top => 0,
+                _ => last,
+            };
+            return fetch_selected_mr_detail(state);
+        }
         Action::OpenInBrowser => {
             if let Some(mr) = gitlab.selected() {
                 return vec![Cmd::OpenUrl(mr.web_url.clone())];
@@ -308,6 +312,36 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
         _ => {}
     }
     vec![]
+}
+
+/// Switches to the Merge requests view with `id` selected, pinning it on
+/// top when it is not in my own lists (e.g. a teammate's).
+pub(super) fn show_mr(state: &mut State, ticket: &IssueKey, id: MrId) -> Vec<Cmd> {
+    state.gitlab.pinned = Some((id.clone(), ticket.clone()));
+    state.gitlab.cursor = state
+        .gitlab
+        .rows()
+        .iter()
+        .position(|mr| mr.id == id)
+        .unwrap_or(0);
+    state.view = View::MergeRequests;
+    fetch_selected_mr_detail(state)
+}
+
+/// Review threads and failed jobs for the merge request selected in the
+/// Merge requests view, unless already loaded.
+fn fetch_selected_mr_detail(state: &mut State) -> Vec<Cmd> {
+    let Some(mr) = state.gitlab.selected().cloned() else {
+        return vec![];
+    };
+    if mr.state != MrState::Opened || mr.partial || state.gitlab.details.contains_key(&mr.id) {
+        return vec![];
+    }
+    state
+        .gitlab
+        .details
+        .insert(mr.id.clone(), (mr.updated_at, DetailState::Loading));
+    vec![Cmd::FetchMrDetail(Box::new(mr))]
 }
 
 fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
@@ -973,6 +1007,78 @@ mod tests {
         assert_eq!(state.view, View::Board);
         assert_eq!(state.mode, Mode::Detail);
         assert_eq!(selected(&state), Some("KAN-3"));
-        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(_)]));
+        assert!(
+            cmds.is_empty(),
+            "threads were already requested when the merge request was selected"
+        );
+        assert!(
+            state
+                .gitlab
+                .details
+                .contains_key(&MrId::new("group/api", 9))
+        );
+    }
+
+    #[test]
+    fn open_merge_request_shows_it_in_the_merge_requests_view() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let mut teammate = mr(55, "KAN-1-export", "Export by a teammate");
+        teammate.authored_by_me = false;
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-2-fix", "Mine"), teammate]),
+        );
+
+        let cmds = update(&mut state, key('O'));
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(55));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 55));
+        let titles: Vec<String> = state
+            .gitlab
+            .sections()
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Opened from KAN-1",
+                "My merge requests",
+                "Waiting for my review"
+            ],
+            "a merge request that is not mine is pinned on top"
+        );
+        let cmds = update(&mut state, key('j'));
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(4));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 4));
+    }
+
+    #[test]
+    fn menu_item_opens_my_own_merge_request_in_place() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                mr(4, "KAN-2-fix", "Other"),
+                mr(9, "KAN-1-export", "Export"),
+            ]),
+        );
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        update(&mut state, key('O'));
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(state.modal, None);
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
+        assert_eq!(
+            state.gitlab.sections().len(),
+            2,
+            "no pinned section for my own"
+        );
     }
 }

@@ -195,11 +195,10 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             .get(&key)
             .map(|issue| vec![Cmd::OpenUrl(issue.url.clone())])
             .unwrap_or_default(),
-        MenuAction::OpenMr => state
-            .linked_mrs(&key)
-            .first()
-            .map(|mr| vec![Cmd::OpenUrl(mr.web_url.clone())])
-            .unwrap_or_default(),
+        MenuAction::OpenMr => match state.linked_mrs(&key).first().map(|mr| mr.id.clone()) {
+            Some(id) => super::update::show_mr(state, &key, id),
+            None => vec![],
+        },
         MenuAction::MoveTo => vec![],
     }
 }
@@ -211,12 +210,12 @@ fn choose_in_submenu(state: &mut State) -> Vec<Cmd> {
     let key = menu.key.clone();
     match menu.submenu {
         Some(Submenu::Mrs { cursor }) => {
-            let url = state
-                .linked_mrs(&key)
-                .get(cursor)
-                .map(|mr| mr.web_url.clone());
+            let id = state.linked_mrs(&key).get(cursor).map(|mr| mr.id.clone());
             state.modal = None;
-            url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default()
+            match id {
+                Some(id) => super::update::show_mr(state, &key, id),
+                None => vec![],
+            }
         }
         Some(Submenu::Move { cursor }) => {
             let Loadable::Ready(targets) = state.move_targets(&key) else {

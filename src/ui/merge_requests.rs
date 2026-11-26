@@ -2,11 +2,11 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme};
-use crate::app::state::State;
-use crate::domain::MergeRequest;
+use crate::app::state::{DetailState, State};
+use crate::domain::{MergeRequest, MrState};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let gitlab = &state.gitlab;
@@ -17,7 +17,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         render_message(frame, area, &message);
         return;
     }
-    if gitlab.mrs.is_empty() {
+    if gitlab.rows().is_empty() {
         let message = if gitlab.sync.in_flight {
             "Loading merge requests…"
         } else {
@@ -27,14 +27,23 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         return;
     }
 
-    let (authored, reviews) = gitlab.my_lists();
+    let [list_area, detail_area] = if area.width >= 120 {
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area)
+    } else {
+        Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area)
+    };
+    render_list(frame, list_area, state);
+    if let Some(mr) = gitlab.selected() {
+        render_detail(frame, detail_area, state, mr);
+    }
+}
+
+fn render_list(frame: &mut Frame, area: Rect, state: &State) {
+    let gitlab = &state.gitlab;
     let mut lines: Vec<Line> = Vec::new();
     let mut selected_line = 0;
     let mut index = 0;
-    for (title, list) in [
-        ("My merge requests", &authored),
-        ("Waiting for my review", &reviews),
-    ] {
+    for (title, list) in gitlab.sections() {
         if !lines.is_empty() {
             lines.push(Line::default());
         }
@@ -45,7 +54,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         if list.is_empty() {
             lines.push(Line::styled("   none", theme::muted()));
         }
-        for mr in list.iter() {
+        for mr in list {
             let selected = index == gitlab.cursor;
             if selected {
                 selected_line = lines.len();
@@ -58,6 +67,117 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let height = usize::from(area.height);
     let offset = selected_line.saturating_sub(height.saturating_sub(2));
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+}
+
+/// Everything about the selected merge request: status, who approved and
+/// reviews it, its ticket, and the open review threads and failed jobs.
+fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest) {
+    let current = theme::current();
+    let mut lines = vec![Line::styled(mr.title.clone(), theme::bold())];
+    let mut badge = vec![Span::raw("")];
+    badge.extend(mr::badge(mr));
+    lines.push(Line::from(badge));
+    lines.push(Line::default());
+
+    let fact = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!("{label:<11}"), theme::muted()),
+            Span::raw(value),
+        ])
+    };
+    lines.push(fact("Branch", mr.source_branch.clone()));
+    if !mr.partial {
+        lines.push(fact("Author", mr.author.name.clone()));
+        if !mr.reviewers.is_empty() {
+            let names: Vec<&str> = mr.reviewers.iter().map(|r| r.name.as_str()).collect();
+            lines.push(fact("Reviewers", names.join(", ")));
+        }
+    }
+    if mr.state == MrState::Opened && !mr.partial {
+        if let Some(pipeline) = mr.pipeline {
+            lines.push(fact("Pipeline", pipeline.label().to_owned()));
+        }
+        if let Some((given, required)) = mr.approvals() {
+            let by = if mr.approved_by.is_empty() {
+                String::new()
+            } else {
+                format!(" by {}", mr.approved_by.join(", "))
+            };
+            lines.push(fact("Approvals", format!("{given}/{required}{by}")));
+        }
+        if !mr.merge_status.is_empty() {
+            lines.push(fact("Status", mr.merge_status.replace('_', " ")));
+        }
+    }
+    if let Some(key) = state.ticket_of(&mr.id) {
+        let summary = state
+            .issues
+            .get(key)
+            .map(|i| format!("{key}  {}", i.summary))
+            .unwrap_or_else(|| key.to_string());
+        lines.push(fact("Ticket", summary));
+    }
+    lines.push(Line::styled(mr.web_url.clone(), theme::muted()));
+
+    if mr.partial {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            "Only known from Jira's development panel; GitLab has not provided its details.",
+            theme::muted(),
+        ));
+    } else if mr.state == MrState::Opened {
+        lines.push(Line::default());
+        match state.gitlab.detail(&mr.id) {
+            None | Some(DetailState::Loading) => {
+                lines.push(Line::styled("Loading review threads…", theme::muted()));
+            }
+            Some(DetailState::Failed(error)) => lines.push(Line::styled(
+                format!("Could not load review threads: {error}"),
+                Style::new().fg(current.red),
+            )),
+            Some(DetailState::Ready(detail)) => {
+                let heading = format!("Open threads ({})", detail.threads.len());
+                lines.push(Line::styled(heading, theme::bold().fg(current.accent)));
+                for thread in &detail.threads {
+                    let mut head = vec![
+                        Span::styled("✎ ", Style::new().fg(current.accent)),
+                        Span::styled(thread.author.clone(), theme::bold()),
+                    ];
+                    if let Some(location) = &thread.location {
+                        head.push(Span::styled(format!("  {location}"), theme::muted()));
+                    }
+                    lines.push(Line::from(head));
+                    for body_line in thread.body.lines().take(6) {
+                        lines.push(Line::raw(format!("  {body_line}")));
+                    }
+                }
+                if !detail.failed_jobs.is_empty() {
+                    lines.push(Line::default());
+                    lines.push(Line::styled("Failed jobs", theme::bold().fg(current.red)));
+                    for job in &detail.failed_jobs {
+                        lines.push(Line::from(vec![
+                            Span::styled("✗ ", Style::new().fg(current.red)),
+                            Span::raw(format!("{} ({})", job.name, job.stage)),
+                        ]));
+                    }
+                }
+            }
+        }
+    }
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border())
+        .title(Line::styled(
+            format!(" {} {} ", mr.project, mr.reference()),
+            theme::bold(),
+        ));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        area,
+    );
 }
 
 fn row(state: &State, mr: &MergeRequest, selected: bool) -> Line<'static> {
