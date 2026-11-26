@@ -696,6 +696,8 @@ Status: done. Differences from the steps below: scope cycles Mine + unassigned /
 
 ### M5: Settings UI, notifications, polish
 
+Status: done. Differences from the steps below: the settings screen is a view (Alt+3) next to the first-run wizard, not the wizard itself; its discovery picker is the board (Jira's board list), and the team, GitLab projects and repos are still typed or added from `c`. Saved settings that Kanso sets up at start (sites, tokens, board, sync intervals, colors) apply after a restart instead of being broadcast to the running clients; the rest apply right away. A token typed there goes to the keyring. "Reviews" is a section of the Merge requests view. The theme follows Omarchy or the terminal rather than a light/dark switch; ASCII mode is `ui.ascii`.
+
 1. Settings screen with `toml_edit` round-trip tests (comments preserved), test-connection buttons, discovery pickers.
 2. First-run onboarding wizard.
 3. `keyring` and `cmd` secret sources.

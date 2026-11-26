@@ -9,9 +9,8 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 - Milestone 1, read-only Jira board with local cache: done
 - Milestone 2, Claude Code launcher with git worktrees: done
 - Milestone 3, GitLab merge requests: done
-- Ticket status changes from the board (part of milestone 4): done
 - Milestone 4, search, Jira comments and in-app chat with Claude: done
-- Milestone 5: notifications, `kanso doctor`, keyring tokens and the settings screen are in; next a configurable keymap and packaging
+- Milestone 5, settings screen, notifications, `kanso doctor`, keyring tokens, configurable keys, ASCII mode and packaging: done
 
 ## Getting started
 

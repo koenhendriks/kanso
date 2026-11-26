@@ -15,6 +15,9 @@ optdepends=(
 )
 provides=('kanso')
 conflicts=('kanso')
+# makepkg's LTO turns the bundled C libraries (oniguruma) into bitcode the
+# Rust link cannot resolve.
+options=('!lto')
 source=("kanso::git+$url.git")
 sha256sums=('SKIP')
 
