@@ -1,0 +1,175 @@
+//! What `c` (and `C`) starts Claude for, on whatever screen it is pressed.
+//!
+//! Every view, pane or panel row that shows something Claude could work on
+//! must be covered by `current`: a new screen gets a branch here, and a new
+//! kind of work gets its own prompt file (see `claude::prompt`).
+
+use super::state::{DetailState, Loadable, Mode, MrPane, PanelRow, ReviewItem, State, View};
+use crate::claude::prompt::PromptKind;
+use crate::claude::task::{JobLog, Subject, Task};
+use crate::domain::link::ticket_keys;
+use crate::domain::{Issue, IssueKey, MergeRequest};
+
+/// The task for the focused thing: the ticket on the board or in the
+/// detail, the selected merge request, or the review thread or failed job
+/// picked in either.
+pub fn current(state: &State) -> Result<Task, String> {
+    match state.view {
+        View::MergeRequests => {
+            let gitlab = &state.gitlab;
+            let mr = gitlab.selected().ok_or("No merge request selected")?;
+            let items = gitlab.selected_items();
+            let item = match gitlab.pane {
+                MrPane::List => None,
+                MrPane::Panel { cursor, .. } => match gitlab.panel_rows().get(cursor) {
+                    Some(PanelRow::Item(index)) => items.get(*index).copied(),
+                    _ => None,
+                },
+                MrPane::Threads { cursor } => items.get(cursor).copied(),
+                MrPane::Thread { index, .. } | MrPane::Job { index, .. } => {
+                    items.get(index).copied()
+                }
+            };
+            Ok(merge_request(state, mr, item))
+        }
+        View::Board => {
+            let key = state.selected_key().ok_or("No ticket selected")?;
+            if state.mode == Mode::Detail {
+                let items = state.ticket_items(key);
+                let item = match state.detail_pane {
+                    MrPane::Threads { cursor } => items.get(cursor).copied(),
+                    MrPane::Thread { index, .. } | MrPane::Job { index, .. } => {
+                        items.get(index).copied()
+                    }
+                    MrPane::List | MrPane::Panel { .. } => None,
+                };
+                if let Some(item) = item {
+                    let mr = match item {
+                        ReviewItem::Thread(mr, _) | ReviewItem::Job(mr, _) => mr,
+                    };
+                    return Ok(merge_request(state, mr, Some(item)));
+                }
+            }
+            ticket(state, key)
+        }
+    }
+}
+
+pub fn ticket(state: &State, key: &IssueKey) -> Result<Task, String> {
+    let issue = state
+        .issue(key)
+        .ok_or_else(|| format!("{key} is still loading"))?;
+    Ok(Task {
+        key: key.clone(),
+        label: key.0.clone(),
+        kind: PromptKind::Ticket,
+        vars: ticket_vars(Some(issue))
+            .into_iter()
+            .chain(pairs([("url", issue.url.clone())]))
+            .collect(),
+        subject: Subject::Ticket {
+            issue: Box::new(issue.clone()),
+            mrs: state.linked_mrs(key).into_iter().cloned().collect(),
+        },
+        prompt: None,
+    })
+}
+
+/// Reviewing someone else's merge request, picking up feedback on my own,
+/// or the one thread or failed job `item` points at.
+fn merge_request(state: &State, mr: &MergeRequest, item: Option<ReviewItem>) -> Task {
+    let ticket = state
+        .ticket_of(&mr.id)
+        .and_then(|key| state.issue(key))
+        .or_else(|| ticket_keys(mr).iter().find_map(|key| state.issue(key)));
+    let detail = match state.gitlab.detail(&mr.id) {
+        Some(DetailState::Ready(detail)) => Some(detail.clone()),
+        _ => None,
+    };
+    let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
+    let short = format!("{project}{}", mr.reference());
+    let mut vars = ticket_vars(ticket);
+    vars.extend(pairs([
+        ("mr", format!("{}{}", mr.project, mr.reference())),
+        ("title", mr.title.clone()),
+        ("author", mr.author.name.clone()),
+        ("branch", mr.source_branch.clone()),
+        ("url", mr.web_url.clone()),
+    ]));
+    let mine = mr.authored_by_me;
+    let mut job_log = None;
+    let (kind, label) = match item {
+        None if mine => (PromptKind::Feedback, format!("feedback {short}")),
+        None => (PromptKind::Review, format!("review {short}")),
+        Some(ReviewItem::Thread(_, thread)) => {
+            vars.extend(pairs([
+                ("thread_author", thread.author.clone()),
+                (
+                    "thread_location",
+                    thread
+                        .location
+                        .clone()
+                        .unwrap_or_else(|| "the merge request".to_owned()),
+                ),
+                ("thread", thread.body.trim().to_owned()),
+            ]));
+            let kind = if mine {
+                PromptKind::ThreadFeedback
+            } else {
+                PromptKind::ThreadReview
+            };
+            (kind, format!("thread {short}"))
+        }
+        Some(ReviewItem::Job(_, job)) => {
+            vars.extend(pairs([
+                ("job", job.name.clone()),
+                ("stage", job.stage.clone()),
+                ("job_url", job.web_url.clone().unwrap_or_default()),
+            ]));
+            let lines = job.id.and_then(|id| match state.gitlab.job_logs.get(&id) {
+                Some(Loadable::Ready(lines)) => Some(lines.clone()),
+                _ => None,
+            });
+            job_log = Some(JobLog {
+                id: job.id,
+                name: job.name.clone(),
+                lines,
+            });
+            (PromptKind::FailedJob, format!("fix {} {short}", job.name))
+        }
+    };
+    Task {
+        key: IssueKey(mr.id.0.clone()),
+        label,
+        kind,
+        vars,
+        subject: Subject::MergeRequest {
+            mr: Box::new(mr.clone()),
+            detail,
+            ticket: ticket.cloned().map(Box::new),
+            job: job_log,
+        },
+        prompt: None,
+    }
+}
+
+/// Empty without a ticket, so `{key}` in a prompt never shows up raw.
+fn ticket_vars(issue: Option<&Issue>) -> Vec<(String, String)> {
+    pairs([
+        ("key", issue.map(|i| i.key.0.clone()).unwrap_or_default()),
+        (
+            "summary",
+            issue.map(|i| i.summary.clone()).unwrap_or_default(),
+        ),
+        (
+            "ticket_url",
+            issue.map(|i| i.url.clone()).unwrap_or_default(),
+        ),
+    ])
+}
+
+fn pairs<const N: usize>(vars: [(&str, String); N]) -> Vec<(String, String)> {
+    vars.into_iter()
+        .map(|(name, value)| (name.to_owned(), value))
+        .collect()
+}

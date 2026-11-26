@@ -33,6 +33,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Actions(_))) {
                 return menu::key(state, key);
             }
+            if matches!(state.modal, Some(Modal::Prompt { .. })) {
+                return launch::prompt_key(state, key);
+            }
             if state.modal.is_some() {
                 return keymap::modal_action(key)
                     .map(|action| launch::modal_key(state, action))
@@ -47,6 +50,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if let Some(Modal::AddRepo { input, error, .. }) = &mut state.modal {
                 crate::ui::input::paste(&mut input.0, &text);
                 *error = None;
+                state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::Prompt { .. })) {
+                launch::prompt_paste(state, &text);
                 state.dirty = true;
             }
             vec![]
@@ -157,6 +164,10 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             launch::event(state, event)
         }
+        Msg::PromptLoaded { task, text } => {
+            state.dirty = true;
+            launch::prompt_loaded(state, task, text)
+        }
         Msg::Error(error) => {
             state.notice = Some(Notice::error(error));
             state.dirty = true;
@@ -190,6 +201,12 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         return vec![];
     }
+    // Claude works on whatever is focused, in every view (see claude_task).
+    match action {
+        Action::Claude => return launch::start(state, Intent::Claude { resume: false }, false),
+        Action::ClaudeEdit => return launch::start(state, Intent::Claude { resume: false }, true),
+        _ => {}
+    }
     if state.view == View::MergeRequests {
         return mr_view(state, action);
     }
@@ -201,8 +218,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     match (state.mode, action) {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
-        (_, Action::Claude) => return launch::start(state, Intent::Claude { resume: false }),
-        (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly),
+        (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly, false),
         (_, Action::OpenMr) => {
             let first = state.selected_key().and_then(|key| {
                 let id = state.linked_mrs(key).first()?.id.clone();
@@ -882,6 +898,7 @@ mod tests {
 
     use super::*;
     use crate::app::state::LaneKind;
+    use crate::claude::prompt::PromptKind;
     use crate::domain::board::tests::{issue, layout};
     use crate::domain::{Issue, IssueKey, Me, Person, Scope, Sprint};
     use crate::jira::JiraSnapshot;
@@ -2106,5 +2123,145 @@ mod tests {
             update(&mut state, enter()).is_empty(),
             "a loaded log is not fetched again"
         );
+    }
+
+    /// The task `c` would start, without starting it.
+    fn claude_for(state: &State) -> (PromptKind, String) {
+        let task = super::super::claude_task::current(state).expect("a task");
+        (task.kind, task.label)
+    }
+
+    fn var<'a>(task: &'a crate::claude::task::Task, name: &str) -> &'a str {
+        task.vars
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or("", |(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn c_starts_claude_for_whatever_is_focused() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{FailedJob, MrDetail, ReviewThread};
+
+        let mut state = kan_board();
+        let mine = mr(4, "KAN-1-export", "Export");
+        let mut theirs = mr(9, "KAN-2-fix", "Fix");
+        theirs.authored_by_me = false;
+        theirs.review_requested = true;
+        update(&mut state, gitlab_snapshot(vec![mine, theirs]));
+        assert_eq!(claude_for(&state), (PromptKind::Ticket, "KAN-1".to_owned()));
+
+        update(&mut state, alt('2'));
+        assert_eq!(
+            claude_for(&state),
+            (PromptKind::Feedback, "feedback api!4".to_owned()),
+            "my own merge request: pick up its feedback"
+        );
+        update(&mut state, key('j'));
+        assert_eq!(
+            claude_for(&state),
+            (PromptKind::Review, "review api!9".to_owned())
+        );
+
+        let id = MrId::new("group/api", 9);
+        let updated = state.gitlab.mrs[&id].updated_at;
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    description: String::new(),
+                    threads: vec![ReviewThread {
+                        author: "Ada".into(),
+                        location: Some("app/Fix.php:3".into()),
+                        body: "Off by one?".into(),
+                        created_at: None,
+                        replies: vec![],
+                    }],
+                    failed_jobs: vec![FailedJob {
+                        id: Some(77),
+                        name: "phpunit".into(),
+                        stage: "test".into(),
+                        web_url: None,
+                    }],
+                }),
+            ),
+        );
+        update(&mut state, key('t'));
+        update(&mut state, key('j'));
+        let task = super::super::claude_task::current(&state).unwrap();
+        assert_eq!(task.kind, PromptKind::ThreadReview);
+        assert_eq!(var(&task, "thread"), "Off by one?");
+        assert_eq!(var(&task, "thread_location"), "app/Fix.php:3");
+        assert_eq!(var(&task, "key"), "KAN-2", "the ticket comes along");
+        assert!(!task.resumable(), "a thread starts a fresh session");
+
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        assert_eq!(
+            claude_for(&state),
+            (PromptKind::FailedJob, "fix phpunit api!9".to_owned())
+        );
+
+        // The same thread from the ticket's detail.
+        update(&mut state, key('\\'));
+        assert_eq!(selected(&state), Some("KAN-2"));
+        assert_eq!(claude_for(&state).0, PromptKind::Ticket);
+        update(&mut state, key('l'));
+        assert_eq!(claude_for(&state).0, PromptKind::ThreadReview);
+    }
+
+    #[test]
+    fn shift_c_opens_the_prompt_for_editing_first() {
+        use crate::config::{RepoConfig, RepoMatch};
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        state.repos = ["shop", "api"]
+            .map(|name| RepoConfig {
+                name: name.into(),
+                path: format!("/code/{name}"),
+                matches: RepoMatch::default(),
+                default: false,
+                strategy: None,
+                post_worktree: vec![],
+            })
+            .into();
+        state.repo_projects.insert("group/api".into(), "api".into());
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        update(&mut state, alt('2'));
+
+        let cmds = update(&mut state, key('C'));
+        let [Cmd::LoadPrompt(task)] = cmds.as_slice() else {
+            panic!("unexpected {cmds:?}");
+        };
+        update(
+            &mut state,
+            Msg::PromptLoaded {
+                task: task.clone(),
+                text: "Pick up the feedback".into(),
+            },
+        );
+        assert!(matches!(state.modal, Some(Modal::Prompt { .. })));
+        update(&mut state, key('c'));
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        update(&mut state, Msg::Paste("Run the tests.".into()));
+        let cmds = update(&mut state, ctrl('s'));
+        match cmds.as_slice() {
+            [Cmd::Launch { task, repo, .. }] => {
+                assert_eq!(repo, "api", "the repo that checks out the project");
+                assert_eq!(
+                    task.prompt.as_deref(),
+                    Some("Pick up the feedbackc\nRun the tests.")
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }

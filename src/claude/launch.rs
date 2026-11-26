@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{ClaudeConfig, LauncherConfig};
-use crate::domain::{Issue, IssueKey};
+use crate::domain::IssueKey;
 
 /// A fully resolved `claude` invocation. Arguments are passed as argv, never
 /// through a shell, so ticket text cannot break or inject into the command.
@@ -52,42 +52,47 @@ impl Launcher {
     }
 }
 
-pub fn spec(
-    config: &ClaudeConfig,
-    issue: &Issue,
-    mode: &SessionMode,
-    context_file: &Path,
-    cwd: &Path,
-) -> LaunchSpec {
-    let mut args = match mode {
+pub struct SpecInput<'a> {
+    pub key: &'a IssueKey,
+    /// Shown by `claude --resume` and as the tmux window name.
+    pub name: &'a str,
+    /// The ticket, exported as `KANSO_TICKET` when there is one.
+    pub ticket: Option<&'a IssueKey>,
+    pub mode: &'a SessionMode,
+    pub context_file: &'a Path,
+    pub cwd: &'a Path,
+    /// The first message of a new session; a resumed one gets none.
+    pub prompt: &'a str,
+}
+
+pub fn spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
+    let mut args = match input.mode {
         SessionMode::New(id) => vec![
             "--session-id".to_owned(),
             id.clone(),
             "--name".to_owned(),
-            issue.key.0.clone(),
+            input.name.to_owned(),
         ],
         SessionMode::Resume(id) => vec!["--resume".to_owned(), id.clone()],
     };
     args.push("--append-system-prompt-file".into());
-    args.push(context_file.to_string_lossy().into_owned());
+    args.push(input.context_file.to_string_lossy().into_owned());
     args.extend(config.extra_args.iter().cloned());
-    if let SessionMode::New(_) = mode {
-        args.push(render_prompt(&config.initial_prompt, issue));
+    if let SessionMode::New(_) = input.mode {
+        args.push(input.prompt.to_owned());
     }
 
     LaunchSpec {
-        key: issue.key.clone(),
+        key: input.key.clone(),
         program: config.binary.clone(),
         args,
-        cwd: cwd.to_owned(),
-        env: vec![("KANSO_TICKET".into(), issue.key.0.clone())],
+        cwd: input.cwd.to_owned(),
+        env: input
+            .ticket
+            .map(|key| ("KANSO_TICKET".to_owned(), key.0.clone()))
+            .into_iter()
+            .collect(),
     }
-}
-
-pub fn render_prompt(template: &str, issue: &Issue) -> String {
-    template
-        .replace("{key}", &issue.key.0)
-        .replace("{summary}", &issue.summary)
 }
 
 #[cfg(test)]
@@ -95,23 +100,30 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::domain::board::tests::issue;
+
+    fn input<'a>(key: &'a IssueKey, mode: &'a SessionMode, prompt: &'a str) -> SpecInput<'a> {
+        SpecInput {
+            key,
+            name: &key.0,
+            ticket: Some(key),
+            mode,
+            context_file: Path::new("/cache/KAN-1/context.md"),
+            cwd: Path::new("/code/api.worktrees/KAN-1"),
+            prompt,
+        }
+    }
 
     #[test]
     fn new_session_argv() {
-        let mut ticket = issue("KAN-1", "1", 0);
-        ticket.summary = "Fix \"quotes\"; rm -rf /".into();
+        let key = IssueKey::from("KAN-1");
         let config = ClaudeConfig {
             extra_args: vec!["--model".into(), "opus".into()],
-            initial_prompt: "Work on {key}: {summary}".into(),
             ..ClaudeConfig::default()
         };
+        let mode = SessionMode::New("uuid-1".into());
         let spec = spec(
             &config,
-            &ticket,
-            &SessionMode::New("uuid-1".into()),
-            Path::new("/cache/KAN-1/context.md"),
-            Path::new("/code/api.worktrees/KAN-1"),
+            input(&key, &mode, "Work on KAN-1: Fix \"quotes\"; rm -rf /"),
         );
         assert_eq!(
             spec.args,
@@ -133,20 +145,16 @@ mod tests {
 
     #[test]
     fn resume_has_no_initial_prompt() {
-        let spec = spec(
-            &ClaudeConfig::default(),
-            &issue("KAN-1", "1", 0),
-            &SessionMode::Resume("uuid-1".into()),
-            Path::new("/ctx.md"),
-            Path::new("/code"),
-        );
+        let key = IssueKey::from("KAN-1");
+        let mode = SessionMode::Resume("uuid-1".into());
+        let spec = spec(&ClaudeConfig::default(), input(&key, &mode, "ignored"));
         assert_eq!(
             spec.args,
             [
                 "--resume",
                 "uuid-1",
                 "--append-system-prompt-file",
-                "/ctx.md"
+                "/cache/KAN-1/context.md"
             ]
         );
     }

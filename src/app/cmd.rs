@@ -8,9 +8,10 @@ use tokio::task::JoinHandle;
 
 use super::msg::{LaunchEvent, Msg};
 use crate::claude::launch::{LaunchSpec, Launcher};
+use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig};
-use crate::domain::{ClaudeSession, Issue};
+use crate::domain::ClaudeSession;
 use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
 use crate::jira::JiraClient;
@@ -25,13 +26,14 @@ pub enum Cmd {
         at: Timestamp,
     },
     Launch {
-        issue: Box<Issue>,
+        task: Box<Task>,
         repo: String,
         intent: Intent,
         previous: Option<Box<ClaudeSession>>,
-        mrs: Vec<MergeRequest>,
     },
     CancelLaunch,
+    /// Renders the task's prompt file for editing before the launch (`C`).
+    LoadPrompt(Box<Task>),
     /// Handled by the app loop itself, which owns the terminal.
     RunForeground(Box<LaunchSpec>),
     SpawnTmux {
@@ -79,6 +81,7 @@ pub struct Executor {
     pub config: Arc<Config>,
     pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
+    pub prompts_dir: PathBuf,
     pub tx: UnboundedSender<Msg>,
     pub launch_task: Option<JoinHandle<()>>,
     pub gitlab: Option<GitlabClient>,
@@ -111,12 +114,19 @@ impl Executor {
                 });
             }
             Cmd::Launch {
-                issue,
+                task,
                 repo,
                 intent,
                 previous,
-                mrs,
-            } => self.launch(*issue, &repo, intent, previous.map(|p| *p), mrs),
+            } => self.launch(*task, &repo, intent, previous.map(|p| *p)),
+            Cmd::LoadPrompt(task) => {
+                let (dir, tx) = (self.prompts_dir.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let template = claude::prompt::load(&dir, task.kind);
+                    let text = claude::prompt::render(&template, &task.vars);
+                    let _ = tx.send(Msg::PromptLoaded { task, text });
+                });
+            }
             Cmd::CancelLaunch => {
                 // kill_on_drop on every child means aborting also stops git.
                 if let Some(task) = self.launch_task.take() {
@@ -292,14 +302,7 @@ impl Executor {
         }
     }
 
-    fn launch(
-        &mut self,
-        issue: Issue,
-        repo: &str,
-        intent: Intent,
-        previous: Option<ClaudeSession>,
-        mrs: Vec<MergeRequest>,
-    ) {
+    fn launch(&mut self, task: Task, repo: &str, intent: Intent, previous: Option<ClaudeSession>) {
         let tx = self.tx.clone();
         let Some(repo) = self.config.repos.iter().find(|r| r.name == repo).cloned() else {
             let _ = tx.send(Msg::Launch(LaunchEvent::Failed(format!(
@@ -308,22 +311,22 @@ impl Executor {
             return;
         };
         let request = claude::Request {
-            issue,
+            task,
             repo,
             worktree: self.config.worktree.clone(),
             claude: self.config.claude.clone(),
             sessions_dir: self.sessions_dir.clone(),
+            prompts_dir: self.prompts_dir.clone(),
             intent,
             previous,
             launcher: Launcher::resolve(self.config.claude.launcher, tmux::in_tmux()),
-            mrs,
             gitlab: self.gitlab.clone(),
         };
         if let Some(task) = self.launch_task.take() {
             task.abort();
         }
         self.launch_task = Some(tokio::spawn(async move {
-            let key = request.issue.key.clone();
+            let key = request.task.key.clone();
             let log_tx = tx.clone();
             let log = move |line: String| {
                 let _ = log_tx.send(Msg::Launch(LaunchEvent::Log(line)));

@@ -423,6 +423,34 @@ mod tests {
     }
 
     #[test]
+    fn prompt_editor_wraps_long_lines_and_shows_its_file() {
+        use crate::app::state::Modal;
+        use crate::app::textarea::TextArea;
+        use crate::claude::prompt::PromptKind;
+        use crate::claude::task::{Subject, Task};
+
+        let mut state = state();
+        let issue = state.issues[&"KAN-1".into()].clone();
+        state.modal = Some(Modal::Prompt {
+            task: Box::new(Task {
+                key: "KAN-1".into(),
+                label: "KAN-1".into(),
+                kind: PromptKind::Ticket,
+                vars: vec![],
+                subject: Subject::Ticket {
+                    issue: Box::new(issue),
+                    mrs: vec![],
+                },
+                prompt: None,
+            }),
+            editor: TextArea::new(
+                "We're working on KAN-1: Allow exporting invoices as CSV. Propose a plan first.\n\nAlso run the tests.",
+            ),
+        });
+        assert_snapshot!(render(&state, 70, 14));
+    }
+
+    #[test]
     fn merge_request_panel_focused_shows_the_description() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;

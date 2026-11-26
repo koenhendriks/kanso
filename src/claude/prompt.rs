@@ -1,0 +1,144 @@
+//! The first message Claude gets, per kind of task. Each kind has a
+//! Markdown file in `<config dir>/prompts/`, written with Kanso's default on
+//! startup when missing, so it can be edited.
+
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptKind {
+    Ticket,
+    /// Someone else's merge request.
+    Review,
+    /// One of my own merge requests.
+    Feedback,
+    ThreadFeedback,
+    ThreadReview,
+    FailedJob,
+}
+
+impl PromptKind {
+    pub const ALL: [Self; 6] = [
+        Self::Ticket,
+        Self::Review,
+        Self::Feedback,
+        Self::ThreadFeedback,
+        Self::ThreadReview,
+        Self::FailedJob,
+    ];
+
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Ticket => "ticket.md",
+            Self::Review => "mr-review.md",
+            Self::Feedback => "mr-feedback.md",
+            Self::ThreadFeedback => "thread-feedback.md",
+            Self::ThreadReview => "thread-review.md",
+            Self::FailedJob => "failed-job.md",
+        }
+    }
+
+    pub fn default_text(self) -> &'static str {
+        match self {
+            Self::Ticket => include_str!("../../prompts/ticket.md"),
+            Self::Review => include_str!("../../prompts/mr-review.md"),
+            Self::Feedback => include_str!("../../prompts/mr-feedback.md"),
+            Self::ThreadFeedback => include_str!("../../prompts/thread-feedback.md"),
+            Self::ThreadReview => include_str!("../../prompts/thread-review.md"),
+            Self::FailedJob => include_str!("../../prompts/failed-job.md"),
+        }
+    }
+}
+
+/// `prompts/` next to the config file.
+pub fn dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("prompts")
+}
+
+/// Writes the default of every prompt that has no file yet. A customised
+/// `claude.initial_prompt` from before prompt files existed seeds
+/// `ticket.md`.
+pub fn write_defaults(dir: &Path, ticket_seed: Option<&str>) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for kind in PromptKind::ALL {
+        let path = dir.join(kind.file_name());
+        if path.exists() {
+            continue;
+        }
+        let text = match (kind, ticket_seed) {
+            (PromptKind::Ticket, Some(seed)) => format!("{}\n", seed.trim()),
+            _ => kind.default_text().to_owned(),
+        };
+        std::fs::write(path, text)?;
+    }
+    Ok(())
+}
+
+/// The prompt file's text, or the default when it cannot be read.
+pub fn load(dir: &Path, kind: PromptKind) -> String {
+    std::fs::read_to_string(dir.join(kind.file_name()))
+        .unwrap_or_else(|_| kind.default_text().to_owned())
+}
+
+static COMMENT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").expect("valid regex"));
+
+/// Drops `<!-- -->` comments and fills in `{name}` variables. Unknown
+/// names stay as they are, so a typo shows up in the prompt.
+pub fn render(template: &str, vars: &[(String, String)]) -> String {
+    let mut text = COMMENT.replace_all(template, "").trim().to_owned();
+    for (name, value) in vars {
+        text = text.replace(&format!("{{{name}}}"), value);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_drops_comments_and_fills_variables() {
+        let vars = [
+            ("key".to_owned(), "KAN-1".to_owned()),
+            ("summary".to_owned(), "Export".to_owned()),
+        ];
+        assert_eq!(
+            render(
+                "<!--\nnotes {key}\n-->\nWork on {key}: {summary} {typo}\n",
+                &vars
+            ),
+            "Work on KAN-1: Export {typo}"
+        );
+    }
+
+    #[test]
+    fn every_default_renders_without_leftover_comments() {
+        for kind in PromptKind::ALL {
+            let text = render(kind.default_text(), &[]);
+            assert!(!text.is_empty(), "{kind:?}");
+            assert!(!text.contains("<!--"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn missing_files_get_defaults_and_edited_ones_stay() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("prompts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mr-review.md"), "My review prompt").unwrap();
+
+        write_defaults(&dir, Some("Old {key} prompt")).unwrap();
+        assert_eq!(load(&dir, PromptKind::Review), "My review prompt");
+        assert_eq!(load(&dir, PromptKind::Ticket), "Old {key} prompt\n");
+        assert_eq!(
+            load(&dir, PromptKind::FailedJob),
+            PromptKind::FailedJob.default_text()
+        );
+    }
+}

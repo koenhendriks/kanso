@@ -1,0 +1,18 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 70, 14)"
+---
+" kanso   1 Board   2 Merge requests  │ Board · All · 4 issues      Me "
+"──────────────────────────────────────────────────────────────────────"
+"To Do 2╭ Claude prompt for KAN-1 ─────────────────────────────╮      ›"
+"┏ KAN-1│ We're working on KAN-1: Allow exporting invoices as  │Story ╮"
+"┃Allow │ CSV. Propose a plan first.                           │      │"
+"┃so fin│                                                      │      │"
+"┗━━━━━━│ Also run the tests.                                  │── -- ╯"
+"╭ KAN-2│                                                      │       "
+"│Summar│                                                      │       "
+"│      │                                                      │       "
+"╰──────│                                                      │       "
+"       ╰── from prompts/ticket.md · ctrl-s start · esc cancel ╯       "
+"                                                                      "
+" ⏎ menu  c/C claude  O mr  w worktree  o browser  synced 14 Nov 22:13 "

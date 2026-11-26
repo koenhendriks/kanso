@@ -52,6 +52,11 @@ pub enum Msg {
         result: Result<(Vec<MergeRequest>, bool), String>,
     },
     Launch(LaunchEvent),
+    /// The task's prompt, rendered from its file, to edit before launching.
+    PromptLoaded {
+        task: Box<crate::claude::task::Task>,
+        text: String,
+    },
     TmuxLive(HashSet<String>),
     Theme(crate::ui::theme::Theme),
     Error(String),

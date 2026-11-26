@@ -1,57 +1,139 @@
-//! Update logic for opening a ticket in a worktree and/or Claude Code.
+//! Update logic for starting Claude Code (or only a worktree) for whatever
+//! is focused: a ticket, a merge request, a review thread or a failed job.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tui_input::Input;
 
+use super::claude_task;
 use super::cmd::Cmd;
 use super::keymap::ModalAction;
 use super::msg::LaunchEvent;
 use super::state::{LaunchProgress, Modal, Notice, State, TextField};
+use super::textarea::TextArea;
 use crate::claude::Intent;
+use crate::claude::task::{Subject, Task};
 use crate::config::{RepoConfig, RepoMatch};
-use crate::domain::IssueKey;
 use crate::domain::repo::candidates;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
 use crate::ui;
 
-pub fn start(state: &mut State, intent: Intent) -> Vec<Cmd> {
-    let Some(key) = state.selected_key().cloned() else {
-        return vec![];
+/// `c`, `C` (`edit`: the prompt opens for editing first) and `w`.
+pub fn start(state: &mut State, intent: Intent, edit: bool) -> Vec<Cmd> {
+    let task = match intent {
+        Intent::Claude { .. } => claude_task::current(state),
+        // A worktree is for a ticket, wherever it is opened from.
+        Intent::WorktreeOnly => match state.selected_key().cloned() {
+            Some(key) => claude_task::ticket(state, &key),
+            None => Err("No ticket selected".to_owned()),
+        },
     };
-    if matches!(intent, Intent::Claude { .. }) && state.sessions.contains_key(&key) {
-        state.modal = Some(Modal::ResumeOrNew { key });
-        return vec![];
+    let task = match task {
+        Ok(task) => task,
+        Err(message) => {
+            state.notice = Some(Notice::info(message));
+            return vec![];
+        }
+    };
+    if edit {
+        return vec![Cmd::LoadPrompt(Box::new(task))];
     }
-    choose_repo(state, key, intent)
+    begin(state, task, intent)
 }
 
-fn choose_repo(state: &mut State, key: IssueKey, intent: Intent) -> Vec<Cmd> {
+pub fn prompt_loaded(state: &mut State, task: Box<Task>, text: String) -> Vec<Cmd> {
+    state.modal = Some(Modal::Prompt {
+        task,
+        editor: TextArea::new(&text),
+    });
+    vec![]
+}
+
+/// Keys of the prompt editor: Ctrl-S starts Claude with the edited
+/// prompt, Esc drops it.
+pub fn prompt_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::Prompt { editor, .. }) = &mut state.modal else {
+        return vec![];
+    };
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Esc => state.modal = None,
+        KeyCode::Char('c') if ctrl => state.modal = None,
+        KeyCode::Char('s') if ctrl => {
+            let Some(Modal::Prompt { mut task, editor }) = state.modal.take() else {
+                return vec![];
+            };
+            let prompt = editor.text().trim().to_owned();
+            if prompt.is_empty() {
+                state.notice = Some(Notice::info("The prompt is empty"));
+                state.modal = Some(Modal::Prompt { task, editor });
+                return vec![];
+            }
+            task.prompt = Some(prompt);
+            return begin(state, *task, Intent::Claude { resume: false });
+        }
+        _ => {
+            editor.handle(key);
+        }
+    }
+    vec![]
+}
+
+pub fn prompt_paste(state: &mut State, text: &str) {
+    if let Some(Modal::Prompt { editor, .. }) = &mut state.modal {
+        editor.insert_str(text);
+    }
+}
+
+fn begin(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
+    if matches!(intent, Intent::Claude { .. })
+        && task.resumable()
+        && state.sessions.contains_key(&task.key)
+    {
+        state.modal = Some(Modal::ResumeOrNew {
+            task: Box::new(task),
+        });
+        return vec![];
+    }
+    choose_repo(state, task, intent)
+}
+
+fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
     if state.repos.is_empty() {
         state.modal = Some(Modal::AddRepo {
-            key,
+            task: Box::new(task),
             input: TextField::default(),
             error: None,
             intent,
         });
         return vec![];
     }
-    // A ticket that was opened before keeps its repo.
-    if let Some(session) = state.sessions.get(&key)
+    // Work that was started before keeps its repo.
+    if let Some(session) = state.sessions.get(&task.key)
         && state.repos.iter().any(|r| r.name == session.repo)
     {
         let repo = session.repo.clone();
-        return launch(state, key, repo, intent);
+        return launch(state, task, repo, intent);
     }
-    let Some(issue) = state.issues.get(&key) else {
-        return vec![];
+    let options = match &task.subject {
+        Subject::Ticket { issue, .. } => candidates(issue, &state.repos),
+        // The repo whose origin is the merge request's project; any other
+        // would not have its branch.
+        Subject::MergeRequest { mr, .. } => match state.repo_projects.get(&mr.project) {
+            Some(name) => state
+                .repos
+                .iter()
+                .position(|r| &r.name == name)
+                .into_iter()
+                .collect(),
+            None => (0..state.repos.len()).collect(),
+        },
     };
-    let options = candidates(issue, &state.repos);
     if let [only] = options.as_slice() {
         let repo = state.repos[*only].name.clone();
-        return launch(state, key, repo, intent);
+        return launch(state, task, repo, intent);
     }
     state.modal = Some(Modal::PickRepo {
-        key,
+        task: Box::new(task),
         options,
         cursor: 0,
         intent,
@@ -59,38 +141,33 @@ fn choose_repo(state: &mut State, key: IssueKey, intent: Intent) -> Vec<Cmd> {
     vec![]
 }
 
-fn launch(state: &mut State, key: IssueKey, repo: String, intent: Intent) -> Vec<Cmd> {
-    let Some(issue) = state.issues.get(&key).cloned() else {
-        return vec![];
-    };
+fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cmd> {
     let verb = match intent {
         Intent::Claude { resume: true } => "Resuming Claude for",
         Intent::Claude { resume: false } => "Starting Claude for",
         Intent::WorktreeOnly => "Preparing a worktree for",
     };
     state.modal = Some(Modal::Launch(LaunchProgress {
-        title: format!("{verb} {key} in {repo}"),
+        title: format!("{verb} {} in {repo}", task.label),
         lines: vec![],
         error: None,
     }));
     let previous = match intent {
-        Intent::Claude { resume: true } => state.sessions.get(&key).cloned().map(Box::new),
+        Intent::Claude { resume: true } => state.sessions.get(&task.key).cloned().map(Box::new),
         _ => None,
     };
-    let mrs = state.linked_mrs(&key).into_iter().cloned().collect();
     vec![Cmd::Launch {
-        issue: Box::new(issue),
+        task: Box::new(task),
         repo,
         intent,
         previous,
-        mrs,
     }]
 }
 
 /// Text entry for the "which repo?" prompt shown when no repos are configured.
 pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let Some(Modal::AddRepo {
-        key: issue_key,
+        task,
         input,
         error,
         intent,
@@ -112,7 +189,7 @@ pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             match check_repo_dir(&typed) {
                 Err(err) => *error = Some(err),
                 Ok(path) => {
-                    let (issue_key, intent) = (issue_key.clone(), *intent);
+                    let (task, intent) = ((**task).clone(), *intent);
                     let existing: Vec<String> =
                         state.repos.iter().map(|r| r.name.clone()).collect();
                     let repo = RepoConfig {
@@ -127,7 +204,7 @@ pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                     state.repos.push(repo.clone());
                     // AddRepo must run before Launch, which looks the repo up by name.
                     let mut cmds = vec![Cmd::AddRepo(Box::new(repo))];
-                    cmds.extend(launch(state, issue_key, name, intent));
+                    cmds.extend(launch(state, task, name, intent));
                     return cmds;
                 }
             }
@@ -149,7 +226,7 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
     match (modal, action) {
         (
             Modal::PickRepo {
-                key,
+                task,
                 options,
                 cursor,
                 intent,
@@ -158,7 +235,7 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
         ) => match action {
             ModalAction::Confirm => {
                 let repo = state.repos[options[cursor]].name.clone();
-                launch(state, key, repo, intent)
+                launch(state, *task, repo, intent)
             }
             ModalAction::Cancel => vec![],
             ModalAction::Up | ModalAction::Down => {
@@ -169,7 +246,7 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                     (cursor + 1) % len
                 };
                 state.modal = Some(Modal::PickRepo {
-                    key,
+                    task,
                     options,
                     cursor,
                     intent,
@@ -178,7 +255,7 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
             }
             _ => {
                 state.modal = Some(Modal::PickRepo {
-                    key,
+                    task,
                     options,
                     cursor,
                     intent,
@@ -186,11 +263,11 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                 vec![]
             }
         },
-        (Modal::ResumeOrNew { key }, ModalAction::Resume | ModalAction::Confirm) => {
-            choose_repo(state, key, Intent::Claude { resume: true })
+        (Modal::ResumeOrNew { task }, ModalAction::Resume | ModalAction::Confirm) => {
+            choose_repo(state, *task, Intent::Claude { resume: true })
         }
-        (Modal::ResumeOrNew { key }, ModalAction::New) => {
-            choose_repo(state, key, Intent::Claude { resume: false })
+        (Modal::ResumeOrNew { task }, ModalAction::New) => {
+            choose_repo(state, *task, Intent::Claude { resume: false })
         }
         (Modal::ResumeOrNew { .. }, ModalAction::Cancel) => vec![],
         (Modal::Launch(progress), ModalAction::Cancel) => {
@@ -298,7 +375,7 @@ mod tests {
     use crate::claude::launch::{LaunchSpec, Launcher};
     use crate::config::{RepoConfig, RepoMatch};
     use crate::domain::board::tests::{issue, layout};
-    use crate::domain::{ClaudeSession, Me, Scope};
+    use crate::domain::{ClaudeSession, IssueKey, Me, Scope};
     use crate::jira::JiraSnapshot;
 
     fn repo(name: &str) -> RepoConfig {
@@ -369,7 +446,7 @@ mod tests {
         std::fs::create_dir_all(repo_dir.join(".git")).unwrap();
 
         let mut state = state(&[]);
-        assert!(start(&mut state, Intent::Claude { resume: false }).is_empty());
+        assert!(start(&mut state, Intent::Claude { resume: false }, false).is_empty());
         assert!(matches!(state.modal, Some(Modal::AddRepo { .. })));
 
         type_text(&mut state, &tmp.path().display().to_string());
@@ -394,7 +471,7 @@ mod tests {
     #[test]
     fn single_candidate_launches_directly() {
         let mut state = state(&["api"]);
-        let cmds = start(&mut state, Intent::Claude { resume: false });
+        let cmds = start(&mut state, Intent::Claude { resume: false }, false);
         assert_eq!(
             launched_repo(&cmds),
             Some(("api", Intent::Claude { resume: false }, false))
@@ -405,7 +482,7 @@ mod tests {
     #[test]
     fn several_candidates_open_a_picker() {
         let mut state = state(&["api", "web"]);
-        assert!(start(&mut state, Intent::WorktreeOnly).is_empty());
+        assert!(start(&mut state, Intent::WorktreeOnly, false).is_empty());
         assert!(matches!(state.modal, Some(Modal::PickRepo { .. })));
 
         modal_key(&mut state, ModalAction::Down);
@@ -421,22 +498,16 @@ mod tests {
         let mut state = state(&["api", "web"]);
         state.sessions.insert("KAN-1".into(), session());
 
-        assert!(start(&mut state, Intent::Claude { resume: false }).is_empty());
-        assert_eq!(
-            state.modal,
-            Some(Modal::ResumeOrNew {
-                key: "KAN-1".into()
-            })
-        );
+        assert!(start(&mut state, Intent::Claude { resume: false }, false).is_empty());
+        let asked = state.modal.clone();
+        assert!(matches!(&asked, Some(Modal::ResumeOrNew { task }) if task.key.0 == "KAN-1"));
         let cmds = modal_key(&mut state, ModalAction::Resume);
         assert_eq!(
             launched_repo(&cmds),
             Some(("web", Intent::Claude { resume: true }, true))
         );
 
-        state.modal = Some(Modal::ResumeOrNew {
-            key: "KAN-1".into(),
-        });
+        state.modal = asked;
         let cmds = modal_key(&mut state, ModalAction::New);
         assert_eq!(
             launched_repo(&cmds),
@@ -447,7 +518,7 @@ mod tests {
     #[test]
     fn cancelling_a_running_launch_aborts_it() {
         let mut state = state(&["api"]);
-        start(&mut state, Intent::WorktreeOnly);
+        start(&mut state, Intent::WorktreeOnly, false);
         event(&mut state, LaunchEvent::Log("$ git fetch".into()));
         match &state.modal {
             Some(Modal::Launch(p)) => assert_eq!(p.lines, ["$ git fetch"]),
@@ -463,7 +534,7 @@ mod tests {
     #[test]
     fn failure_stays_on_screen_until_dismissed() {
         let mut state = state(&["api"]);
-        start(&mut state, Intent::WorktreeOnly);
+        start(&mut state, Intent::WorktreeOnly, false);
         event(&mut state, LaunchEvent::Failed("not a git repo".into()));
         assert!(modal_key(&mut state, ModalAction::Down).is_empty());
         assert!(state.modal.is_some());

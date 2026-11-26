@@ -13,13 +13,13 @@ use crate::app::state::{Mode, State, View};
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let hints = match (state.view, state.mode) {
         (View::Board, Mode::Board) => {
-            " ⏎ menu  c claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
+            " ⏎ menu  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
         }
         (View::Board, Mode::Detail) => {
-            " j/k scroll  l threads  c claude  w worktree  o browser  O mr  esc back"
+            " j/k scroll  l threads  c/C claude  w worktree  o browser  O mr  esc back"
         }
         _ => {
-            " j/k move  ⏎ panel  d desc  t threads  \\ ticket  p by project  o browser  alt+1 board  r refresh  q quit"
+            " j/k move  ⏎ panel  c/C claude  d desc  t threads  \\ ticket  p by project  o browser  r refresh  q quit"
         }
     };
 

@@ -1,5 +1,7 @@
 pub mod context;
 pub mod launch;
+pub mod prompt;
+pub mod task;
 pub mod tmux;
 
 use std::path::{Path, PathBuf};
@@ -8,10 +10,11 @@ use jiff::Timestamp;
 
 use crate::config::{ClaudeConfig, RepoConfig, WorktreeConfig, expand_tilde};
 use crate::domain::repo::branch_name;
-use crate::domain::{ClaudeSession, Issue, MergeRequest, MrDetail, MrState};
+use crate::domain::{ClaudeSession, IssueKey, MergeRequest, MrDetail, MrState};
 use crate::git::{self, Workspace};
 use crate::gitlab::{self, GitlabClient};
-use launch::{LaunchSpec, Launcher, SessionMode};
+use launch::{LaunchSpec, Launcher, SessionMode, SpecInput};
+use task::{Subject, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -20,16 +23,15 @@ pub enum Intent {
 }
 
 pub struct Request {
-    pub issue: Issue,
+    pub task: Task,
     pub repo: RepoConfig,
     pub worktree: WorktreeConfig,
     pub claude: ClaudeConfig,
     pub sessions_dir: PathBuf,
+    pub prompts_dir: PathBuf,
     pub intent: Intent,
     pub previous: Option<ClaudeSession>,
     pub launcher: Launcher,
-    /// The ticket's merge requests, open first.
-    pub mrs: Vec<MergeRequest>,
     pub gitlab: Option<GitlabClient>,
 }
 
@@ -61,16 +63,18 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Focused);
     }
 
-    // Reviewers comment on the MR's branch, so that is the one to work on.
-    let open_mr_branch = req
-        .mrs
-        .iter()
-        .find(|mr| mr.state == MrState::Opened)
-        .map(|mr| mr.source_branch.clone());
-    let branch = previous
-        .and_then(|s| s.branch.clone())
-        .or(open_mr_branch)
-        .unwrap_or_else(|| branch_name(&req.worktree.branch_template, &req.issue));
+    let branch = match previous.and_then(|s| s.branch.clone()) {
+        Some(branch) => branch,
+        None => match &req.task.subject {
+            // Reviewers comment on the MR's branch, so that is the one to work on.
+            Subject::Ticket { issue, mrs } => mrs
+                .iter()
+                .find(|mr| mr.state == MrState::Opened)
+                .map(|mr| mr.source_branch.clone())
+                .unwrap_or_else(|| branch_name(&req.worktree.branch_template, issue)),
+            Subject::MergeRequest { mr, .. } => mr.source_branch.clone(),
+        },
+    };
     let worktree_root = Some(req.worktree.root.trim())
         .filter(|r| !r.is_empty())
         .map(|r| expand_tilde(r).join(&req.repo.name));
@@ -89,39 +93,37 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Worktree(workspace));
     }
 
-    let mut mrs = Vec::new();
-    for mr in &req.mrs {
-        let detail = match (&req.gitlab, mr.state, mr.partial) {
-            (Some(client), MrState::Opened, false) => {
-                log(format!(
-                    "Reading review threads of {} {}",
-                    mr.project,
-                    mr.reference()
-                ));
-                gitlab::fetch_detail(client, mr).await.ok()
-            }
-            _ => None,
-        };
-        mrs.push((mr.clone(), detail));
-    }
-    let context_file = write_context(&req.sessions_dir, &req.issue, &mrs, &req.claude)
+    let context = build_context(&req, log).await;
+    let context_file = write_context(&req.sessions_dir, &req.task.key, &context)
         .await
-        .map_err(|e| format!("could not write ticket context: {e}"))?;
+        .map_err(|e| format!("could not write Claude's context: {e}"))?;
 
     let mode = match previous {
         Some(session) => SessionMode::Resume(session.session_id.clone()),
         None => SessionMode::New(uuid::Uuid::new_v4().to_string()),
     };
+    let prompt = match &req.task.prompt {
+        Some(edited) => edited.clone(),
+        None => prompt::render(
+            &prompt::load(&req.prompts_dir, req.task.kind),
+            &req.task.vars,
+        ),
+    };
     let spec = launch::spec(
         &req.claude,
-        &req.issue,
-        &mode,
-        &context_file,
-        &workspace.cwd,
+        SpecInput {
+            key: &req.task.key,
+            name: &req.task.label,
+            ticket: req.task.issue().map(|issue| &issue.key),
+            mode: &mode,
+            context_file: &context_file,
+            cwd: &workspace.cwd,
+            prompt: &prompt,
+        },
     );
     let now = Timestamp::now();
     let session = ClaudeSession {
-        key: req.issue.key.clone(),
+        key: req.task.key.clone(),
         repo: req.repo.name.clone(),
         cwd: workspace.cwd.clone(),
         branch: workspace.branch.clone(),
@@ -138,24 +140,79 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
     })
 }
 
-pub fn context_path(sessions_dir: &Path, issue: &Issue) -> PathBuf {
-    sessions_dir.join(&issue.key.0).join("context.md")
+/// What Claude gets as extra system prompt. Review threads and job logs
+/// not loaded in Kanso yet are fetched now.
+async fn build_context(req: &Request, log: git::Log<'_>) -> String {
+    let budget = req.claude.context_budget_chars;
+    match &req.task.subject {
+        Subject::Ticket { issue, mrs } => {
+            let mut with_details = Vec::new();
+            for mr in mrs {
+                let detail = fetch_detail(req.gitlab.as_ref(), mr, log).await;
+                with_details.push((mr.clone(), detail));
+            }
+            context::build(issue, &with_details, budget)
+        }
+        Subject::MergeRequest {
+            mr,
+            detail,
+            ticket,
+            job,
+        } => {
+            let detail = match detail {
+                Some(detail) => Some(detail.clone()),
+                None => fetch_detail(req.gitlab.as_ref(), mr, log).await,
+            };
+            let mut job_log = None;
+            if let Some(job) = job {
+                job_log = match (&job.lines, job.id, &req.gitlab) {
+                    (Some(lines), _, _) => Some(lines.clone()),
+                    (None, Some(id), Some(client)) => {
+                        log(format!("Reading the log of the {} job", job.name));
+                        gitlab::fetch_job_log(client, &mr.project, id).await.ok()
+                    }
+                    _ => None,
+                };
+            }
+            let job = job
+                .as_ref()
+                .zip(job_log.as_deref())
+                .map(|(job, lines)| (job.name.as_str(), lines));
+            context::build_mr(mr, detail.as_ref(), ticket.as_deref(), job, budget)
+        }
+    }
+}
+
+async fn fetch_detail(
+    client: Option<&GitlabClient>,
+    mr: &MergeRequest,
+    log: git::Log<'_>,
+) -> Option<MrDetail> {
+    let client = client.filter(|_| mr.state == MrState::Opened && !mr.partial)?;
+    log(format!(
+        "Reading review threads of {} {}",
+        mr.project,
+        mr.reference()
+    ));
+    gitlab::fetch_detail(client, mr).await.ok()
+}
+
+/// `sessions/KAN-1/context.md`, or `sessions/group-api!482/context.md`.
+pub fn context_path(sessions_dir: &Path, key: &IssueKey) -> PathBuf {
+    sessions_dir
+        .join(key.0.replace('/', "-"))
+        .join("context.md")
 }
 
 async fn write_context(
     sessions_dir: &Path,
-    issue: &Issue,
-    mrs: &[(MergeRequest, Option<MrDetail>)],
-    config: &ClaudeConfig,
+    key: &IssueKey,
+    context: &str,
 ) -> std::io::Result<PathBuf> {
-    let path = context_path(sessions_dir, issue);
+    let path = context_path(sessions_dir, key);
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
-    tokio::fs::write(
-        &path,
-        context::build(issue, mrs, config.context_budget_chars),
-    )
-    .await?;
+    tokio::fs::write(&path, context).await?;
     Ok(path)
 }

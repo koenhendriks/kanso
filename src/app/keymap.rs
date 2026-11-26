@@ -22,6 +22,8 @@ pub enum Action {
     ToggleBacklog,
     Refresh,
     Claude,
+    /// `C`: Claude, with the prompt opened for editing first.
+    ClaudeEdit,
     Worktree,
     OpenInBrowser,
     OpenMr,
@@ -98,6 +100,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('\\') => Some(GoToTicket),
             KeyCode::Char('d') => Some(JumpDescription),
             KeyCode::Char('t') => Some(JumpThreads),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
             _ => None,
         };
     }
@@ -111,6 +115,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::PageUp => Some(HalfPageUp),
         KeyCode::Char('r') => Some(Refresh),
         KeyCode::Char('c') => Some(Claude),
+        KeyCode::Char('C') => Some(ClaudeEdit),
         KeyCode::Char('w') => Some(Worktree),
         KeyCode::Char('o') => Some(OpenInBrowser),
         KeyCode::Char('O') => Some(OpenMr),

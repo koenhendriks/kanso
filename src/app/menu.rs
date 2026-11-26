@@ -202,8 +202,8 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             state.detail_pane = super::state::MrPane::List;
             super::update::fetch_details(state)
         }
-        MenuAction::Claude => launch::start(state, Intent::Claude { resume: false }),
-        MenuAction::Worktree => launch::start(state, Intent::WorktreeOnly),
+        MenuAction::Claude => launch::start(state, Intent::Claude { resume: false }, false),
+        MenuAction::Worktree => launch::start(state, Intent::WorktreeOnly, false),
         MenuAction::OpenJira => state
             .issues
             .get(&key)

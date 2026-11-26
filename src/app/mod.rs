@@ -1,11 +1,14 @@
+mod claude_task;
 pub mod cmd;
 pub mod keymap;
 mod launch;
 mod menu;
 pub mod msg;
 pub mod state;
+pub mod textarea;
 pub mod update;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,8 +21,8 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::claude::launch::LaunchSpec;
-use crate::claude::tmux;
-use crate::config::{Config, ScopeConfig, ThemeConfig};
+use crate::claude::{self, tmux};
+use crate::config::{ClaudeConfig, Config, ScopeConfig, ThemeConfig};
 use crate::domain::Scope;
 use crate::gitlab::{self, GitlabClient};
 use crate::jira::JiraClient;
@@ -56,6 +59,12 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     };
     let mut state = State::new(scope);
     state.repos = config.repos.clone();
+    // Before prompt files, the ticket prompt was `claude.initial_prompt`.
+    let seed = Some(config.claude.initial_prompt.as_str())
+        .filter(|prompt| *prompt != ClaudeConfig::default().initial_prompt);
+    if let Err(err) = claude::prompt::write_defaults(&claude::prompt::dir(&paths.config), seed) {
+        tracing::warn!(%err, "could not write the default Claude prompts");
+    }
     state.team = config.jira.team().map(str::to_owned);
     state.backlog_name = config.jira.backlog_sprint();
     if let Some(store) = &store {
@@ -117,9 +126,17 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         let gitlab_refresh = Arc::new(Notify::new());
         let (referenced_tx, referenced_rx) = watch::channel(state.gitlab.jira_referenced());
         referenced_mrs = Some(referenced_tx);
+        let repo_projects = repo_projects(&config, client.host()).await;
+        let mut projects = config.gitlab.projects.clone();
+        for project in repo_projects.keys() {
+            if !projects.contains(project) {
+                projects.push(project.clone());
+            }
+        }
+        state.repo_projects = repo_projects;
         sync::spawn_gitlab(
             client.clone(),
-            watched_projects(&config, client.host()).await,
+            projects,
             referenced_rx,
             (
                 Duration::from_secs(config.sync.gitlab_interval_secs),
@@ -143,6 +160,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         config: config.clone(),
         config_path: paths.config.clone(),
         sessions_dir: paths.sessions_dir(),
+        prompts_dir: claude::prompt::dir(&paths.config),
         tx: tx.clone(),
         launch_task: None,
         gitlab,
@@ -218,10 +236,10 @@ fn gitlab_client(config: &Config) -> Result<Option<GitlabClient>, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Configured projects plus the ones behind the `origin` remotes of the
-/// configured repos, when those live on this GitLab.
-async fn watched_projects(config: &Config, host: &str) -> Vec<String> {
-    let mut projects = config.gitlab.projects.clone();
+/// The GitLab project behind each configured repo's `origin` remote, when
+/// it lives on this GitLab, mapped to the repo's name.
+async fn repo_projects(config: &Config, host: &str) -> HashMap<String, String> {
+    let mut projects = HashMap::new();
     for repo in &config.repos {
         let output = tokio::process::Command::new("git")
             .arg("-C")
@@ -232,10 +250,8 @@ async fn watched_projects(config: &Config, host: &str) -> Vec<String> {
             .await;
         let Ok(output) = output else { continue };
         let remote = String::from_utf8_lossy(&output.stdout);
-        if let Some(project) = gitlab::project_from_remote(&remote, host)
-            && !projects.contains(&project)
-        {
-            projects.push(project);
+        if let Some(project) = gitlab::project_from_remote(&remote, host) {
+            projects.entry(project).or_insert_with(|| repo.name.clone());
         }
     }
     projects

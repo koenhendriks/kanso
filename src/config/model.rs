@@ -129,6 +129,8 @@ pub struct ClaudeConfig {
     pub binary: String,
     pub launcher: LauncherConfig,
     pub extra_args: Vec<String>,
+    /// Superseded by `prompts/ticket.md`; a customised value only seeds
+    /// that file when it does not exist yet.
     pub initial_prompt: String,
     pub context_budget_chars: usize,
 }

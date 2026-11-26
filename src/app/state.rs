@@ -3,7 +3,9 @@ use std::ops::Range;
 
 use jiff::Timestamp;
 
+use super::textarea::TextArea;
 use crate::claude::Intent;
+use crate::claude::task::Task;
 use crate::config::RepoConfig;
 use crate::domain::filter::is_mine;
 use crate::domain::link::link;
@@ -98,24 +100,29 @@ pub struct PendingAssign {
     pub since: std::time::Instant,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
     Actions(ActionMenu),
     AddRepo {
-        key: IssueKey,
+        task: Box<Task>,
         input: TextField,
         error: Option<String>,
         intent: Intent,
     },
     PickRepo {
-        key: IssueKey,
+        task: Box<Task>,
         /// Indices into `State::repos`.
         options: Vec<usize>,
         cursor: usize,
         intent: Intent,
     },
     ResumeOrNew {
-        key: IssueKey,
+        task: Box<Task>,
+    },
+    /// `C`: the prompt, editable, before Claude starts.
+    Prompt {
+        task: Box<Task>,
+        editor: TextArea,
     },
     Launch(LaunchProgress),
 }
@@ -579,6 +586,8 @@ pub struct State {
     pub sync: SyncStatus,
     pub gitlab: GitlabState,
     pub repos: Vec<RepoConfig>,
+    /// GitLab project (`group/name`) to the name of the repo that checks it out.
+    pub repo_projects: HashMap<String, String>,
     pub sessions: HashMap<IssueKey, ClaudeSession>,
     /// tmux window and pane ids that currently exist.
     pub tmux_live: HashSet<String>,
@@ -617,6 +626,7 @@ impl State {
             sync: SyncStatus::default(),
             gitlab: GitlabState::default(),
             repos: Vec::new(),
+            repo_projects: HashMap::new(),
             sessions: HashMap::new(),
             tmux_live: HashSet::new(),
             modal: None,

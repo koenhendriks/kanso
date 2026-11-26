@@ -71,7 +71,8 @@ A ticket's merge requests come from two places: Jira's development panel (the Gi
 - `⏎` (or `l`) focuses the side panel. Description, Open threads and Failed jobs are sections you fold and unfold with `⏎`; description and threads start folded. `d` jumps to the description and `t` to the open threads, unfolding them. `j`/`k` move between section headers and the threads and jobs of unfolded sections, `Ctrl-d`/`Ctrl-u` scroll a long description. `⏎` on a thread opens it with all its replies; on a failed job, the end of its log (fetched only then, in its own colors). `h` steps back one level at a time. The ticket view navigates its merge requests' threads and jobs the same way (`l`).
 - Merge requests link to tickets mentioned in their branch or title, and to the ones Jira's development panel lists. Tickets mentioned in the description count only when the branch names no ticket: a branch's ticket is the one the merge request is for, the others are related work.
 - `p` groups every section by project (riverfront, infra, ...) and back; Kanso remembers the choice.
-- `c` starts Claude on the merge request's branch and puts the review threads and failed jobs in its context.
+- `c` starts Claude on the merge request's branch, in the repo whose `origin` is the merge request's project: on your own merge request to pick up its review feedback, on someone else's to review it, on a review thread to address or answer that thread, on a failed job to fix it (see [Claude Code sessions](#claude-code-sessions)).
+- `\` opens the merge request's ticket, also when the board's filters hide it or it is not on the board at all; such tickets are fetched from Jira when first opened.
 
 GitLab is polled every 30 seconds, every 10 while a pipeline you are watching runs.
 
@@ -94,7 +95,8 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `S` | toggle your team's sprint / all active sprints |
 | `u` / `b` | fold or unfold the Unassigned / Backlog lane |
 | `r` | refresh now |
-| `c` | open the ticket in Claude Code (resume or start a new session if one exists) |
+| `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists) |
+| `C` | the same, with the prompt opened for editing first (`Ctrl-s` starts, `Esc` cancels) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
 | `O` | show the ticket's merge request in the Merge requests view |
@@ -108,6 +110,21 @@ Pressing `c` on a ticket:
 2. creates or reuses a branch and worktree named after the ticket (`{key}-{slug}`), running any `post_worktree` commands,
 3. writes the ticket to `~/.cache/kanso/sessions/<KEY>/context.md` and passes it to Claude with `--append-system-prompt-file`,
 4. starts `claude` with a session id that Kanso remembers, so the next `c` can resume the same conversation.
+
+`c` works on whatever is focused, in every view, and the first message Claude gets depends on it. Each kind has its own prompt file in `~/.config/kanso/prompts/`, written with Kanso's default on first start; edit them to change what Claude is asked. `{name}` variables are filled in, and `<!-- -->` comments (the defaults list their variables in one) are left out.
+
+| Focused on | Prompt file | Claude is asked to |
+| --- | --- | --- |
+| a ticket (board or detail) | `ticket.md` | check the branch and propose a plan |
+| your own merge request | `mr-feedback.md` | go through the open threads and failed jobs |
+| someone else's merge request | `mr-review.md` | review the change, without editing code |
+| a review thread on your merge request | `thread-feedback.md` | address that thread |
+| a review thread on someone else's | `thread-review.md` | help you answer it |
+| a failed job | `failed-job.md` | find out why it failed and fix it |
+
+Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one.
+
+`C` does the same but first opens the prompt, filled in, so you can add to it or change it for this one session.
 
 Inside tmux, Claude opens in a new tmux window (or split, see `claude.launcher`) and Kanso stays on screen; pressing `c` again switches to that window. Outside tmux, Kanso hands the terminal to Claude and comes back when Claude exits. Cards with a session show `◆`, highlighted while its tmux window is open.
 

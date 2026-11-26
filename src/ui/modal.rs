@@ -6,6 +6,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
 use crate::app::state::{ActionMenu, LaunchProgress, Loadable, Modal, State, Submenu, TextField};
+use crate::app::textarea::TextArea;
+use crate::claude::task::Task;
 
 /// `anchor` is the focused card, which the action menu drops down from.
 pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
@@ -15,10 +17,10 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
     match modal {
         Modal::Actions(menu) => render_menu(frame, state, menu, anchor),
         Modal::AddRepo {
-            key, input, error, ..
-        } => render_add_repo(frame, key, input, error.as_ref()),
+            task, input, error, ..
+        } => render_add_repo(frame, &task.label, input, error.as_ref()),
         Modal::PickRepo {
-            key,
+            task,
             options,
             cursor,
             ..
@@ -41,18 +43,19 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             lines.push(Line::default());
             popup(
                 frame,
-                &format!("Open {key} in"),
+                &format!("Open {} in", task.label),
                 lines,
                 " j/k choose · ⏎ open · esc cancel ",
                 false,
             );
         }
-        Modal::ResumeOrNew { key } => {
+        Modal::ResumeOrNew { task } => {
+            let key = &task.key;
             let mut lines = vec![Line::default()];
             if let Some(session) = state.sessions.get(key) {
                 lines.push(Line::from(format!(
-                    " {key} already has a Claude session in {}",
-                    session.repo
+                    " {} already has a Claude session in {}",
+                    task.label, session.repo
                 )));
                 if let Some(branch) = &session.branch {
                     lines.push(Line::styled(format!(" branch {branch}"), theme::muted()));
@@ -77,6 +80,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             popup(frame, "Claude Code", lines, "", false);
         }
         Modal::Launch(progress) => render_progress(frame, progress, state.spinner),
+        Modal::Prompt { task, editor } => render_prompt(frame, task, editor),
     }
 }
 
@@ -270,6 +274,77 @@ fn clamp(rect: Rect, screen: Rect) -> Rect {
     }
 }
 
+/// The prompt editor: most of the screen, wrapped by character so the
+/// cursor position is simple to place.
+fn render_prompt(frame: &mut Frame, task: &Task, editor: &TextArea) {
+    let screen = frame.area();
+    let width = (screen.width * 4 / 5).clamp(40.min(screen.width), screen.width);
+    let height = (screen.height * 7 / 10).clamp(10.min(screen.height), screen.height);
+    let rect = centered(screen, width, height);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .title(Line::styled(
+            format!(" Claude prompt for {} ", task.label),
+            theme::bold(),
+        ))
+        .title_bottom(
+            Line::styled(
+                format!(
+                    " from prompts/{} · ctrl-s start · esc cancel ",
+                    task.kind.file_name()
+                ),
+                theme::muted(),
+            )
+            .right_aligned(),
+        );
+    let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    let inner = Rect {
+        x: inner.x + 1,
+        width: inner.width.saturating_sub(2),
+        ..inner
+    };
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let columns = usize::from(inner.width);
+    let (cursor_row, cursor_col) = editor.cursor();
+    let mut rows: Vec<String> = Vec::new();
+    let mut cursor = (0, 0);
+    for (i, line) in editor.lines().iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let chunks: Vec<String> = if chars.is_empty() {
+            vec![String::new()]
+        } else {
+            chars.chunks(columns).map(|c| c.iter().collect()).collect()
+        };
+        if i == cursor_row {
+            // A cursor just past a full row sits at the start of the next.
+            cursor = (rows.len() + cursor_col / columns, cursor_col % columns);
+        }
+        rows.extend(chunks);
+    }
+    if cursor.0 >= rows.len() {
+        rows.push(String::new());
+    }
+    let height = usize::from(inner.height);
+    let skip = (cursor.0 + 1).saturating_sub(height);
+    let lines: Vec<Line> = rows
+        .into_iter()
+        .skip(skip)
+        .take(height)
+        .map(Line::raw)
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+    frame.set_cursor_position((
+        inner.x + cursor.1 as u16,
+        inner.y + (cursor.0 - skip) as u16,
+    ));
+}
+
 fn render_progress(frame: &mut Frame, progress: &LaunchProgress, spinner: usize) {
     const LOG_LINES: usize = 10;
     let mut lines: Vec<Line> = progress
@@ -304,17 +379,12 @@ fn render_progress(frame: &mut Frame, progress: &LaunchProgress, spinner: usize)
     );
 }
 
-fn render_add_repo(
-    frame: &mut Frame,
-    key: &crate::domain::IssueKey,
-    input: &TextField,
-    error: Option<&String>,
-) {
+fn render_add_repo(frame: &mut Frame, label: &str, input: &TextField, error: Option<&String>) {
     const INPUT_ROW: u16 = 4;
     let mut lines = vec![
         Line::default(),
         Line::from(format!(
-            " Which local repository should {key} be worked on in?"
+            " Which local repository should {label} be worked on in?"
         )),
         Line::styled(" Kanso remembers it in your config.", theme::muted()),
         Line::default(),
