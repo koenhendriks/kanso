@@ -23,7 +23,7 @@ pub fn keys_in(text: &str) -> Vec<IssueKey> {
 }
 
 /// Links every merge request to the tickets its source branch, title or
-/// description mentions. Only keys of tickets Kanso knows about count, so `UTF-8` in a
+/// description mentions; when the branch names a ticket, description mentions are ignored. Only keys of tickets Kanso knows about count, so `UTF-8` in a
 /// title is not mistaken for a ticket. Per ticket, open MRs come first,
 /// then the most recently updated.
 pub fn link<'a>(
@@ -33,9 +33,12 @@ pub fn link<'a>(
     let mut links: HashMap<IssueKey, Vec<&MergeRequest>> = HashMap::new();
     for mr in mrs {
         let mut keys = keys_in(&mr.source_branch);
+        // A ticket named by the branch wins: tickets its description
+        // mentions are then related work, not the ticket itself.
+        let mentions: &[IssueKey] = if keys.is_empty() { &mr.mentions } else { &[] };
         for key in keys_in(&mr.title)
             .into_iter()
-            .chain(mr.mentions.iter().cloned())
+            .chain(mentions.iter().cloned())
         {
             if !keys.contains(&key) {
                 keys.push(key);
@@ -134,8 +137,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn description_mentions_link_too() {
-        // Like !1222: the branch names one ticket, the description another.
+    fn branch_tickets_win_over_description_mentions() {
+        // Like !1222: the branch names ORB-18040, the description also
+        // mentions the related ORB-18138, which is not this MR's ticket.
         let known: HashSet<IssueKey> = ["ORB-18040".into(), "ORB-18138".into()].into();
         let mut agents = mr(1222, "ORB-18040-agents-sync", "feat(cli): agents sync");
         agents.mentions = vec!["ORB-18040".into(), "ORB-18138".into()];
@@ -144,9 +148,18 @@ pub(crate) mod tests {
             links[&IssueKey::from("ORB-18040")],
             [MrId::new("group/api", 1222)]
         );
+        assert!(!links.contains_key(&IssueKey::from("ORB-18138")));
+    }
+
+    #[test]
+    fn description_mentions_link_when_the_branch_names_no_ticket() {
+        let known: HashSet<IssueKey> = ["ORB-18138".into()].into();
+        let mut chore = mr(1300, "chore/bump-deps", "Bump dependencies");
+        chore.mentions = vec!["ORB-18138".into()];
+        let links = link(&[chore], &known);
         assert_eq!(
             links[&IssueKey::from("ORB-18138")],
-            [MrId::new("group/api", 1222)]
+            [MrId::new("group/api", 1300)]
         );
     }
 }
