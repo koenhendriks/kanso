@@ -2139,6 +2139,50 @@ mod tests {
     }
 
     #[test]
+    fn the_latest_merge_stays_on_top_when_grouped_by_project() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let merged = |iid: u64, project: &str, at: i64| {
+            let mut done = mr(iid, "KAN-2-done", "Done");
+            done.project = project.into();
+            done.id = MrId::new(project, iid);
+            done.state = MrState::Merged;
+            done.merged_at = Some(Timestamp::from_second(at).unwrap());
+            done
+        };
+        update(
+            &mut state,
+            Msg::Merged {
+                limit: 5,
+                result: Ok((
+                    vec![
+                        merged(1, "group/api", 10),
+                        merged(2, "group/web", 30),
+                        merged(3, "group/api", 20),
+                        merged(4, "group/web", 5),
+                    ],
+                    false,
+                )),
+            },
+        );
+        let order = |state: &State| -> Vec<u64> {
+            let sections = state.gitlab.sections();
+            let (_, merged) = sections.last().unwrap();
+            merged.iter().map(|mr| mr.iid).collect()
+        };
+        assert_eq!(order(&state), [2, 3, 1, 4], "newest merge first");
+        update(&mut state, alt('2'));
+        update(&mut state, key('p'));
+        assert!(state.gitlab.by_project);
+        assert_eq!(
+            order(&state),
+            [2, 4, 3, 1],
+            "projects by their latest merge, newest first within each"
+        );
+    }
+
+    #[test]
     fn c_starts_claude_for_whatever_is_focused() {
         use crate::domain::link::tests::mr;
         use crate::domain::mr::{FailedJob, MrDetail, ReviewThread};

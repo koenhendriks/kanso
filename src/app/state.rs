@@ -419,7 +419,8 @@ impl GitlabState {
     pub fn sections(&self) -> Vec<(String, Vec<&MergeRequest>)> {
         let [authored, waiting, approved] = self.my_lists();
         let mut sections = Vec::new();
-        let merged: Vec<&MergeRequest> = self.merged.iter().collect();
+        let mut merged: Vec<&MergeRequest> = self.merged.iter().collect();
+        merged.sort_by(|a, b| b.merged_at.cmp(&a.merged_at));
         if let Some((id, key)) = &self.pinned
             && !authored
                 .iter()
@@ -434,14 +435,23 @@ impl GitlabState {
         sections.push(("My merge requests".to_owned(), authored));
         sections.push(("Waiting for my review".to_owned(), waiting));
         sections.push(("Approved by me".to_owned(), approved));
-        sections.push(("Recently merged".to_owned(), merged));
         if self.by_project {
             // A stable sort keeps the most recent first within each project,
             // and rows() follows the same order, so the cursor matches.
             for (_, mrs) in &mut sections {
                 mrs.sort_by(|a, b| a.project.cmp(&b.project));
             }
+            // The latest merge stays on top: projects in the order of their
+            // latest merge, which `merged` already lists first.
+            let mut order: Vec<&str> = Vec::new();
+            for mr in &merged {
+                if !order.contains(&mr.project.as_str()) {
+                    order.push(&mr.project);
+                }
+            }
+            merged.sort_by_key(|mr| order.iter().position(|p| *p == mr.project));
         }
+        sections.push(("Recently merged".to_owned(), merged));
         sections
     }
 
