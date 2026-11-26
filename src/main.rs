@@ -2,6 +2,7 @@ mod app;
 mod claude;
 mod cli;
 mod config;
+mod doctor;
 mod domain;
 mod git;
 mod gitlab;
@@ -41,6 +42,15 @@ async fn main() -> Result<()> {
         }
         Some(Command::Log) => {
             println!("{}", paths.log_file().display());
+            Ok(())
+        }
+        Some(Command::Doctor) => {
+            init_stderr_logging(cli.debug);
+            let checks = doctor::run(&paths).await;
+            print!("{}", doctor::report(&checks));
+            if !doctor::healthy(&checks) {
+                std::process::exit(1);
+            }
             Ok(())
         }
         None => {

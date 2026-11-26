@@ -27,6 +27,9 @@ pub enum Command {
     Context { key: String },
     /// Print the log file path, e.g. `tail -f "$(kanso log)"`
     Log,
+    /// Check everything Kanso depends on: config, Jira, GitLab, repos, git,
+    /// claude, tmux, notifications and the cache
+    Doctor,
 }
 
 #[derive(Debug, Subcommand)]

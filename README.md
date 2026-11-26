@@ -142,6 +142,10 @@ Inside tmux, Claude opens in a new tmux window (or split, see `claude.launcher`)
 
 If Kanso is ever killed in a way that leaves your terminal in a strange state, run `reset`.
 
+## Doctor
+
+`kanso doctor` checks everything Kanso depends on in one go: the config, signing in to Jira and GitLab, each repository (and which GitLab project it checks out), `git`, `claude` (including the flags Kanso uses), `tmux`, the notification daemon and the cache. Each line says what is wrong and what to do; it exits non-zero when something Kanso needs does not work.
+
 ## Notifications
 
 While Kanso runs, it shows a desktop notification when something happens to your work: a pipeline of your merge request fails (urgent) or passes, someone approves it or opens new threads on it, someone asks for your review, assigns you a ticket or moves one of yours. Changes you make from Kanso itself are not news. Each notification is shown once, also across restarts, and the first sync after Kanso starts only sets the baseline, so starting it does not replay the day. Turn them off, or leave kinds out, under `[notifications]` in the config (see `config.example.toml`).
