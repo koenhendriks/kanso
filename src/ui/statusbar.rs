@@ -33,7 +33,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                 "  ⏎ open  c claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
             }
             (View::Board, Mode::Detail) => "",
-            _ => " j/k move  ⏎ go to ticket  o open in browser  alt+1 board  r refresh  q quit",
+            _ => {
+                " j/k move  l threads  ⏎ go to ticket  o open in browser  alt+1 board  r refresh  q quit"
+            }
         };
         if used + hints.chars().count() + 1 < left_area.width as usize {
             left.push(Span::styled(hints, theme::muted()));

@@ -3,9 +3,10 @@ use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
-use super::state::{DetailState, LaneKind, Loadable, Modal, Mode, Notice, State, View};
+use super::state::{DetailState, LaneKind, Loadable, Modal, Mode, MrPane, Notice, State, View};
 use crate::claude::Intent;
 use crate::domain::Scope;
+use crate::domain::mr::ReviewThread;
 use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
 const BOARD_PAGE: usize = 5;
@@ -267,11 +268,116 @@ pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
 }
 
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
+    match action {
+        Action::Refresh => return vec![Cmd::Refresh],
+        Action::OpenInBrowser => {
+            return state
+                .gitlab
+                .selected()
+                .map(|mr| vec![Cmd::OpenUrl(mr.web_url.clone())])
+                .unwrap_or_default();
+        }
+        _ => {}
+    }
+    match state.gitlab.pane {
+        MrPane::List => mr_list(state, action),
+        MrPane::Threads { cursor } => {
+            state.gitlab.pane = threads_pane(state, cursor, action);
+            vec![]
+        }
+        MrPane::Thread { index, scroll } => {
+            state.gitlab.pane = thread_pane(state, index, scroll, action);
+            vec![]
+        }
+    }
+}
+
+/// Open review threads of the merge request selected in the list, once loaded.
+fn selected_threads(state: &State) -> Option<&[ReviewThread]> {
+    let mr = state.gitlab.selected()?;
+    match state.gitlab.detail(&mr.id)? {
+        DetailState::Ready(detail) => Some(&detail.threads),
+        _ => None,
+    }
+}
+
+fn threads_pane(state: &State, cursor: usize, action: Action) -> MrPane {
+    let count = selected_threads(state).map_or(0, <[_]>::len);
+    if count == 0 {
+        return MrPane::List;
+    }
+    let last = count - 1;
+    match action {
+        Action::Down => MrPane::Threads {
+            cursor: (cursor + 1).min(last),
+        },
+        Action::Up => MrPane::Threads {
+            cursor: cursor.saturating_sub(1),
+        },
+        Action::Top => MrPane::Threads { cursor: 0 },
+        Action::Bottom => MrPane::Threads { cursor: last },
+        Action::Right | Action::Open => MrPane::Thread {
+            index: cursor.min(last),
+            scroll: 0,
+        },
+        Action::Left | Action::Back | Action::Quit => MrPane::List,
+        _ => MrPane::Threads { cursor },
+    }
+}
+
+fn thread_pane(state: &State, index: usize, scroll: u16, action: Action) -> MrPane {
+    let Some(thread) = selected_threads(state).and_then(|threads| threads.get(index)) else {
+        return MrPane::List;
+    };
+    // Upper bound on the rendered lines; the view clamps what it draws.
+    let lines = std::iter::once(thread.body.as_str())
+        .chain(thread.replies.iter().map(|r| r.body.as_str()))
+        .map(|body| body.lines().count() + 2)
+        .sum::<usize>()
+        + 2;
+    let max = u16::try_from(lines).unwrap_or(u16::MAX);
+    let scroll = match action {
+        Action::Down => scroll.saturating_add(1),
+        Action::Up => scroll.saturating_sub(1),
+        Action::HalfPageDown => scroll.saturating_add(DETAIL_PAGE),
+        Action::HalfPageUp => scroll.saturating_sub(DETAIL_PAGE),
+        Action::Top => 0,
+        Action::Bottom => max,
+        Action::Left | Action::Back | Action::Quit => {
+            return MrPane::Threads { cursor: index };
+        }
+        _ => scroll,
+    };
+    MrPane::Thread {
+        index,
+        scroll: scroll.min(max),
+    }
+}
+
+fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
     let last = state.gitlab.rows().len().saturating_sub(1);
+    if action == Action::Right {
+        let Some(mr) = state.gitlab.selected() else {
+            return vec![];
+        };
+        let reference = mr.reference();
+        let notice = match state.gitlab.detail(&mr.id) {
+            Some(DetailState::Ready(detail)) if !detail.threads.is_empty() => {
+                state.gitlab.pane = MrPane::Threads { cursor: 0 };
+                return vec![];
+            }
+            Some(DetailState::Loading) => Notice::info("Review threads are still loading"),
+            Some(DetailState::Failed(error)) => {
+                Notice::error(format!("Could not load review threads: {error}"))
+            }
+            _ => Notice::info(format!("{reference} has no open review threads")),
+        };
+        state.notice = Some(notice);
+        return vec![];
+    }
     let gitlab = &mut state.gitlab;
     match action {
         Action::Quit => state.quit = true,
-        Action::Refresh => return vec![Cmd::Refresh],
         Action::Down | Action::Up | Action::Top | Action::Bottom => {
             gitlab.cursor = match action {
                 Action::Down => (gitlab.cursor + 1).min(last),
@@ -318,6 +424,7 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
 /// top when it is not in my own lists (e.g. a teammate's).
 pub(super) fn show_mr(state: &mut State, ticket: &IssueKey, id: MrId) -> Vec<Cmd> {
     state.gitlab.pinned = Some((id.clone(), ticket.clone()));
+    state.gitlab.pane = MrPane::List;
     state.gitlab.cursor = state
         .gitlab
         .rows()
@@ -1121,5 +1228,87 @@ mod tests {
         update(&mut state, alt('2'));
         update(&mut state, key('G'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
+    }
+
+    #[test]
+    fn navigate_into_review_threads_and_back() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{MrDetail, ReviewThread, ThreadNote};
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        update(&mut state, alt('2'));
+        let thread = |author: &str, replies: usize| ReviewThread {
+            author: author.into(),
+            location: None,
+            body: "Why?".into(),
+            created_at: None,
+            replies: (0..replies)
+                .map(|i| ThreadNote {
+                    author: "Me".into(),
+                    body: format!("Answer {i}"),
+                    created_at: None,
+                })
+                .collect(),
+        };
+        let id = MrId::new("group/api", 4);
+        let updated = state.gitlab.mrs[&id].updated_at;
+
+        // While the threads load, l explains instead of moving.
+        update(&mut state, key('l'));
+        assert_eq!(state.gitlab.pane, MrPane::List);
+        assert!(state.notice.is_some());
+
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    threads: vec![thread("Ada", 2), thread("Grace", 0)],
+                    failed_jobs: vec![],
+                }),
+            ),
+        );
+        update(&mut state, key('l'));
+        assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 0 });
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Threads { cursor: 1 },
+            "stops at the last"
+        );
+
+        update(&mut state, key('k'));
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Thread {
+                index: 0,
+                scroll: 0
+            }
+        );
+        update(&mut state, key('j'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Thread {
+                index: 0,
+                scroll: 1
+            }
+        );
+
+        update(&mut state, key('h'));
+        assert_eq!(state.gitlab.pane, MrPane::Threads { cursor: 0 });
+        update(&mut state, key('q'));
+        assert_eq!(state.gitlab.pane, MrPane::List);
+        assert!(!state.quit, "q steps back out of a pane first");
+        update(&mut state, key('q'));
+        assert!(state.quit);
     }
 }

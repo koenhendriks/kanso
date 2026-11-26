@@ -87,6 +87,9 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('G') | KeyCode::End => Some(Bottom),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
+            KeyCode::Esc => Some(Back),
             _ => None,
         };
     }

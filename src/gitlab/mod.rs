@@ -8,7 +8,7 @@ use serde_json::json;
 
 pub use client::{GitlabClient, GitlabError};
 
-use crate::domain::mr::{FailedJob, ReviewThread};
+use crate::domain::mr::{FailedJob, ReviewThread, ThreadNote};
 use crate::domain::{GitlabUser, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
 
 /// How far back merged merge requests are fetched, so Done tickets keep
@@ -57,7 +57,7 @@ query Detail($path: ID!, $iid: String!) {
       discussions(first: 100) {
         nodes {
           resolvable resolved
-          notes(first: 1) { nodes { body author { username name } position { newPath newLine oldPath oldLine } } }
+          notes(first: 50) { nodes { body system createdAt author { username name } position { newPath newLine oldPath oldLine } } }
         }
       }
       headPipeline { jobs(statuses: [FAILED], first: 20) { nodes { name stage { name } webPath } } }
@@ -199,17 +199,29 @@ pub async fn fetch_detail(
         .nodes
         .into_iter()
         .filter(|d| d.resolvable && !d.resolved)
-        .filter_map(|d| d.notes.nodes.into_iter().next())
-        .map(|note| ReviewThread {
-            author: note.author.map_or_else(|| "someone".into(), |a| a.name),
-            location: note.position.and_then(|p| {
-                let path = p.new_path.or(p.old_path)?;
-                Some(match p.new_line.or(p.old_line) {
-                    Some(line) => format!("{path}:{line}"),
-                    None => path,
+        .filter_map(|d| {
+            let mut notes = d.notes.nodes.into_iter().filter(|n| !n.system);
+            let first = notes.next()?;
+            let replies = notes
+                .map(|note| ThreadNote {
+                    author: author_name(note.author),
+                    body: note.body,
+                    created_at: note.created_at.and_then(|t| t.parse().ok()),
                 })
-            }),
-            body: note.body,
+                .collect();
+            Some(ReviewThread {
+                author: author_name(first.author),
+                location: first.position.and_then(|p| {
+                    let path = p.new_path.or(p.old_path)?;
+                    Some(match p.new_line.or(p.old_line) {
+                        Some(line) => format!("{path}:{line}"),
+                        None => path,
+                    })
+                }),
+                body: first.body,
+                created_at: first.created_at.and_then(|t| t.parse().ok()),
+                replies,
+            })
         })
         .collect();
     let failed_jobs = raw
@@ -227,6 +239,10 @@ pub async fn fetch_detail(
         threads,
         failed_jobs,
     })
+}
+
+fn author_name(user: Option<dto::User>) -> String {
+    user.map_or_else(|| "someone".into(), |u| u.name)
 }
 
 fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {

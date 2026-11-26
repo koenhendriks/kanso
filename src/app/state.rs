@@ -214,6 +214,18 @@ pub struct GitlabState {
     /// A merge request opened from a ticket. Listed on top of the Merge
     /// requests view when it is not one of mine or waiting for my review.
     pub pinned: Option<(MrId, IssueKey)>,
+    /// Where keys go in the Merge requests view.
+    pub pane: MrPane,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MrPane {
+    #[default]
+    List,
+    /// Picking one of the selected merge request's open review threads.
+    Threads { cursor: usize },
+    /// One thread opened with all its replies.
+    Thread { index: usize, scroll: u16 },
 }
 
 impl GitlabState {

@@ -115,6 +115,11 @@ fn write_merge_request(out: &mut String, mr: &MergeRequest, detail: Option<&MrDe
             let body: String = thread.body.chars().take(THREAD_CHARS).collect();
             let body = body.trim().replace('\n', "\n  ");
             let _ = writeln!(out, "- {}{location}: {body}", thread.author);
+            for reply in &thread.replies {
+                let body: String = reply.body.chars().take(THREAD_CHARS).collect();
+                let body = body.trim().replace('\n', "\n    ");
+                let _ = writeln!(out, "  - {} replied: {body}", reply.author);
+            }
         }
         let _ = writeln!(out);
     }
@@ -196,6 +201,12 @@ mod tests {
                 author: "Ada".into(),
                 location: Some("app/Export.php:41".into()),
                 body: "This loads every invoice into memory.\nStream it instead.".into(),
+                created_at: None,
+                replies: vec![crate::domain::mr::ThreadNote {
+                    author: "Me".into(),
+                    body: "Would a cursor do?".into(),
+                    created_at: None,
+                }],
             }],
             failed_jobs: vec![FailedJob {
                 name: "phpunit".into(),

@@ -138,8 +138,12 @@ pub struct Discussion {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Note {
     pub body: String,
+    #[serde(default)]
+    pub system: bool,
+    pub created_at: Option<String>,
     pub author: Option<User>,
     pub position: Option<Position>,
 }

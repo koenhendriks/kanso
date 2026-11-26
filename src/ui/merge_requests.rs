@@ -1,11 +1,14 @@
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme};
-use crate::app::state::{DetailState, State};
+use crate::app::state::{DetailState, MrPane, State};
+use crate::domain::mr::ReviewThread;
 use crate::domain::{MergeRequest, MrState};
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
@@ -73,6 +76,11 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
 /// reviews it, its ticket, and the open review threads and failed jobs.
 fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest) {
     let current = theme::current();
+    let picking = match state.gitlab.pane {
+        MrPane::Threads { cursor } => Some(cursor),
+        _ => None,
+    };
+    let mut selected_line = None;
     let mut lines = vec![Line::styled(mr.title.clone(), theme::bold())];
     let mut badge = vec![Span::raw("")];
     badge.extend(mr::badge(mr));
@@ -136,19 +144,47 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                 Style::new().fg(current.red),
             )),
             Some(DetailState::Ready(detail)) => {
+                if let MrPane::Thread { index, scroll } = state.gitlab.pane
+                    && let Some(thread) = detail.threads.get(index)
+                {
+                    let position = (index, detail.threads.len());
+                    render_thread(frame, area, mr, thread, position, scroll);
+                    return;
+                }
                 let heading = format!("Open threads ({})", detail.threads.len());
                 lines.push(Line::styled(heading, theme::bold().fg(current.accent)));
-                for thread in &detail.threads {
+                for (i, thread) in detail.threads.iter().enumerate() {
+                    let selected = picking == Some(i);
+                    let start = lines.len();
+                    let (marker, author_style) = if selected {
+                        (
+                            "▸ ",
+                            Style::new()
+                                .fg(current.on_accent)
+                                .bg(current.accent)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    } else {
+                        ("✎ ", theme::bold())
+                    };
                     let mut head = vec![
-                        Span::styled("✎ ", Style::new().fg(current.accent)),
-                        Span::styled(thread.author.clone(), theme::bold()),
+                        Span::styled(marker, Style::new().fg(current.accent)),
+                        Span::styled(thread.author.clone(), author_style),
                     ];
                     if let Some(location) = &thread.location {
                         head.push(Span::styled(format!("  {location}"), theme::muted()));
                     }
+                    match thread.replies.len() {
+                        0 => {}
+                        1 => head.push(Span::styled("  · 1 reply", theme::muted())),
+                        n => head.push(Span::styled(format!("  · {n} replies"), theme::muted())),
+                    }
                     lines.push(Line::from(head));
                     for body_line in thread.body.lines().take(6) {
                         lines.push(Line::raw(format!("  {body_line}")));
+                    }
+                    if selected {
+                        selected_line = Some(start..lines.len());
                     }
                 }
                 if !detail.failed_jobs.is_empty() {
@@ -165,19 +201,112 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
         }
     }
 
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::border())
         .title(Line::styled(
             format!(" {} {} ", mr.project, mr.reference()),
             theme::bold(),
         ));
+    if picking.is_some() {
+        block = block
+            .border_style(Style::new().fg(current.accent))
+            .title_bottom(
+                Line::styled(" j/k thread · ⏎ open · h back ", theme::muted()).right_aligned(),
+            );
+    }
+    // Keep the thread being picked in view: scroll once it would fall below
+    // the pane, leaving some context above it.
+    let inner = block.inner(area);
+    let scroll = selected_line.map_or(0, |thread| {
+        let above = wrapped_rows(&lines[..thread.start], inner.width);
+        let bottom = above + wrapped_rows(&lines[thread], inner.width);
+        // Only as far as needed to show the whole thread, never past its top.
+        bottom.saturating_sub(inner.height).min(above)
+    });
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
             .block(block),
         area,
     );
+}
+
+/// One review thread with all its replies, scrollable.
+fn render_thread(
+    frame: &mut Frame,
+    area: Rect,
+    mr: &MergeRequest,
+    thread: &ReviewThread,
+    (index, total): (usize, usize),
+    scroll: u16,
+) {
+    let current = theme::current();
+    let mut lines = Vec::new();
+    if let Some(location) = &thread.location {
+        lines.push(Line::styled(location.clone(), theme::muted()));
+        lines.push(Line::default());
+    }
+    let notes = std::iter::once((&thread.author, &thread.body, thread.created_at)).chain(
+        thread
+            .replies
+            .iter()
+            .map(|reply| (&reply.author, &reply.body, reply.created_at)),
+    );
+    for (i, (author, body, created_at)) in notes.enumerate() {
+        let mut head = vec![
+            Span::styled(
+                if i == 0 { "✎ " } else { "↳ " },
+                Style::new().fg(current.accent),
+            ),
+            Span::styled(author.clone(), theme::bold()),
+        ];
+        if let Some(at) = created_at {
+            head.push(Span::styled(
+                format!("  {}", format_time(at)),
+                theme::muted(),
+            ));
+        }
+        lines.push(Line::from(head));
+        for body_line in body.lines() {
+            lines.push(Line::raw(format!("  {body_line}")));
+        }
+        lines.push(Line::default());
+    }
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(current.accent))
+        .title(Line::styled(
+            format!(" {} · thread {}/{total} ", mr.reference(), index + 1),
+            theme::bold(),
+        ))
+        .title_bottom(Line::styled(" j/k scroll · h back ", theme::muted()).right_aligned());
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0))
+            .block(block),
+        area,
+    );
+}
+
+fn wrapped_rows(lines: &[Line], width: u16) -> u16 {
+    let width = usize::from(width.max(1));
+    lines
+        .iter()
+        .map(|line| line.width().max(1).div_ceil(width) as u16)
+        .sum()
+}
+
+fn format_time(at: Timestamp) -> String {
+    let tz = if cfg!(test) {
+        TimeZone::UTC
+    } else {
+        TimeZone::system()
+    };
+    at.to_zoned_datetime(tz).strftime("%d %b %H:%M").to_string()
 }
 
 fn row(state: &State, mr: &MergeRequest, selected: bool) -> Line<'static> {

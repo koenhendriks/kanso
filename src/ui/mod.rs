@@ -225,6 +225,12 @@ mod tests {
                         author: "Ada".into(),
                         location: Some("app/Export.php:41".into()),
                         body: "This loads every invoice into memory.".into(),
+                        created_at: None,
+                        replies: vec![crate::domain::mr::ThreadNote {
+                            author: "Me".into(),
+                            body: "Good point, it streams now.\nSee the second commit.".into(),
+                            created_at: None,
+                        }],
                     }],
                     failed_jobs: vec![FailedJob {
                         name: "phpstan".into(),
@@ -302,6 +308,25 @@ mod tests {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
         assert_snapshot!(render(&state, 130, 18));
+    }
+
+    #[test]
+    fn picking_a_review_thread_in_the_merge_request_pane() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.pane = crate::app::state::MrPane::Threads { cursor: 0 };
+        assert_snapshot!(render(&state, 130, 22));
+    }
+
+    #[test]
+    fn opened_review_thread_shows_its_replies() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.pane = crate::app::state::MrPane::Thread {
+            index: 0,
+            scroll: 0,
+        };
+        assert_snapshot!(render(&state, 130, 16));
     }
 
     #[test]

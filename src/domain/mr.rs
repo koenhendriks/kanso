@@ -183,10 +183,22 @@ pub struct MrDetail {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewThread {
+    /// Author and text of the comment that opened the thread.
     pub author: String,
     /// `path:line` for comments on the diff, `None` for general comments.
     pub location: Option<String>,
     pub body: String,
+    pub created_at: Option<Timestamp>,
+    /// The comments after the first, oldest first, without GitLab's own
+    /// system notes ("changed this line in version 2").
+    pub replies: Vec<ThreadNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadNote {
+    pub author: String,
+    pub body: String,
+    pub created_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
