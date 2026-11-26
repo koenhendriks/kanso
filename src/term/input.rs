@@ -29,11 +29,16 @@ impl InputTask {
                     Some(Ok(Event::Resize(..))) => Msg::Resize,
                     Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                     Some(Ok(_)) => continue,
+                    // Reading only fails or ends once the terminal is gone.
                     Some(Err(err)) => {
-                        tracing::error!(%err, "terminal input error");
+                        tracing::warn!(%err, "terminal input failed, quitting");
+                        super::tui::detach();
                         Msg::Quit
                     }
-                    None => Msg::Quit,
+                    None => {
+                        super::tui::detach();
+                        Msg::Quit
+                    }
                 };
                 let quit = matches!(msg, Msg::Quit);
                 if tx.send(msg).is_err() || quit {

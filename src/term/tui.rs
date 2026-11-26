@@ -11,6 +11,7 @@ use ratatui::DefaultTerminal;
 use ratatui::backend::CrosstermBackend;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+static DETACHED: AtomicBool = AtomicBool::new(false);
 
 /// Restores the terminal when dropped, so an early `?` return out of the app
 /// loop cannot leave the shell in raw mode.
@@ -44,6 +45,44 @@ pub fn restore() -> io::Result<()> {
     let screen = execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
     disable_raw_mode()?;
     screen
+}
+
+/// Gives up on a terminal that is gone (window closed, tmux pane killed):
+/// points stdout and stderr at /dev/null and stops any restore attempts.
+///
+/// Writing to a closed pseudo-terminal fails with EIO. Left alone, the
+/// shutdown path writes anyway: ratatui's `Terminal` drop reports a failed
+/// cursor restore with `eprintln!`, which panics on the dead stderr, and the
+/// panic hook's own report panics again, so the process aborts with a core
+/// dump.
+pub fn detach() {
+    if DETACHED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    ACTIVE.store(false, Ordering::SeqCst);
+    let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") else {
+        return;
+    };
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&null);
+    // SAFETY: dup2 only repoints descriptors 1 and 2; `null` stays open until
+    // both duplicates exist, and nothing holds borrowed views of fds 1 and 2
+    // that this could invalidate.
+    unsafe {
+        libc::dup2(fd, libc::STDOUT_FILENO);
+        libc::dup2(fd, libc::STDERR_FILENO);
+    }
+}
+
+/// Ends the TUI on every exit path, including after errors. A terminal that
+/// can no longer be written to is detached first, so dropping `terminal`
+/// (which restores the cursor itself) cannot crash.
+pub fn shutdown(mut terminal: DefaultTerminal) {
+    let restored = restore();
+    let cursor = terminal.show_cursor();
+    if restored.is_err() || cursor.is_err() {
+        detach();
+    }
+    drop(terminal);
 }
 
 /// Must run after color-eyre installs its hook, so the report is printed to a

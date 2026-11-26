@@ -211,7 +211,11 @@ pub async fn run(doc: &mut ConfigDoc, missing: Missing) -> Result<Outcome> {
     let mut tick = tokio::time::interval(Duration::from_millis(120));
 
     let outcome = loop {
-        terminal.draw(|frame| view::render(frame, &wizard))?;
+        // A failed draw means the terminal is gone; stop like a quit so the
+        // shutdown below still runs.
+        if terminal.draw(|frame| view::render(frame, &wizard)).is_err() {
+            break Outcome::Quit;
+        }
         let flow = tokio::select! {
             Some(msg) = keys.recv() => match msg {
                 Msg::Key(key) => wizard.key(key, doc, &event_tx),
@@ -235,6 +239,7 @@ pub async fn run(doc: &mut ConfigDoc, missing: Missing) -> Result<Outcome> {
         }
     };
     input.stop().await;
+    tui::shutdown(terminal);
     Ok(outcome)
 }
 

@@ -153,41 +153,47 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     let mut next_draw = Instant::now();
     let mut foreground: Option<Box<LaunchSpec>> = None;
 
-    loop {
-        if let Some(spec) = foreground.take() {
-            run_foreground(&mut terminal, &mut input, *spec, &tx).await?;
-            state.dirty = true;
-        }
-        if state.dirty && Instant::now() >= next_draw {
-            terminal.draw(|frame| ui::view(frame, &state))?;
-            state.dirty = false;
-            next_draw = Instant::now() + FRAME;
-        }
+    // Every exit, errors included, goes through tui::shutdown below.
+    let result: Result<()> = async {
+        loop {
+            if let Some(spec) = foreground.take() {
+                run_foreground(&mut terminal, &mut input, *spec, &tx).await?;
+                state.dirty = true;
+            }
+            if state.dirty && Instant::now() >= next_draw {
+                terminal.draw(|frame| ui::view(frame, &state))?;
+                state.dirty = false;
+                next_draw = Instant::now() + FRAME;
+            }
 
-        tokio::select! {
-            Some(msg) = rx.recv() => {
-                handle(&mut state, msg, &mut exec, &mut foreground);
-                // Drain whatever else is queued so a burst becomes one draw.
-                while let Ok(msg) = rx.try_recv() {
+            tokio::select! {
+                Some(msg) = rx.recv() => {
                     handle(&mut state, msg, &mut exec, &mut foreground);
+                    // Drain whatever else is queued so a burst becomes one draw.
+                    while let Ok(msg) = rx.try_recv() {
+                        handle(&mut state, msg, &mut exec, &mut foreground);
+                    }
                 }
+                _ = spinner.tick(), if state.animating() => {
+                    handle(&mut state, Msg::Tick, &mut exec, &mut foreground);
+                }
+                _ = sleep_until(next_draw), if state.dirty => {}
             }
-            _ = spinner.tick(), if state.animating() => {
-                handle(&mut state, Msg::Tick, &mut exec, &mut foreground);
-            }
-            _ = sleep_until(next_draw), if state.dirty => {}
-        }
 
-        if state.quit {
-            break;
+            if state.quit {
+                break;
+            }
         }
+        Ok(())
     }
+    .await;
 
     if let Some(input) = input {
         input.stop().await;
     }
     jira_sync.abort();
-    Ok(())
+    tui::shutdown(terminal);
+    result
 }
 
 /// `Ok(None)` when GitLab is not configured; `Err` when it is but the token
@@ -311,7 +317,12 @@ fn spawn_signal_handler(tx: UnboundedSender<Msg>) -> Result<()> {
         loop {
             tokio::select! {
                 _ = term.recv() => break,
-                _ = hup.recv() => break,
+                _ = hup.recv() => {
+                    // The terminal closed. Detach right away: the app loop may
+                    // still draw before it sees the quit message.
+                    tui::detach();
+                    break;
+                }
                 _ = int.recv() => continue,
             }
         }

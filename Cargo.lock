@@ -1552,6 +1552,7 @@ dependencies = [
  "futures",
  "insta",
  "jiff",
+ "libc",
  "open",
  "pretty_assertions",
  "ratatui",
