@@ -90,6 +90,17 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 };
                 state.gitlab.details.insert(id, (mr.updated_at, detail));
             }
+            fetch_images(state)
+        }
+        Msg::Image { src, result } => {
+            state.dirty = true;
+            state.gitlab.images.insert(
+                src,
+                match result {
+                    Ok(image) => Loadable::Ready(image),
+                    Err(error) => Loadable::Failed(error),
+                },
+            );
             vec![]
         }
         Msg::Issue { key, result } => {
@@ -383,15 +394,26 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         _ => {}
     }
-    match action {
-        Action::GoToTicket => return go_to_ticket(state),
-        Action::JumpDescription => return jump_to(state, PanelSection::Description),
-        Action::JumpThreads => return jump_to(state, PanelSection::Threads),
-        _ => {}
+    if action == Action::GoToTicket {
+        return go_to_ticket(state);
     }
-    match state.gitlab.pane {
+    let mut cmds = match (action, state.gitlab.pane) {
+        (Action::JumpDescription, _) => jump_to(state, PanelSection::Description),
+        (Action::JumpThreads, _) => jump_to(state, PanelSection::Threads),
+        (_, pane) => mr_pane(state, pane, action),
+    };
+    cmds.extend(fetch_images(state));
+    cmds
+}
+
+fn mr_pane(state: &mut State, pane: MrPane, action: Action) -> Vec<Cmd> {
+    match pane {
         MrPane::List => mr_list(state, action),
         MrPane::Panel { cursor, scroll } => panel_step(state, cursor, scroll, action),
+        MrPane::Image { index } => {
+            image_step(state, index, action);
+            vec![]
+        }
         pane @ (MrPane::Threads { .. } | MrPane::Thread { .. } | MrPane::Job { .. }) => {
             let (next, fetch) = {
                 let items = state.gitlab.selected_items();
@@ -406,6 +428,49 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
             fetch_job_log(state, fetch)
         }
     }
+}
+
+/// An image shown full size: j/k step through the description's images,
+/// anything that means back returns to its row in the panel.
+fn image_step(state: &mut State, index: usize, action: Action) {
+    let count = state.gitlab.selected_images().len();
+    state.gitlab.pane = match action {
+        Action::Down | Action::Right => MrPane::Image {
+            index: (index + 1).min(count.saturating_sub(1)),
+        },
+        Action::Up => MrPane::Image {
+            index: index.saturating_sub(1),
+        },
+        Action::Left | Action::Back | Action::Quit | Action::Open => {
+            panel_at(state, PanelRow::Image(index))
+        }
+        _ => MrPane::Image { index },
+    };
+}
+
+/// The images of the selected merge request's description, once that is
+/// unfolded: until then nobody looks at them, so they are not fetched.
+fn fetch_images(state: &mut State) -> Vec<Cmd> {
+    if state.view != View::MergeRequests || state.gitlab.folds.folded(PanelSection::Description) {
+        return vec![];
+    }
+    let Some(project) = state.gitlab.selected().map(|mr| mr.project.clone()) else {
+        return vec![];
+    };
+    let mut cmds = Vec::new();
+    for image in state.gitlab.selected_images() {
+        if !state.gitlab.images.contains_key(&image.src) {
+            state
+                .gitlab
+                .images
+                .insert(image.src.clone(), Loadable::Loading);
+            cmds.push(Cmd::FetchImage {
+                project: project.clone(),
+                src: image.src,
+            });
+        }
+    }
+    cmds
 }
 
 /// The panel focused with the cursor on `row`, or on its first row when
@@ -478,6 +543,10 @@ fn panel_step(state: &mut State, cursor: usize, scroll: u16, action: Action) -> 
                 let folded = state.gitlab.folds.folded(*section);
                 state.gitlab.folds.set(*section, !folded);
                 state.gitlab.pane = panel_at(state, PanelRow::Section(*section));
+                return vec![];
+            }
+            Some(PanelRow::Image(index)) => {
+                state.gitlab.pane = MrPane::Image { index: *index };
                 return vec![];
             }
             Some(PanelRow::Item(item)) => {
@@ -2136,6 +2205,88 @@ mod tests {
             .iter()
             .find(|(n, _)| n == name)
             .map_or("", |(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn description_images_load_when_unfolded_and_open_full_size() {
+        use std::sync::Arc;
+
+        use crate::app::state::ImageData;
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::MrDetail;
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        update(&mut state, alt('2'));
+        let id = MrId::new("group/api", 4);
+        let description = "Before\n\n![image](/uploads/a1/before.png)\n\nAfter\n\n![After](/uploads/b2/after.png){width=400}";
+        let cmds = update(
+            &mut state,
+            Msg::MrDetail {
+                id: id.clone(),
+                result: Ok(MrDetail {
+                    description: description.into(),
+                    threads: vec![],
+                    failed_jobs: vec![],
+                }),
+            },
+        );
+        assert!(cmds.is_empty(), "a folded description fetches no images");
+
+        let cmds = update(&mut state, key('d'));
+        let fetched: Vec<&str> = cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::FetchImage { project, src } if project == "group/api" => Some(src.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(fetched, ["/uploads/a1/before.png", "/uploads/b2/after.png"]);
+        assert!(
+            update(&mut state, key('j')).is_empty(),
+            "each image is fetched once"
+        );
+        assert_eq!(
+            state.gitlab.panel_rows(),
+            [
+                PanelRow::Section(PanelSection::Description),
+                PanelRow::Image(0),
+                PanelRow::Image(1),
+            ]
+        );
+
+        update(
+            &mut state,
+            Msg::Image {
+                src: "/uploads/a1/before.png".into(),
+                result: Ok(ImageData(Arc::new(image::DynamicImage::new_rgb8(4, 2)))),
+            },
+        );
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        update(&mut state, enter());
+        assert_eq!(state.gitlab.pane, MrPane::Image { index: 0 });
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Image { index: 1 },
+            "stops at the last"
+        );
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        );
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel {
+                cursor: 2,
+                scroll: 0
+            },
+            "back on the image's row"
+        );
     }
 
     #[test]

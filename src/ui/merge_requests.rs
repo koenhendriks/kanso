@@ -1,11 +1,13 @@
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{SPINNER, mr, theme, thread};
-use crate::app::state::{DetailState, MERGED_PAGE, MrPane, PanelSection, State};
+use super::{SPINNER, images, mr, theme, thread};
+use crate::app::state::{
+    DetailState, ImageData, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
+};
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{MergeRequest, MrState};
 
@@ -25,6 +27,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             "No open merge requests of yours or waiting for your review."
         };
         render_message(frame, area, message);
+        return;
+    }
+
+    if let MrPane::Image { index } = gitlab.pane {
+        render_image(frame, area, state, index);
         return;
     }
 
@@ -125,6 +132,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
         _ => None,
     };
     let mut selected_line = None;
+    // Images go on top of blank lines reserved for them, once the text is drawn.
+    let mut placed: Vec<Placed> = Vec::new();
     let mut lines = vec![Line::styled(mr.title.clone(), theme::bold())];
     let mut badge = vec![Span::raw("")];
     badge.extend(mr::badge(mr));
@@ -245,12 +254,39 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                         selected,
                         current.accent,
                     ));
-                    if !folded {
-                        lines.extend(thread::wrap_indented(
-                            thread::markdown(description, width),
-                            inner_width,
-                            "  ",
-                        ));
+                    for part in thread::markdown_parts(description, width)
+                        .into_iter()
+                        .filter(|_| !folded)
+                    {
+                        match part {
+                            thread::Part::Lines(text) => {
+                                lines.extend(thread::wrap_indented(text, inner_width, "  "));
+                            }
+                            thread::Part::Image(image) => {
+                                let loaded = state.gitlab.images.get(&image.src);
+                                let size = match loaded {
+                                    Some(Loadable::Ready(data)) => images::inline_size(
+                                        &data.0,
+                                        Size::new(width, INLINE_IMAGE_ROWS),
+                                    ),
+                                    _ => None,
+                                };
+                                let rows = size.map_or(0, |s| usize::from(s.height));
+                                let start = lines.len();
+                                let selected = is_cursor(start, start + 1 + rows);
+                                lines.push(image_line(&image.label(), loaded, selected, state));
+                                if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
+                                    placed.push(Placed {
+                                        line: lines.len(),
+                                        key: image.src.clone(),
+                                        image: data.clone(),
+                                        size,
+                                    });
+                                    // Its rows, and one to keep what follows off the image.
+                                    lines.extend((0..=rows).map(|_| Line::default()));
+                                }
+                            }
+                        }
                     }
                     lines.push(Line::default());
                 }
@@ -346,6 +382,10 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
     let follow = selected_line.map_or(0, |picked| thread::scroll_to(&lines, picked, inner));
     let most = thread::wrapped_rows(&lines, inner.width).saturating_sub(inner.height);
     let scroll = follow.saturating_add(extra).min(most.max(follow));
+    let rows_above: Vec<u16> = placed
+        .iter()
+        .map(|p| thread::wrapped_rows(&lines[..p.line], inner.width))
+        .collect();
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -353,6 +393,119 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             .block(block),
         area,
     );
+    for (p, above) in placed.iter().zip(rows_above) {
+        let top = i32::from(above) - i32::from(scroll);
+        images::render_inline(
+            frame,
+            inner,
+            &p.key,
+            &p.image.0,
+            p.size,
+            (2, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
+        );
+    }
+}
+
+/// One of the description's images over the whole view.
+fn render_image(frame: &mut Frame, area: Rect, state: &State, index: usize) {
+    let images_list = state.gitlab.selected_images();
+    let Some(image) = images_list.get(index) else {
+        return;
+    };
+    let count = images_list.len();
+    let position = if count > 1 {
+        format!(" {}/{count}", index + 1)
+    } else {
+        String::new()
+    };
+    let hints = if count > 1 {
+        " j/k next/previous · esc back "
+    } else {
+        " esc back "
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .title(Line::styled(
+            format!(" {}{position} ", image.label()),
+            theme::bold(),
+        ))
+        .title_bottom(Line::styled(hints, theme::muted()).right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let message = match state.gitlab.images.get(&image.src) {
+        Some(Loadable::Ready(data)) if images::enabled() => {
+            images::render_full(frame, inner, &image.src, &data.0);
+            return;
+        }
+        Some(Loadable::Ready(data)) => {
+            format!("{}x{} pixels", data.0.width(), data.0.height())
+        }
+        Some(Loadable::Failed(error)) => format!("Could not load the image: {error}"),
+        None | Some(Loadable::Loading) => format!(
+            "{} Loading the image",
+            SPINNER[state.spinner % SPINNER.len()]
+        ),
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(message, theme::muted())).alignment(Alignment::Center),
+        Rect {
+            y: inner.y + inner.height / 2,
+            height: 1.min(inner.height),
+            ..inner
+        },
+    );
+}
+
+/// Rows a description image takes in the side panel at most.
+const INLINE_IMAGE_ROWS: u16 = 14;
+
+/// An image waiting to be drawn over the blank lines from `line` on.
+struct Placed {
+    line: usize,
+    key: String,
+    image: ImageData,
+    size: Size,
+}
+
+/// The selectable caption above an image: its name, or how loading went.
+fn image_line(
+    label: &str,
+    loaded: Option<&Loadable<ImageData>>,
+    selected: bool,
+    state: &State,
+) -> Line<'static> {
+    let current = theme::current();
+    let (marker, style) = if selected {
+        (
+            "  ▸ ",
+            Style::new()
+                .fg(current.on_accent)
+                .bg(current.accent)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("  ▣ ", theme::muted())
+    };
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(current.accent)),
+        Span::styled(label.to_owned(), style),
+    ];
+    match loaded {
+        None | Some(Loadable::Loading) => spans.push(Span::styled(
+            format!("  {} loading", SPINNER[state.spinner % SPINNER.len()]),
+            theme::muted(),
+        )),
+        Some(Loadable::Failed(error)) => spans.push(Span::styled(
+            format!("  could not load: {error}"),
+            Style::new().fg(current.red),
+        )),
+        Some(Loadable::Ready(_)) if selected => {
+            spans.push(Span::styled("  ⏎ full size", theme::muted()));
+        }
+        Some(Loadable::Ready(_)) => {}
+    }
+    Line::from(spans)
 }
 
 /// `▾ Open threads 3`: folded sections point right, unfolded ones down.

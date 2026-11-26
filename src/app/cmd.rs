@@ -59,6 +59,11 @@ pub enum Cmd {
     FetchTransitions(IssueKey),
     /// A ticket that is not on the board.
     FetchIssue(IssueKey),
+    /// An image from a description of a merge request in `project`.
+    FetchImage {
+        project: String,
+        src: String,
+    },
     /// Assigns the issue to this account, or unassigns it with `None`.
     Assign {
         key: IssueKey,
@@ -208,6 +213,18 @@ impl Executor {
                         .await
                         .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::Assigned { key, result });
+                });
+            }
+            Cmd::FetchImage { project, src } => {
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = match gitlab {
+                        Some(client) => gitlab::fetch_image(&client, &project, &src)
+                            .await
+                            .map(|image| crate::app::state::ImageData(Arc::new(image))),
+                        None => Err("GitLab is not configured".to_owned()),
+                    };
+                    let _ = tx.send(Msg::Image { src, result });
                 });
             }
             Cmd::FetchIssue(key) => {

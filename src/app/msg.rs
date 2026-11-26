@@ -37,6 +37,11 @@ pub enum Msg {
         to: String,
         result: Result<(), String>,
     },
+    /// An image of a description, by its `src`.
+    Image {
+        src: String,
+        result: Result<crate::app::state::ImageData, String>,
+    },
     JobLog {
         job_id: u64,
         result: Result<Vec<String>, String>,

@@ -107,6 +107,22 @@ impl GitlabClient {
     }
 
     /// A REST call returning plain text, such as a job's log.
+    /// A file by full URL. The token only goes along to this GitLab's own
+    /// host, never to an image hosted elsewhere.
+    pub async fn bytes(&self, url: &str) -> Result<Vec<u8>, GitlabError> {
+        let mut request = self.http.get(url);
+        if url.starts_with(&format!("{}/", self.host)) {
+            request = request.bearer_auth(self.token.expose_secret());
+        }
+        let response = request.send().await.map_err(GitlabError::Network)?;
+        let bytes = Self::check(response)
+            .await?
+            .bytes()
+            .await
+            .map_err(GitlabError::Network)?;
+        Ok(bytes.to_vec())
+    }
+
     pub async fn rest_text(&self, path: &str) -> Result<String, GitlabError> {
         let response = self
             .http

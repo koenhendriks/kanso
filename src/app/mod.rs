@@ -169,6 +169,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     };
 
     let (mut terminal, _guard) = tui::init()?;
+    ui::images::init();
     let mut input = Some(InputTask::start(tx.clone()));
     let mut spinner = tokio::time::interval(SPINNER_TICK);
     let mut next_draw = Instant::now();
@@ -179,6 +180,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         loop {
             if let Some(spec) = foreground.take() {
                 run_foreground(&mut terminal, &mut input, *spec, &tx).await?;
+                ui::images::forget();
                 state.dirty = true;
             }
             if state.dirty && Instant::now() >= next_draw {

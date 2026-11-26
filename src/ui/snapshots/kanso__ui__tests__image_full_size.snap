@@ -1,0 +1,14 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 90, 10)"
+---
+" kanso   1 Board   2 Merge requests                                                    Me "
+"──────────────────────────────────────────────────────────────────────────────────────────"
+"╭ Result 2/2 ────────────────────────────────────────────────────────────────────────────╮"
+"│                                                                                        │"
+"│                                                                                        │"
+"│                         Could not load the image: 404 Not Found                        │"
+"│                                                                                        │"
+"│                                                                                        │"
+"╰────────────────────────────────────────────────────────── j/k next/previous · esc back ╯"
+" j/k move  ⏎ panel  c/C claude  d desc  t threads  \ ticket  p by pro synced 14 Nov 22:13 "

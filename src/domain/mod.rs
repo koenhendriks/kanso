@@ -2,6 +2,7 @@ pub mod board;
 pub mod filter;
 pub mod issue;
 pub mod link;
+pub mod markdown;
 pub mod mr;
 pub mod repo;
 pub mod session;

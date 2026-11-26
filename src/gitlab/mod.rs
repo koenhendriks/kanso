@@ -215,6 +215,71 @@ pub async fn fetch_merged(
 /// Lines kept from the end of a job's log.
 const JOB_LOG_LINES: usize = 400;
 
+/// Images are kept at most this many pixels wide or high; that is more than
+/// a terminal shows and keeps memory and encoding time in check.
+const IMAGE_MAX_SIDE: u32 = 2400;
+
+/// Where an image a merge request's Markdown points at can be fetched, in
+/// the order to try. GitLab writes uploads relative to the project
+/// (`/uploads/<secret>/<file>`); the API serves those to a token since
+/// GitLab 17.4, older versions only on the web path.
+pub fn image_urls(host: &str, project: &str, src: &str) -> Vec<String> {
+    let host = host.trim_end_matches('/');
+    if src.starts_with("https://") || src.starts_with("http://") {
+        return vec![src.to_owned()];
+    }
+    if let Some(rest) = src.strip_prefix("/uploads/") {
+        let encoded = project.replace('/', "%2F");
+        return vec![
+            format!("{host}/api/v4/projects/{encoded}/uploads/{rest}"),
+            format!("{host}/{project}/uploads/{rest}"),
+        ];
+    }
+    match src.strip_prefix('/') {
+        Some(path) => vec![format!("{host}/{path}")],
+        None => vec![format!("{host}/{project}/{src}")],
+    }
+}
+
+/// An image from a merge request, decoded and scaled down when huge.
+pub async fn fetch_image(
+    client: &GitlabClient,
+    project: &str,
+    src: &str,
+) -> Result<image::DynamicImage, String> {
+    let mut error = String::from("no address to fetch it from");
+    for url in image_urls(client.host(), project, src) {
+        let bytes = match client.bytes(&url).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                error = err.to_string();
+                continue;
+            }
+        };
+        // A sign-in page answers with 200 too, so the bytes decide.
+        let decoded = tokio::task::spawn_blocking(move || {
+            image::load_from_memory(&bytes).map(|image| {
+                if image.width().max(image.height()) > IMAGE_MAX_SIDE {
+                    image.resize(
+                        IMAGE_MAX_SIDE,
+                        IMAGE_MAX_SIDE,
+                        image::imageops::FilterType::Triangle,
+                    )
+                } else {
+                    image
+                }
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        match decoded {
+            Ok(image) => return Ok(image),
+            Err(err) => error = format!("not an image GitLab served ({err})"),
+        }
+    }
+    Err(error)
+}
+
 /// The last lines of a job's log, with its ANSI colors, fetched only when
 /// someone opens the job.
 pub async fn fetch_job_log(
@@ -410,6 +475,26 @@ pub fn project_from_remote(remote: &str, host: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_addresses_for_uploads_paths_and_full_urls() {
+        let host = "https://git.example.com/";
+        assert_eq!(
+            image_urls(host, "group/api", "/uploads/abc123/shot.png"),
+            [
+                "https://git.example.com/api/v4/projects/group%2Fapi/uploads/abc123/shot.png",
+                "https://git.example.com/group/api/uploads/abc123/shot.png",
+            ]
+        );
+        assert_eq!(
+            image_urls(host, "group/api", "/-/project/7/uploads/abc/a.png"),
+            ["https://git.example.com/-/project/7/uploads/abc/a.png"]
+        );
+        assert_eq!(
+            image_urls(host, "group/api", "https://cdn.example.org/a.png"),
+            ["https://cdn.example.org/a.png"]
+        );
+    }
 
     #[test]
     fn job_log_keeps_what_the_terminal_shows_at_the_end() {

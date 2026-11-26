@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
+use image::DynamicImage;
 use jiff::Timestamp;
 
 use super::textarea::TextArea;
@@ -9,6 +11,7 @@ use crate::claude::task::Task;
 use crate::config::RepoConfig;
 use crate::domain::filter::is_mine;
 use crate::domain::link::link;
+use crate::domain::markdown::{ImageRef, images_in};
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{
     BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
@@ -210,6 +213,24 @@ pub enum DetailState {
     Failed(String),
 }
 
+/// A decoded image, shared between the state and the UI's encoded copies.
+#[derive(Clone)]
+pub struct ImageData(pub Arc<DynamicImage>);
+
+impl PartialEq for ImageData {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ImageData {}
+
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageData({}x{})", self.0.width(), self.0.height())
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct GitlabState {
     pub enabled: bool,
@@ -246,6 +267,9 @@ pub struct GitlabState {
     pub by_project: bool,
     /// Tails of failed job logs by job id, fetched when a job is opened.
     pub job_logs: HashMap<u64, Loadable<Vec<String>>>,
+    /// Images of descriptions by their `src`, fetched once the
+    /// description is unfolded.
+    pub images: HashMap<String, Loadable<ImageData>>,
     /// Which side panel sections are folded, for every merge request.
     pub folds: Folds,
 }
@@ -264,6 +288,10 @@ impl GitlabState {
         let mut rows = Vec::new();
         if !detail.description.trim().is_empty() {
             rows.push(PanelRow::Section(PanelSection::Description));
+            if !self.folds.folded(PanelSection::Description) {
+                let images = images_in(&detail.description).len();
+                rows.extend((0..images).map(PanelRow::Image));
+            }
         }
         if mr.state == MrState::Opened {
             let threads = detail.threads.len();
@@ -282,6 +310,17 @@ impl GitlabState {
             }
         }
         rows
+    }
+
+    /// The images of the selected merge request's description, once loaded.
+    pub fn selected_images(&self) -> Vec<ImageRef> {
+        let Some(mr) = self.selected() else {
+            return vec![];
+        };
+        match self.detail(&mr.id) {
+            Some(DetailState::Ready(detail)) => images_in(&detail.description),
+            _ => vec![],
+        }
     }
 
     /// The selected merge request's review threads, then its failed jobs.
@@ -323,6 +362,9 @@ pub enum MrPane {
     /// A failed job's log opened; `from_bottom` counts rows up from its end,
     /// where the error usually is.
     Job { index: usize, from_bottom: u16 },
+    /// An image of the description shown as large as the view allows;
+    /// `index` counts the description's images.
+    Image { index: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +379,8 @@ pub enum PanelSection {
 pub enum PanelRow {
     /// A section header; Enter folds or unfolds it.
     Section(PanelSection),
+    /// An image of the description, by its position there.
+    Image(usize),
     /// An index into `GitlabState::selected_items`.
     Item(usize),
 }
@@ -420,7 +464,7 @@ impl GitlabState {
         let [authored, waiting, approved] = self.my_lists();
         let mut sections = Vec::new();
         let mut merged: Vec<&MergeRequest> = self.merged.iter().collect();
-        merged.sort_by(|a, b| b.merged_at.cmp(&a.merged_at));
+        merged.sort_by_key(|mr| std::cmp::Reverse(mr.merged_at));
         if let Some((id, key)) = &self.pinned
             && !authored
                 .iter()
@@ -836,6 +880,11 @@ impl State {
         self.gitlab.sync.in_flight
             || self.gitlab.merged_loading
             || self.sync.in_flight
+            || self
+                .gitlab
+                .images
+                .values()
+                .any(|image| matches!(image, Loadable::Loading))
             || self
                 .opened
                 .as_ref()

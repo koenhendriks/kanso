@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
 use crate::app::state::Loadable;
+use crate::domain::markdown::{Chunk, ImageRef, split};
 use crate::domain::mr::ReviewThread;
 
 /// One thread with all its replies, scrollable, messages separated by a
@@ -141,6 +142,24 @@ pub fn render_job(
 /// (common in review comments) came out as plain text. Every code block now
 /// gets a bar and a raised background, and known languages keep their colors.
 pub fn markdown(body: &str, width: u16) -> Vec<Line<'static>> {
+    markdown_parts(body, width)
+        .into_iter()
+        .flat_map(|part| match part {
+            Part::Lines(lines) => lines,
+            Part::Image(image) => {
+                vec![Line::styled(format!("▣ {}", image.label()), theme::muted())]
+            }
+        })
+        .collect()
+}
+
+/// Rendered Markdown with the images left for the caller to place.
+pub enum Part {
+    Lines(Vec<Line<'static>>),
+    Image(ImageRef),
+}
+
+pub fn markdown_parts(body: &str, width: u16) -> Vec<Part> {
     let current = theme::current();
     let options = tui_markdown::Options::new(Styles {
         accent: current.accent,
@@ -150,6 +169,7 @@ pub fn markdown(body: &str, width: u16) -> Vec<Line<'static>> {
         quote: current.dim,
     })
     .table_width(width);
+    let mut parts = Vec::new();
     let mut lines = Vec::new();
     for block in split(body) {
         match block {
@@ -166,12 +186,28 @@ pub fn markdown(body: &str, width: u16) -> Vec<Line<'static>> {
                 lines.extend(code_block(&lang, &code, width));
                 lines.push(Line::default());
             }
+            Chunk::Image(image) => {
+                trim_blank_end(&mut lines);
+                if !lines.is_empty() {
+                    lines.push(Line::default());
+                    parts.push(Part::Lines(std::mem::take(&mut lines)));
+                }
+                parts.push(Part::Image(image));
+                lines.push(Line::default());
+            }
         }
     }
+    trim_blank_end(&mut lines);
+    if !lines.is_empty() {
+        parts.push(Part::Lines(lines));
+    }
+    parts
+}
+
+fn trim_blank_end(lines: &mut Vec<Line<'static>>) {
     while lines.last().is_some_and(|l| l.width() == 0) {
         lines.pop();
     }
-    lines
 }
 
 /// tui-markdown's defaults use fixed ANSI colors; its H1 is a cyan
@@ -326,63 +362,6 @@ fn hanging_width(line: &Line) -> usize {
         0
     };
     lead + marker
-}
-
-enum Chunk {
-    Text(String),
-    Code { lang: String, code: String },
-}
-
-/// Splits Markdown into prose and fenced code blocks (``` or ~~~, at least
-/// three, closed by the same character run). An unclosed fence runs to the end.
-fn split(body: &str) -> Vec<Chunk> {
-    let mut chunks = Vec::new();
-    let mut text = String::new();
-    let mut open: Option<(String, String, String)> = None; // fence, lang, code
-    for line in body.lines() {
-        let trimmed = line.trim_start();
-        if let Some((fence, lang, code)) = &mut open {
-            if trimmed.trim_end().starts_with(fence.as_str())
-                && trimmed.trim_end().chars().all(|c| fence.starts_with(c))
-            {
-                chunks.push(Chunk::Code {
-                    lang: std::mem::take(lang),
-                    code: std::mem::take(code),
-                });
-                open = None;
-            } else {
-                code.push_str(line);
-                code.push('\n');
-            }
-            continue;
-        }
-        match fence_of(trimmed) {
-            Some(fence) => {
-                if !text.is_empty() {
-                    chunks.push(Chunk::Text(std::mem::take(&mut text)));
-                }
-                let lang = trimmed[fence.len()..].trim().to_owned();
-                open = Some((fence, lang, String::new()));
-            }
-            None => {
-                text.push_str(line);
-                text.push('\n');
-            }
-        }
-    }
-    if let Some((_, lang, code)) = open {
-        chunks.push(Chunk::Code { lang, code });
-    }
-    if !text.is_empty() {
-        chunks.push(Chunk::Text(text));
-    }
-    chunks
-}
-
-fn fence_of(line: &str) -> Option<String> {
-    let first = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
-    let run = line.chars().take_while(|c| *c == first).count();
-    (run >= 3).then(|| first.to_string().repeat(run))
 }
 
 /// `suggestion:-0+0` (GitLab) or `php startinline` name `suggestion`, `php`.

@@ -1,5 +1,6 @@
 mod board;
 mod detail;
+pub mod images;
 pub mod input;
 mod merge_requests;
 mod modal;
@@ -460,6 +461,32 @@ mod tests {
         };
         state.gitlab.folds.description = false;
         assert_snapshot!(render(&state, 130, 26));
+    }
+
+    #[test]
+    fn description_images_are_rows_and_open_over_the_view() {
+        use crate::app::state::{DetailState, Loadable, MrPane};
+
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.folds.description = false;
+        let id = state.gitlab.selected().unwrap().id.clone();
+        if let Some((_, DetailState::Ready(detail))) = state.gitlab.details.get_mut(&id) {
+            detail.description = "Adds a CSV export.\n\n![image](/uploads/a1/export-dialog.png){width=400}\n\n![Result](/uploads/b2/result.png)".into();
+        }
+        state.gitlab.images.insert(
+            "/uploads/b2/result.png".into(),
+            Loadable::Failed("404 Not Found".into()),
+        );
+        // Rows: Description, the two images.
+        state.gitlab.pane = MrPane::Panel {
+            cursor: 1,
+            scroll: 0,
+        };
+        assert_snapshot!("image_rows", render(&state, 130, 22));
+
+        state.gitlab.pane = MrPane::Image { index: 1 };
+        assert_snapshot!("image_full_size", render(&state, 90, 10));
     }
 
     #[test]
