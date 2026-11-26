@@ -217,35 +217,52 @@ pub struct GitlabState {
 }
 
 impl GitlabState {
-    /// My open merge requests, then the ones waiting for my review.
-    pub fn my_lists(&self) -> (Vec<&MergeRequest>, Vec<&MergeRequest>) {
+    /// My open merge requests, the ones waiting for my review, and the ones
+    /// I am a reviewer of and already approved. GitLab keeps listing a
+    /// merge request as review-requested after I approve it, so approval
+    /// is what separates the last two.
+    pub fn my_lists(&self) -> [Vec<&MergeRequest>; 3] {
+        let open = |mr: &&MergeRequest| mr.state == MrState::Opened;
+        let approved_by_me = |mr: &MergeRequest| {
+            self.me
+                .as_ref()
+                .is_some_and(|me| mr.approved_by.contains(&me.username))
+        };
         let mut authored: Vec<&MergeRequest> = self
             .mrs
             .values()
-            .filter(|mr| mr.authored_by_me && mr.state == MrState::Opened)
+            .filter(open)
+            .filter(|mr| mr.authored_by_me)
             .collect();
-        let mut reviews: Vec<&MergeRequest> = self
+        let (mut approved, mut waiting): (Vec<&MergeRequest>, Vec<&MergeRequest>) = self
             .mrs
             .values()
-            .filter(|mr| mr.review_requested && !mr.authored_by_me && mr.state == MrState::Opened)
-            .collect();
-        authored.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
-        reviews.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
-        (authored, reviews)
+            .filter(open)
+            .filter(|mr| mr.review_requested && !mr.authored_by_me)
+            .partition(|mr| approved_by_me(mr));
+        for list in [&mut authored, &mut waiting, &mut approved] {
+            list.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+        }
+        [authored, waiting, approved]
     }
 
     /// The Merge requests view's sections, in display order.
     pub fn sections(&self) -> Vec<(String, Vec<&MergeRequest>)> {
-        let (authored, reviews) = self.my_lists();
+        let [authored, waiting, approved] = self.my_lists();
         let mut sections = Vec::new();
         if let Some((id, key)) = &self.pinned
-            && !authored.iter().chain(&reviews).any(|mr| mr.id == *id)
+            && !authored
+                .iter()
+                .chain(&waiting)
+                .chain(&approved)
+                .any(|mr| mr.id == *id)
             && let Some(mr) = self.get(id)
         {
             sections.push((format!("Opened from {key}"), vec![mr]));
         }
         sections.push(("My merge requests".to_owned(), authored));
-        sections.push(("Waiting for my review".to_owned(), reviews));
+        sections.push(("Waiting for my review".to_owned(), waiting));
+        sections.push(("Approved by me".to_owned(), approved));
         sections
     }
 

@@ -1046,7 +1046,8 @@ mod tests {
             [
                 "Opened from KAN-1",
                 "My merge requests",
-                "Waiting for my review"
+                "Waiting for my review",
+                "Approved by me"
             ],
             "a merge request that is not mine is pinned on top"
         );
@@ -1077,8 +1078,48 @@ mod tests {
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
         assert_eq!(
             state.gitlab.sections().len(),
-            2,
+            3,
             "no pinned section for my own"
         );
+    }
+
+    #[test]
+    fn merge_requests_i_approved_get_their_own_section() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let review = |iid, approved_by: &[&str]| {
+            let mut review = mr(iid, "KAN-3-fix", "Fix");
+            review.authored_by_me = false;
+            review.review_requested = true;
+            review.approved_by = approved_by.iter().map(|u| (*u).to_owned()).collect();
+            review
+        };
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                mr(1, "KAN-1-mine", "Mine"),
+                review(2, &["someone-else"]),
+                review(3, &["someone-else", "me"]),
+            ]),
+        );
+        let sections: Vec<(String, Vec<u64>)> = state
+            .gitlab
+            .sections()
+            .into_iter()
+            .map(|(title, mrs)| (title, mrs.iter().map(|mr| mr.iid).collect()))
+            .collect();
+        assert_eq!(
+            sections,
+            [
+                ("My merge requests".to_owned(), vec![1]),
+                ("Waiting for my review".to_owned(), vec![2]),
+                ("Approved by me".to_owned(), vec![3]),
+            ]
+        );
+
+        update(&mut state, alt('2'));
+        update(&mut state, key('G'));
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
     }
 }
