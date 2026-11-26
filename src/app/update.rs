@@ -375,10 +375,11 @@ fn thread_pane(state: &State, index: usize, scroll: u16, action: Action) -> MrPa
     let Some(thread) = selected_threads(state).and_then(|threads| threads.get(index)) else {
         return MrPane::List;
     };
-    // Upper bound on the rendered lines; the view clamps what it draws.
+    // Upper bound on the rendered lines, generous because Markdown adds
+    // table borders, separators and wrapping; the view clamps what it draws.
     let lines = std::iter::once(thread.body.as_str())
         .chain(thread.replies.iter().map(|r| r.body.as_str()))
-        .map(|body| body.lines().count() + 2)
+        .map(|body| body.lines().count() * 2 + body.len() / 40 + 4)
         .sum::<usize>()
         + 2;
     let max = u16::try_from(lines).unwrap_or(u16::MAX);

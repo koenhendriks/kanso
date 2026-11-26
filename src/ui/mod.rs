@@ -355,6 +355,46 @@ mod tests {
     }
 
     #[test]
+    fn opened_thread_renders_markdown_with_separators() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.pane = crate::app::state::MrPane::Thread {
+            index: 0,
+            scroll: 0,
+        };
+        for (_, detail) in state.gitlab.details.values_mut() {
+            if let crate::app::state::DetailState::Ready(detail) = detail {
+                detail.threads[0].replies[0].body = "### Checked\n\nIt **streams** now:\n\n\
+                    ```php\n$rows = $query->cursor();\n```\n\n\
+                    | rows | memory |\n| --- | --- |\n| 10k | 4 MB |\n"
+                    .into();
+            }
+        }
+        assert_snapshot!(render(&state, 130, 30));
+
+        // The text snapshot cannot show colors: check that the PHP line got
+        // syntax colors rather than the plain text style.
+        let mut terminal = Terminal::new(TestBackend::new(130, 30)).unwrap();
+        terminal.draw(|frame| view(frame, &state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row = (0..30)
+            .find(|&y| {
+                (0..130)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("$rows = $query")
+            })
+            .expect("code line is rendered");
+        let colors: std::collections::HashSet<_> = (0..130).map(|x| buffer[(x, row)].fg).collect();
+        assert!(
+            colors
+                .iter()
+                .any(|c| matches!(c, ratatui::style::Color::Rgb(..))),
+            "code is syntax highlighted: {colors:?}"
+        );
+    }
+
+    #[test]
     fn empty_board_before_first_sync() {
         let mut state = State::new(Scope::Mine);
         state.sync.in_flight = true;

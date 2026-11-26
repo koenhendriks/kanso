@@ -297,7 +297,16 @@ fn render_thread(
             .iter()
             .map(|reply| (&reply.author, &reply.body, reply.created_at)),
     );
+    let inner_width = area.width.saturating_sub(2);
+    // Indented under the author; tables are wrapped to what is left.
+    let markdown = tui_markdown::Options::default().table_width(inner_width.saturating_sub(2));
     for (i, (author, body, created_at)) in notes.enumerate() {
+        if i > 0 {
+            lines.push(Line::styled(
+                "─".repeat(usize::from(inner_width)),
+                theme::border(),
+            ));
+        }
         let mut head = vec![
             Span::styled(
                 if i == 0 { "✎ " } else { "↳ " },
@@ -312,8 +321,10 @@ fn render_thread(
             ));
         }
         lines.push(Line::from(head));
-        for body_line in body.lines() {
-            lines.push(Line::raw(format!("  {body_line}")));
+        for line in tui_markdown::from_str_with_options(body, &markdown).lines {
+            let mut indented = Line::from(Span::raw("  ")).style(line.style);
+            indented.spans.extend(line.spans);
+            lines.push(indented);
         }
         lines.push(Line::default());
     }
