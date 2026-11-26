@@ -19,7 +19,7 @@ pub fn current(state: &State) -> Result<Task, String> {
             let mr = gitlab.selected().ok_or("No merge request selected")?;
             let items = gitlab.selected_items();
             let item = match pane {
-                MrPane::List | MrPane::Image { .. } => None,
+                MrPane::List | MrPane::Image { .. } | MrPane::Chat => None,
                 MrPane::Panel { cursor, .. } => match gitlab.panel_rows().get(cursor) {
                     Some(PanelRow::Item(index)) => items.get(*index).copied(),
                     _ => None,
@@ -34,7 +34,7 @@ pub fn current(state: &State) -> Result<Task, String> {
             let item = match pane {
                 TicketPane::Picking { cursor } => items.get(cursor).copied(),
                 TicketPane::Item(view) => items.get(view.index()).copied(),
-                TicketPane::Ticket => None,
+                TicketPane::Ticket | TicketPane::Chat => None,
             };
             match item {
                 Some(item @ (ReviewItem::Thread(mr, _) | ReviewItem::Job(mr, _))) => {

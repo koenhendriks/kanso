@@ -1,4 +1,5 @@
-mod claude_task;
+mod chat;
+pub(crate) mod claude_task;
 pub mod cmd;
 pub mod keymap;
 mod launch;
@@ -166,6 +167,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         gitlab,
         jira: client,
         referenced_mrs,
+        chats: HashMap::new(),
     };
 
     let (mut terminal, _guard) = tui::init()?;

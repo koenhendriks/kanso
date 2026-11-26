@@ -1,3 +1,4 @@
+pub mod chat;
 pub mod context;
 pub mod launch;
 pub mod prompt;
@@ -23,8 +24,12 @@ const CONTEXT_COMMENTS_FETCHED: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
-    Claude { resume: bool },
+    Claude {
+        resume: bool,
+    },
     WorktreeOnly,
+    /// A chat inside Kanso (`a`), continuing the session when there is one.
+    Chat,
 }
 
 pub struct Request {
@@ -52,14 +57,21 @@ pub enum Prepared {
     Worktree(Workspace),
     /// The session already runs in a live tmux window, which is now focused.
     Focused,
+    Chat {
+        spec: Box<LaunchSpec>,
+        session: Box<ClaudeSession>,
+        warnings: Vec<String>,
+    },
 }
 
 /// Everything between pressing `c` and having a `claude` command ready to run.
 pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String> {
-    let resume = matches!(req.intent, Intent::Claude { resume: true });
+    // A chat always continues the session it is given.
+    let resume = matches!(req.intent, Intent::Claude { resume: true } | Intent::Chat);
     let previous = req.previous.as_ref().filter(|_| resume);
 
     if let Some(target) = previous.and_then(|s| s.tmux_target.as_deref())
+        && req.intent != Intent::Chat
         && req.launcher.is_tmux()
         && tmux::live_targets()
             .await
@@ -108,25 +120,28 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         Some(session) => SessionMode::Resume(session.session_id.clone()),
         None => SessionMode::New(uuid::Uuid::new_v4().to_string()),
     };
-    let prompt = match &req.task.prompt {
-        Some(edited) => edited.clone(),
-        None => prompt::render(
+    // A chat starts empty; the user writes its first message.
+    let prompt = match (&req.task.prompt, req.intent) {
+        (_, Intent::Chat) => String::new(),
+        (Some(edited), _) => edited.clone(),
+        (None, _) => prompt::render(
             &prompt::load(&req.prompts_dir, req.task.kind),
             &req.task.vars,
         ),
     };
-    let spec = launch::spec(
-        &req.claude,
-        SpecInput {
-            key: &req.task.key,
-            name: &req.task.label,
-            ticket: req.task.issue().map(|issue| &issue.key),
-            mode: &mode,
-            context_file: &context_file,
-            cwd: &workspace.cwd,
-            prompt: &prompt,
-        },
-    );
+    let input = SpecInput {
+        key: &req.task.key,
+        name: &req.task.label,
+        ticket: req.task.issue().map(|issue| &issue.key),
+        mode: &mode,
+        context_file: &context_file,
+        cwd: &workspace.cwd,
+        prompt: &prompt,
+    };
+    let spec = match req.intent {
+        Intent::Chat => launch::chat_spec(&req.claude, input),
+        _ => launch::spec(&req.claude, input),
+    };
     let now = Timestamp::now();
     let session = ClaudeSession {
         key: req.task.key.clone(),
@@ -138,6 +153,13 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         created_at: previous.map_or(now, |s| s.created_at),
         last_used_at: now,
     };
+    if req.intent == Intent::Chat {
+        return Ok(Prepared::Chat {
+            spec: Box::new(spec),
+            session: Box::new(session),
+            warnings: workspace.warnings,
+        });
+    }
     Ok(Prepared::Claude {
         spec: Box::new(spec),
         session: Box::new(session),

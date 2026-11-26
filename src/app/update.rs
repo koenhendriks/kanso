@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::chat;
 use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
@@ -61,6 +62,12 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 filter_key(state, key);
                 return vec![];
             }
+            if matches!(
+                state.focus(),
+                Focus::Ticket(TicketPane::Chat) | Focus::Mr(MrPane::Chat)
+            ) {
+                return chat::key(state, key);
+            }
             match keymap::action(state.view, state.mode(), key) {
                 Some(action) => act(state, action),
                 None => vec![],
@@ -75,6 +82,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Prompt { .. })) {
                 launch::prompt_paste(state, &text);
                 state.dirty = true;
+            }
+            if state.modal.is_none() {
+                chat::paste(state, &text);
             }
             if state.modal.is_none()
                 && let BoardFilter::Typing(input) = &mut state.filter
@@ -239,6 +249,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             launch::event(state, event)
         }
+        Msg::Chat { key, event } => {
+            state.dirty = true;
+            chat::event(state, key, event);
+            vec![]
+        }
         Msg::PromptLoaded { task, text } => {
             state.dirty = true;
             launch::prompt_loaded(state, task, text)
@@ -280,6 +295,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::Claude => return launch::start(state, Intent::Claude { resume: false }, false),
         Action::ClaudeEdit => return launch::start(state, Intent::Claude { resume: false }, true),
+        Action::Chat => return chat::open(state),
         _ => {}
     }
     if state.view == View::MergeRequests {
@@ -504,6 +520,8 @@ fn mr_pane(state: &mut State, pane: MrPane, action: Action) -> Vec<Cmd> {
     match pane {
         MrPane::List => mr_list(state, action),
         MrPane::Panel { cursor, scroll } => panel_step(state, cursor, scroll, action),
+        // Keys in a chat go to `chat::key` before they get here.
+        MrPane::Chat => vec![],
         MrPane::Image { index } => {
             image_step(state, index, action);
             vec![]
@@ -2576,6 +2594,184 @@ mod tests {
             "a sync keeps the details of merged ones"
         );
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::FetchMrDetail(_))));
+    }
+
+    #[test]
+    fn chatting_about_a_ticket() {
+        use crate::app::msg::LaunchEvent;
+        use crate::app::state::{ChatEntry, ChatStatus};
+        use crate::claude::chat::ChatEvent;
+        use crate::claude::launch::LaunchSpec;
+        use crate::config::{RepoConfig, RepoMatch};
+        use crate::domain::ClaudeSession;
+
+        let mut state = kan_board();
+        state.repos = vec![RepoConfig {
+            name: "api".into(),
+            path: "/code/api".into(),
+            matches: RepoMatch::default(),
+            default: false,
+            strategy: None,
+            post_worktree: vec![],
+        }];
+        let press = |state: &mut State, code: KeyCode, modifiers: KeyModifiers| {
+            update(state, Msg::Key(KeyEvent::new(code, modifiers)))
+        };
+        let enter = |state: &mut State| press(state, KeyCode::Enter, KeyModifiers::NONE);
+        let type_text = |state: &mut State, text: &str| {
+            for c in text.chars() {
+                update(state, key(c));
+            }
+        };
+        let chat = |state: &State| state.chats[&IssueKey::from("KAN-1")].clone();
+
+        // From the board, a opens the ticket with its chat.
+        let cmds = update(&mut state, key('a'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Launch { intent: Intent::Chat, task, .. }] if task.key.0 == "KAN-1"
+        ));
+        assert_eq!(state.focus(), Focus::Ticket(TicketPane::Chat));
+        assert_eq!(chat(&state).status, ChatStatus::Preparing);
+        assert_eq!(state.modal, None, "preparing does not take the keyboard");
+
+        // Typed while the worktree is prepared: queued, sent once it runs.
+        type_text(&mut state, "Why?");
+        assert!(enter(&mut state).is_empty());
+        assert_eq!(chat(&state).queued, ["Why?"]);
+        let session = ClaudeSession {
+            key: "KAN-1".into(),
+            repo: "api".into(),
+            cwd: "/code/api.worktrees/KAN-1".into(),
+            branch: Some("KAN-1".into()),
+            session_id: "uuid".into(),
+            tmux_target: None,
+            created_at: Timestamp::UNIX_EPOCH,
+            last_used_at: Timestamp::UNIX_EPOCH,
+        };
+        let spec = LaunchSpec {
+            key: "KAN-1".into(),
+            program: "claude".into(),
+            args: vec![],
+            cwd: "/code/api.worktrees/KAN-1".into(),
+            env: vec![],
+        };
+        let cmds = update(
+            &mut state,
+            Msg::Launch(LaunchEvent::ChatReady {
+                spec: Box::new(spec),
+                session: Box::new(session),
+                warnings: vec![],
+            }),
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveSession(_), Cmd::StartChat(_), Cmd::ChatSend { text, .. }] if text == "Why?"
+        ));
+        assert_eq!(
+            chat(&state).status,
+            ChatStatus::Replying { thinking: false }
+        );
+
+        for event in [
+            ChatEvent::Thinking,
+            ChatEvent::TextDelta("Bec".into()),
+            ChatEvent::Text("Because.".into()),
+            ChatEvent::TurnDone {
+                cost_usd: Some(0.2),
+                error: None,
+            },
+        ] {
+            update(
+                &mut state,
+                Msg::Chat {
+                    key: "KAN-1".into(),
+                    event,
+                },
+            );
+        }
+        let after = chat(&state);
+        assert_eq!(after.status, ChatStatus::Ready);
+        assert_eq!(
+            after.entries,
+            [
+                ChatEntry::You("Why?".into()),
+                ChatEntry::Claude("Because.".into()),
+                ChatEntry::Note {
+                    text: "$0.20".into(),
+                    error: false
+                },
+            ]
+        );
+        assert!(after.streaming.is_empty());
+
+        // claude reports a running total; each reply shows its own cost.
+        type_text(&mut state, "And?");
+        enter(&mut state);
+        update(
+            &mut state,
+            Msg::Chat {
+                key: "KAN-1".into(),
+                event: ChatEvent::TurnDone {
+                    cost_usd: Some(0.35),
+                    error: None,
+                },
+            },
+        );
+        assert_eq!(
+            chat(&state).entries.last(),
+            Some(&ChatEntry::Note {
+                text: "$0.15".into(),
+                error: false
+            })
+        );
+
+        // Esc leaves the chat running; a comes back to it.
+        press(&mut state, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(state.focus(), Focus::Ticket(TicketPane::Ticket));
+        assert!(update(&mut state, key('a')).is_empty(), "no second process");
+        assert_eq!(state.focus(), Focus::Ticket(TicketPane::Chat));
+
+        // Ctrl-o: the chat ends and Claude Code resumes its session.
+        let cmds = press(&mut state, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            cmds.as_slice(),
+            [
+                Cmd::ChatClose(key),
+                Cmd::Launch { intent: Intent::Claude { resume: true }, previous: Some(_), .. }
+            ] if key.0 == "KAN-1"
+        ));
+        assert!(!state.chats.contains_key(&IssueKey::from("KAN-1")));
+    }
+
+    #[test]
+    fn no_chat_while_claude_code_runs_that_session_in_tmux() {
+        use crate::domain::ClaudeSession;
+
+        let mut state = kan_board();
+        state.sessions.insert(
+            "KAN-1".into(),
+            ClaudeSession {
+                key: "KAN-1".into(),
+                repo: "api".into(),
+                cwd: "/code".into(),
+                branch: None,
+                session_id: "uuid".into(),
+                tmux_target: Some("@3".into()),
+                created_at: Timestamp::UNIX_EPOCH,
+                last_used_at: Timestamp::UNIX_EPOCH,
+            },
+        );
+        state.tmux_live.insert("@3".into());
+        assert!(update(&mut state, key('a')).is_empty());
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("tmux"))
+        );
+        assert_eq!(state.focus(), Focus::Ticket(TicketPane::Ticket));
+        assert!(state.chats.is_empty());
     }
 
     #[test]

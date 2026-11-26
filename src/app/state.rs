@@ -95,6 +95,67 @@ pub struct PendingMove {
     pub since: std::time::Instant,
 }
 
+/// A chat with Claude inside Kanso (`a`), one per ticket or merge request,
+/// keyed like its Claude session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chat {
+    /// What it was started for; `Ctrl-o` continues it in Claude Code.
+    pub task: Box<Task>,
+    pub entries: Vec<ChatEntry>,
+    /// The reply being written, until its block is finished.
+    pub streaming: String,
+    pub status: ChatStatus,
+    pub input: TextField,
+    /// Messages typed before the process was up, sent once it is.
+    pub queued: Vec<String>,
+    /// The latest step while preparing, e.g. a git command.
+    pub progress: String,
+    /// What the running process has cost so far: `claude` reports a
+    /// running total, so a reply's cost is the difference.
+    pub spent_usd: f64,
+    /// Rows scrolled up from the end; 0 follows the conversation.
+    pub from_bottom: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatEntry {
+    You(String),
+    Claude(String),
+    Tool { name: String, detail: String },
+    Note { text: String, error: bool },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChatStatus {
+    /// The worktree and context are being prepared.
+    Preparing,
+    /// Waiting for the next message.
+    Ready,
+    Replying {
+        thinking: bool,
+    },
+    /// The process is gone; `a` starts it again on the same session.
+    Ended {
+        error: Option<String>,
+    },
+}
+
+impl Chat {
+    pub fn new(task: Task) -> Self {
+        Self {
+            task: Box::new(task),
+            entries: Vec::new(),
+            streaming: String::new(),
+            status: ChatStatus::Preparing,
+            input: TextField::default(),
+            queued: Vec::new(),
+            progress: String::new(),
+            spent_usd: 0.0,
+            from_bottom: 0,
+        }
+    }
+}
+
 /// The board's `/` filter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum BoardFilter {
@@ -423,6 +484,8 @@ pub enum MrPane {
     /// An image of the description shown as large as the view allows;
     /// `index` counts the description's images.
     Image { index: usize },
+    /// The chat about the selected merge request; keys go to its input.
+    Chat,
 }
 
 /// Where keys go in the ticket detail.
@@ -436,6 +499,8 @@ pub enum TicketPane {
     Picking { cursor: usize },
     /// One of those opened; `index` points into `State::ticket_items`.
     Item(ItemView),
+    /// The chat about the ticket; keys go to its input.
+    Chat,
 }
 
 /// A review thread or failed job opened in full, in the Merge requests view
@@ -771,6 +836,8 @@ pub struct State {
     /// Per ticket: its `updated` time when the comments were fetched, and
     /// them. A new comment changes `updated`, which fetches them again.
     pub comments: HashMap<IssueKey, (Timestamp, Loadable<Comments>)>,
+    /// Chats with Claude, by the key of their session.
+    pub chats: HashMap<IssueKey, Chat>,
     pub pending_moves: HashMap<IssueKey, PendingMove>,
     pub pending_assigns: HashMap<IssueKey, PendingAssign>,
     /// An `H` or `L` waiting for the transitions of its ticket to load.
@@ -809,6 +876,7 @@ impl State {
             notice: None,
             transitions: HashMap::new(),
             comments: HashMap::new(),
+            chats: HashMap::new(),
             pending_moves: HashMap::new(),
             pending_assigns: HashMap::new(),
             queued_step: None,
@@ -1054,6 +1122,12 @@ impl State {
             || self
                 .opened()
                 .is_some_and(|key| matches!(self.outside.get(key), Some(Loadable::Loading)))
+            || self.chats.values().any(|chat| {
+                matches!(
+                    chat.status,
+                    ChatStatus::Preparing | ChatStatus::Replying { .. }
+                )
+            })
             || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
     }
 

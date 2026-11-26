@@ -100,6 +100,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `r` | refresh now |
 | `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists) |
 | `C` | the same, with the prompt opened for editing first (`Ctrl-s` starts, `Esc` cancels) |
+| `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
 | `O` | show the ticket's merge request in the Merge requests view |
@@ -128,6 +129,12 @@ Pressing `c` on a ticket:
 Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one.
 
 `C` does the same but first opens the prompt, filled in, so you can add to it or change it for this one session.
+
+### Chat
+
+`a` opens a chat with Claude beside the board (on a ticket) or in the merge request panel, for questions without leaving Kanso: what does this ticket need, what does this reviewer mean, why does this job fail. It runs `claude -p` in plan mode in the same worktree and with the same context as `c`, so Claude can read the code but never changes files from here. Replies stream in, with the files Claude looked at and what each reply cost.
+
+The chat is the same Claude session as `c`: `Ctrl-o` closes the chat and continues the conversation in Claude Code, where Claude can make changes. `Esc` leaves the chat running in the background and `a` comes back to it; a chat whose session runs in tmux right now does not start, so two processes never share a session. Each reply is a full Claude request, priced like one in Claude Code.
 
 Inside tmux, Claude opens in a new tmux window (or split, see `claude.launcher`) and Kanso stays on screen; pressing `c` again switches to that window. Outside tmux, Kanso hands the terminal to Claude and comes back when Claude exits. Cards with a session show `◆`, highlighted while its tmux window is open.
 

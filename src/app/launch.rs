@@ -22,7 +22,7 @@ pub fn start(state: &mut State, intent: Intent, edit: bool) -> Vec<Cmd> {
     let task = match intent {
         Intent::Claude { .. } => claude_task::current(state),
         // A worktree is for a ticket, wherever it is opened from.
-        Intent::WorktreeOnly => match state.selected_key().cloned() {
+        Intent::WorktreeOnly | Intent::Chat => match state.selected_key().cloned() {
             Some(key) => claude_task::ticket(state, &key),
             None => Err("No ticket selected".to_owned()),
         },
@@ -97,7 +97,7 @@ fn begin(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
     choose_repo(state, task, intent)
 }
 
-fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
+pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
     if state.repos.is_empty() {
         state.modal = Some(Modal::AddRepo {
             task: Box::new(task),
@@ -143,17 +143,24 @@ fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
 
 fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cmd> {
     let verb = match intent {
-        Intent::Claude { resume: true } => "Resuming Claude for",
-        Intent::Claude { resume: false } => "Starting Claude for",
-        Intent::WorktreeOnly => "Preparing a worktree for",
+        Intent::Claude { resume: true } => Some("Resuming Claude for"),
+        Intent::Claude { resume: false } => Some("Starting Claude for"),
+        Intent::WorktreeOnly => Some("Preparing a worktree for"),
+        // A chat prepares in the background, so its input stays usable;
+        // its title shows the progress.
+        Intent::Chat => None,
     };
-    state.modal = Some(Modal::Launch(LaunchProgress {
-        title: format!("{verb} {} in {repo}", task.label),
-        lines: vec![],
-        error: None,
-    }));
+    if let Some(verb) = verb {
+        state.modal = Some(Modal::Launch(LaunchProgress {
+            title: format!("{verb} {} in {repo}", task.label),
+            lines: vec![],
+            error: None,
+        }));
+    }
     let previous = match intent {
-        Intent::Claude { resume: true } => state.sessions.get(&task.key).cloned().map(Box::new),
+        Intent::Claude { resume: true } | Intent::Chat => {
+            state.sessions.get(&task.key).cloned().map(Box::new)
+        }
         _ => None,
     };
     vec![Cmd::Launch {
@@ -177,8 +184,14 @@ pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     };
     let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
     match key.code {
-        KeyCode::Esc => state.modal = None,
-        _ if ctrl_c => state.modal = None,
+        KeyCode::Esc => {
+            state.modal = None;
+            super::chat::launch_ended(state, None);
+        }
+        _ if ctrl_c => {
+            state.modal = None;
+            super::chat::launch_ended(state, None);
+        }
         KeyCode::Tab => {
             if let Some(completed) = complete_dir(input.0.value()) {
                 input.0 = Input::new(completed);
@@ -237,7 +250,10 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                 let repo = state.repos[options[cursor]].name.clone();
                 launch(state, *task, repo, intent)
             }
-            ModalAction::Cancel => vec![],
+            ModalAction::Cancel => {
+                super::chat::launch_ended(state, None);
+                vec![]
+            }
             ModalAction::Up | ModalAction::Down => {
                 let len = options.len();
                 let cursor = if action == ModalAction::Up {
@@ -271,6 +287,7 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
         }
         (Modal::ResumeOrNew { .. }, ModalAction::Cancel) => vec![],
         (Modal::Launch(progress), ModalAction::Cancel) => {
+            super::chat::launch_ended(state, None);
             if progress.error.is_none() {
                 vec![Cmd::CancelLaunch]
             } else {
@@ -290,15 +307,33 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
         LaunchEvent::Log(line) => {
             if let Some(Modal::Launch(progress)) = &mut state.modal {
                 progress.push(line);
+            } else {
+                super::chat::progress(state, line);
             }
             vec![]
         }
         LaunchEvent::Failed(error) => {
+            super::chat::launch_ended(state, Some(&error));
             match &mut state.modal {
                 Some(Modal::Launch(progress)) => progress.error = Some(error),
                 _ => state.notice = Some(Notice::error(error)),
             }
             vec![]
+        }
+        LaunchEvent::ChatReady {
+            spec,
+            session,
+            warnings,
+        } => {
+            state
+                .sessions
+                .insert(session.key.clone(), (*session).clone());
+            if !warnings.is_empty() {
+                state.notice = Some(Notice::error(warnings.join("; ")));
+            }
+            let mut cmds = vec![Cmd::SaveSession(session.clone())];
+            cmds.extend(super::chat::ready(state, spec, &session));
+            cmds
         }
         LaunchEvent::Ready {
             spec,

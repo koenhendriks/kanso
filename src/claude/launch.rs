@@ -65,6 +65,48 @@ pub struct SpecInput<'a> {
     pub prompt: &'a str,
 }
 
+/// The chat's process: `claude -p` reading and writing stream-json, in
+/// plan mode so it never stops at a permission prompt. It uses the session
+/// id the interactive launcher would, so the conversation can move there.
+pub fn chat_spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
+    let mut args: Vec<String> = [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-mode",
+        "plan",
+    ]
+    .map(str::to_owned)
+    .into();
+    match input.mode {
+        SessionMode::New(id) => args.extend([
+            "--session-id".to_owned(),
+            id.clone(),
+            "--name".to_owned(),
+            input.name.to_owned(),
+        ]),
+        SessionMode::Resume(id) => args.extend(["--resume".to_owned(), id.clone()]),
+    }
+    args.push("--append-system-prompt-file".into());
+    args.push(input.context_file.to_string_lossy().into_owned());
+    args.extend(config.extra_args.iter().cloned());
+    LaunchSpec {
+        key: input.key.clone(),
+        program: config.binary.clone(),
+        args,
+        cwd: input.cwd.to_owned(),
+        env: input
+            .ticket
+            .map(|key| ("KANSO_TICKET".to_owned(), key.0.clone()))
+            .into_iter()
+            .collect(),
+    }
+}
+
 pub fn spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
     let mut args = match input.mode {
         SessionMode::New(id) => vec![

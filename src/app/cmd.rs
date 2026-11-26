@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,6 +9,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::msg::{LaunchEvent, Msg};
+use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::{LaunchSpec, Launcher};
 use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
@@ -33,6 +35,14 @@ pub enum Cmd {
         previous: Option<Box<ClaudeSession>>,
     },
     CancelLaunch,
+    /// Starts a chat's `claude -p` process.
+    StartChat(Box<LaunchSpec>),
+    ChatSend {
+        key: IssueKey,
+        text: String,
+    },
+    /// Ends a chat's process, if it runs.
+    ChatClose(IssueKey),
     /// Renders the task's prompt file for editing before the launch (`C`).
     LoadPrompt(Box<Task>),
     /// Handled by the app loop itself, which owns the terminal.
@@ -95,6 +105,8 @@ pub struct Executor {
     pub gitlab: Option<GitlabClient>,
     pub jira: JiraClient,
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
+    /// Running chat processes, by the key of their session.
+    pub chats: HashMap<IssueKey, ChatProcess>,
 }
 
 /// One request to Jira or GitLab, logged from start to end: what was asked
@@ -144,6 +156,40 @@ impl Request {
     }
 }
 
+impl Executor {
+    /// A chat for the same key that still runs is replaced.
+    fn start_chat(&mut self, spec: LaunchSpec) {
+        let key = spec.key.clone();
+        if let Some(old) = self.chats.remove(&key) {
+            old.close();
+        }
+        let tx = self.tx.clone();
+        let events_key = key.clone();
+        let spawned = chat::spawn(&spec, move |event| {
+            tx.send(Msg::Chat {
+                key: events_key.clone(),
+                event,
+            })
+            .is_ok()
+        });
+        match spawned {
+            Ok(process) => {
+                tracing::info!(%key, cwd = %spec.cwd.display(), "chat started");
+                self.chats.insert(key, process);
+            }
+            Err(err) => {
+                tracing::warn!(%key, program = %spec.program, %err, "could not start the chat");
+                let _ = self.tx.send(Msg::Chat {
+                    key,
+                    event: ChatEvent::Exited {
+                        error: Some(format!("could not run {}: {err}", spec.program)),
+                    },
+                });
+            }
+        }
+    }
+}
+
 /// Without GitLab set up there is nobody to ask; answering keeps the
 /// screen from waiting forever.
 const NO_GITLAB: &str = "GitLab is not set up";
@@ -188,6 +234,37 @@ impl Executor {
                     let text = claude::prompt::render(&template, &task.vars);
                     let _ = tx.send(Msg::PromptLoaded { task, text });
                 });
+            }
+            Cmd::StartChat(spec) => self.start_chat(*spec),
+            Cmd::ChatSend { key, text } => {
+                let Some(process) = self.chats.get(&key) else {
+                    tracing::debug!(%key, "no chat process to send to");
+                    let _ = self.tx.send(Msg::Chat {
+                        key,
+                        event: ChatEvent::Exited {
+                            error: Some("the chat is not running".into()),
+                        },
+                    });
+                    return;
+                };
+                let (sender, tx) = (process.sender(), self.tx.clone());
+                tokio::spawn(async move {
+                    if let Err(err) = sender.send(&text).await {
+                        tracing::warn!(%key, %err, "could not write to the chat");
+                        let _ = tx.send(Msg::Chat {
+                            key,
+                            event: ChatEvent::Exited {
+                                error: Some(format!("could not send the message: {err}")),
+                            },
+                        });
+                    }
+                });
+            }
+            Cmd::ChatClose(key) => {
+                if let Some(process) = self.chats.remove(&key) {
+                    process.close();
+                    tracing::info!(%key, "chat closed");
+                }
             }
             Cmd::CancelLaunch => {
                 // kill_on_drop on every child means aborting also stops git.
@@ -460,6 +537,15 @@ impl Executor {
                         warnings: workspace.warnings,
                     }
                 }
+                Ok(Prepared::Chat {
+                    spec,
+                    session,
+                    warnings,
+                }) => LaunchEvent::ChatReady {
+                    spec,
+                    session,
+                    warnings,
+                },
                 Ok(Prepared::Focused) => {
                     tracing::debug!(%key, "focused the running Claude session");
                     LaunchEvent::Focused { key }

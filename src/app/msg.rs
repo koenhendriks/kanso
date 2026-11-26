@@ -61,6 +61,10 @@ pub enum Msg {
         result: Result<(Vec<MergeRequest>, bool), String>,
     },
     Launch(LaunchEvent),
+    Chat {
+        key: IssueKey,
+        event: crate::claude::chat::ChatEvent,
+    },
     /// The task's prompt, rendered from its file, to edit before launching.
     PromptLoaded {
         task: Box<crate::claude::task::Task>,
@@ -105,6 +109,12 @@ pub enum LaunchEvent {
         spec: Box<LaunchSpec>,
         session: Box<ClaudeSession>,
         launcher: Launcher,
+        warnings: Vec<String>,
+    },
+    /// A chat's process can start: its worktree and context are ready.
+    ChatReady {
+        spec: Box<LaunchSpec>,
+        session: Box<ClaudeSession>,
         warnings: Vec<String>,
     },
     WorktreeReady {

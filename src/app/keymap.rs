@@ -34,6 +34,8 @@ pub enum Action {
     StepRight,
     /// `/`: start typing the board filter.
     Filter,
+    /// `a`: chat with Claude about the ticket or merge request.
+    Chat,
     GroupByProject,
     GoToTicket,
     JumpDescription,
@@ -107,6 +109,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('t') => Some(JumpThreads),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('a') => Some(Chat),
             _ => None,
         };
     }
@@ -121,6 +124,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('r') => Some(Refresh),
         KeyCode::Char('c') => Some(Claude),
         KeyCode::Char('C') => Some(ClaudeEdit),
+        KeyCode::Char('a') => Some(Chat),
         KeyCode::Char('w') => Some(Worktree),
         KeyCode::Char('o') => Some(OpenInBrowser),
         KeyCode::Char('O') => Some(OpenMr),

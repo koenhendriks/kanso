@@ -1,4 +1,5 @@
 mod board;
+mod chat;
 mod detail;
 pub mod images;
 pub mod input;
@@ -85,6 +86,12 @@ fn board_view(
                 ),
             };
             detail::render_message(frame, panel, Some(&key.0), message);
+            anchor
+        }
+        (Some(open), Some(issue)) if open.pane == crate::app::state::TicketPane::Chat => {
+            let (board_area, panel) = split(main);
+            let anchor = board_area.and_then(|area| board::render(frame, area, state));
+            chat::render(frame, panel, state.chats.get(&issue.key), state.spinner);
             anchor
         }
         (Some(open), Some(issue)) => {
@@ -514,6 +521,36 @@ mod tests {
         let mut state = with_merge_requests(state());
         state.open_detail(None);
         assert_snapshot!(render(&state, 140, 20));
+    }
+
+    #[test]
+    fn chat_beside_the_board() {
+        use crate::app::state::{Chat, ChatEntry, ChatStatus, TicketPane};
+
+        let mut state = state();
+        state.open_detail(None);
+        state.detail.as_mut().unwrap().pane = TicketPane::Chat;
+        let key = state.selected_key().unwrap().clone();
+        let task = crate::app::claude_task::ticket(&state, &key).unwrap();
+        let mut chat = Chat::new(task);
+        chat.entries = vec![
+            ChatEntry::You("Where are invoices exported?".into()),
+            ChatEntry::Tool {
+                name: "Grep".into(),
+                detail: "export_invoices".into(),
+            },
+            ChatEntry::Claude("In `app/Export.php`, which loads **every** invoice at once.".into()),
+            ChatEntry::Note {
+                text: "$0.04".into(),
+                error: false,
+            },
+            ChatEntry::You("Can it stream?".into()),
+        ];
+        chat.streaming = "Yes: a cursor over".into();
+        chat.status = ChatStatus::Replying { thinking: false };
+        chat.input.0 = tui_input::Input::new("and the tests".into());
+        state.chats.insert(key, chat);
+        assert_snapshot!(render(&state, 120, 24));
     }
 
     #[test]

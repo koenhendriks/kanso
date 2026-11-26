@@ -41,8 +41,13 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area)
     };
     render_list(frame, list_area, state);
-    if let Some(mr) = gitlab.selected() {
-        render_detail(frame, detail_area, state, mr);
+    match gitlab.selected() {
+        Some(mr) if gitlab.pane == MrPane::Chat => {
+            let key = crate::domain::IssueKey(mr.id.0.clone());
+            super::chat::render(frame, detail_area, state.chats.get(&key), state.spinner);
+        }
+        Some(mr) => render_detail(frame, detail_area, state, mr),
+        None => {}
     }
 }
 
