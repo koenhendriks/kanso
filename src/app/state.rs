@@ -9,7 +9,7 @@ use crate::domain::filter::is_mine;
 use crate::domain::link::link;
 use crate::domain::{
     BoardLayout, ClaudeSession, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest, MrDetail,
-    MrId, MrState, Scope, Sprint, Status, Transition,
+    MrId, MrState, Person, Scope, Sprint, Status, Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -44,6 +44,8 @@ pub enum MenuAction {
     Worktree,
     OpenJira,
     OpenMr,
+    AssignToMe,
+    UnassignMe,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +86,14 @@ pub struct MoveTarget {
 pub struct PendingMove {
     pub from: Status,
     pub to: Status,
+    pub since: std::time::Instant,
+}
+
+/// An assignment made here that Jira's search may not reflect yet.
+#[derive(Debug, Clone)]
+pub struct PendingAssign {
+    pub from: Option<Person>,
+    pub to: Option<Person>,
     pub since: std::time::Instant,
 }
 
@@ -433,6 +443,7 @@ pub struct State {
     /// Per ticket: the status the transitions were fetched for, and them.
     pub transitions: HashMap<IssueKey, (String, Loadable<Vec<Transition>>)>,
     pub pending_moves: HashMap<IssueKey, PendingMove>,
+    pub pending_assigns: HashMap<IssueKey, PendingAssign>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -465,6 +476,7 @@ impl State {
             notice: None,
             transitions: HashMap::new(),
             pending_moves: HashMap::new(),
+            pending_assigns: HashMap::new(),
             spinner: 0,
             dirty: true,
             quit: false,

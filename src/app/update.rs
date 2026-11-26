@@ -112,6 +112,11 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             vec![]
         }
+        Msg::Assigned { key, result } => {
+            menu::assigned(state, key, result);
+            state.dirty = true;
+            vec![]
+        }
         Msg::Launch(event) => {
             state.dirty = true;
             launch::event(state, event)

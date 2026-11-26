@@ -124,10 +124,15 @@ impl JiraClient {
         })
     }
 
-    async fn post(&self, path: &str, body: &serde_json::Value) -> Result<(), JiraError> {
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<(), JiraError> {
         let response = self
             .http
-            .post(format!("{}{path}", self.host))
+            .request(method, format!("{}{path}", self.host))
             .basic_auth(&self.email, Some(self.token.expose_secret()))
             .header(header::ACCEPT, "application/json")
             .json(body)
@@ -179,9 +184,20 @@ impl JiraClient {
     }
 
     pub async fn transition(&self, key: &str, transition_id: &str) -> Result<(), JiraError> {
-        self.post(
+        self.send(
+            reqwest::Method::POST,
             &format!("/rest/api/3/issue/{key}/transitions"),
             &serde_json::json!({ "transition": { "id": transition_id } }),
+        )
+        .await
+    }
+
+    /// Assigns the issue to `account_id`, or unassigns it with `None`.
+    pub async fn assign(&self, key: &str, account_id: Option<&str>) -> Result<(), JiraError> {
+        self.send(
+            reqwest::Method::PUT,
+            &format!("/rest/api/3/issue/{key}/assignee"),
+            &serde_json::json!({ "accountId": account_id }),
         )
         .await
     }
@@ -482,5 +498,30 @@ mod tests {
         client.transition("A-1", "21").await.unwrap();
         let err = client.transition("A-2", "21").await.unwrap_err();
         assert_eq!(err.to_string(), "Jira refused: Resolution is required.");
+    }
+
+    #[tokio::test]
+    async fn assign_and_unassign() {
+        use wiremock::matchers::body_json;
+
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/rest/api/3/issue/A-1/assignee"))
+            .and(body_json(json!({"accountId": "me-123"})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/rest/api/3/issue/A-1/assignee"))
+            .and(body_json(json!({"accountId": null})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client(&server).await;
+        client.assign("A-1", Some("me-123")).await.unwrap();
+        client.assign("A-1", None).await.unwrap();
     }
 }

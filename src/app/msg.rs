@@ -33,6 +33,10 @@ pub enum Msg {
         to: String,
         result: Result<(), String>,
     },
+    Assigned {
+        key: IssueKey,
+        result: Result<(), String>,
+    },
     /// My merged merge requests, as many as `limit` asked for, and whether
     /// GitLab has more.
     Merged {

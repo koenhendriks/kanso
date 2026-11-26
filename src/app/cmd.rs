@@ -50,6 +50,11 @@ pub enum Cmd {
     /// My last merged merge requests, this many.
     FetchMerged(usize),
     FetchTransitions(IssueKey),
+    /// Assigns the issue to this account, or unassigns it with `None`.
+    Assign {
+        key: IssueKey,
+        account_id: Option<String>,
+    },
     Transition {
         key: IssueKey,
         transition_id: String,
@@ -164,6 +169,16 @@ impl Executor {
                         .await
                         .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::Merged { limit, result });
+                });
+            }
+            Cmd::Assign { key, account_id } => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = jira
+                        .assign(&key.0, account_id.as_deref())
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::Assigned { key, result });
                 });
             }
             Cmd::FetchTransitions(key) => {

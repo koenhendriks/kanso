@@ -7,11 +7,11 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::cmd::Cmd;
 use super::launch;
 use super::state::{
-    ActionMenu, Loadable, MenuAction, MenuItem, Modal, Mode, MoveTarget, Notice, PendingMove,
-    State, Submenu,
+    ActionMenu, Loadable, MenuAction, MenuItem, Modal, Mode, MoveTarget, Notice, PendingAssign,
+    PendingMove, State, Submenu,
 };
 use crate::claude::Intent;
-use crate::domain::{IssueKey, Status, Transition};
+use crate::domain::{IssueKey, Person, Status, Transition};
 
 /// How long a move made here wins over what Jira's search still reports;
 /// its index can lag a few seconds behind a transition.
@@ -22,11 +22,24 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
         return vec![];
     };
     let key = issue.key.clone();
+    let assigned_to_me = state
+        .me
+        .as_ref()
+        .zip(issue.assignee.as_ref())
+        .is_some_and(|(me, assignee)| assignee.account_id == me.account_id);
     let mrs = state.linked_mrs(&key);
     let mut items = vec![
         item("Open details", Some('⏎'), MenuAction::OpenDetail, false),
         item("Move to", Some('t'), MenuAction::MoveTo, true),
     ];
+    // Until the first sync says who "me" is, there is nobody to assign.
+    if state.me.is_some() {
+        items.push(if assigned_to_me {
+            item("Unassign me", Some('a'), MenuAction::UnassignMe, false)
+        } else {
+            item("Assign to me", Some('a'), MenuAction::AssignToMe, false)
+        });
+    }
     let claude = if state.sessions.contains_key(&key) {
         "Resume Claude"
     } else {
@@ -199,7 +212,69 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             Some(id) => super::update::show_mr(state, &key, id),
             None => vec![],
         },
+        MenuAction::AssignToMe => {
+            let me = state.me.as_ref().map(|me| Person {
+                account_id: me.account_id.clone(),
+                display_name: me.display_name.clone(),
+            });
+            assign(state, &key, me)
+        }
+        MenuAction::UnassignMe => assign(state, &key, None),
         MenuAction::MoveTo => vec![],
+    }
+}
+
+/// Reassigns the card right away and asks Jira to follow; `assigned` puts
+/// the previous assignee back if Jira refuses.
+fn assign(state: &mut State, key: &IssueKey, to: Option<Person>) -> Vec<Cmd> {
+    let Some(issue) = state.issues.get_mut(key) else {
+        return vec![];
+    };
+    let from = std::mem::replace(&mut issue.assignee, to.clone());
+    let account_id = to.as_ref().map(|p| p.account_id.clone());
+    state.notice = Some(Notice::info(match &to {
+        Some(_) => format!("Assigning {key} to you…"),
+        None => format!("Unassigning you from {key}…"),
+    }));
+    state.pending_assigns.insert(
+        key.clone(),
+        PendingAssign {
+            from,
+            to,
+            since: Instant::now(),
+        },
+    );
+    state.rebuild_board();
+    vec![Cmd::Assign {
+        key: key.clone(),
+        account_id,
+    }]
+}
+
+pub fn assigned(state: &mut State, key: IssueKey, result: Result<(), String>) {
+    let assigned_to_me = state
+        .pending_assigns
+        .get(&key)
+        .is_some_and(|pending| pending.to.is_some());
+    match result {
+        Ok(()) => {
+            state.notice = Some(Notice::info(if assigned_to_me {
+                format!("{key} is assigned to you")
+            } else {
+                format!("You are no longer assigned to {key}")
+            }));
+        }
+        Err(error) => {
+            if let Some(pending) = state.pending_assigns.remove(&key)
+                && let Some(issue) = state.issues.get_mut(&key)
+            {
+                issue.assignee = pending.from;
+                state.rebuild_board();
+            }
+            state.notice = Some(Notice::error(format!(
+                "Could not change the assignee of {key}: {error}"
+            )));
+        }
     }
 }
 
@@ -283,8 +358,8 @@ pub fn transitioned(state: &mut State, key: IssueKey, to: String, result: Result
     }
 }
 
-/// Applied to each fresh Jira snapshot: a recent move here wins until Jira
-/// reports the same status.
+/// Applied to each fresh Jira snapshot: a recent move or assignment made
+/// here wins until Jira reports the same.
 pub fn keep_pending_moves(state: &mut State) {
     let pending = std::mem::take(&mut state.pending_moves);
     for (key, mv) in pending {
@@ -296,6 +371,20 @@ pub fn keep_pending_moves(state: &mut State) {
         }
         issue.status = mv.to.clone();
         state.pending_moves.insert(key, mv);
+    }
+
+    let pending = std::mem::take(&mut state.pending_assigns);
+    for (key, assign) in pending {
+        let Some(issue) = state.issues.get_mut(&key) else {
+            continue;
+        };
+        let reported = issue.assignee.as_ref().map(|p| &p.account_id);
+        let wanted = assign.to.as_ref().map(|p| &p.account_id);
+        if reported == wanted || assign.since.elapsed() >= PENDING_MOVE_TTL {
+            continue;
+        }
+        issue.assignee = assign.to.clone();
+        state.pending_assigns.insert(key, assign);
     }
 }
 
@@ -428,6 +517,7 @@ mod tests {
             [
                 "Open details",
                 "Move to",
+                "Unassign me",
                 "Start Claude",
                 "Worktree",
                 "Open in Jira"
@@ -530,5 +620,81 @@ mod tests {
         assert!(matches!(&state.modal, Some(Modal::Actions(m)) if m.submenu.is_none()));
         press(&mut state, KeyCode::Esc);
         assert_eq!(state.modal, None);
+    }
+
+    fn assignee(state: &State, key: &str) -> Option<String> {
+        state.issues[&IssueKey::from(key)]
+            .assignee
+            .as_ref()
+            .map(|p| p.account_id.clone())
+    }
+
+    fn menu_labels(state: &State) -> Vec<String> {
+        match &state.modal {
+            Some(Modal::Actions(menu)) => menu.items.iter().map(|i| i.label.clone()).collect(),
+            _ => vec![],
+        }
+    }
+
+    #[test]
+    fn assign_to_me_takes_over_from_someone_else_and_can_be_undone() {
+        let mut state = board();
+        state
+            .issues
+            .get_mut(&IssueKey::from("KAN-1"))
+            .unwrap()
+            .assignee = Some(Person {
+            account_id: "grace".into(),
+            display_name: "Grace".into(),
+        });
+
+        press(&mut state, KeyCode::Enter);
+        assert!(menu_labels(&state).contains(&"Assign to me".to_owned()));
+        let cmds = press(&mut state, KeyCode::Char('a'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Assign { account_id: Some(id), .. }] if id == "me"
+        ));
+        assert_eq!(assignee(&state, "KAN-1").as_deref(), Some("me"));
+
+        // Jira's search still says Grace right after; the change holds.
+        let mut stale = issue("KAN-1", "1", 0);
+        stale.assignee = Some(Person {
+            account_id: "grace".into(),
+            display_name: "Grace".into(),
+        });
+        update(&mut state, snapshot(vec![stale, issue("KAN-2", "1", 1)]));
+        assert_eq!(assignee(&state, "KAN-1").as_deref(), Some("me"));
+
+        press(&mut state, KeyCode::Enter);
+        assert!(menu_labels(&state).contains(&"Unassign me".to_owned()));
+        let cmds = press(&mut state, KeyCode::Char('a'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Assign {
+                account_id: None,
+                ..
+            }]
+        ));
+        assert_eq!(assignee(&state, "KAN-1"), None);
+    }
+
+    #[test]
+    fn refused_assignment_restores_the_previous_assignee() {
+        let mut state = board();
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('a'));
+        assert_eq!(assignee(&state, "KAN-1"), None, "unassigned right away");
+
+        update(
+            &mut state,
+            Msg::Assigned {
+                key: "KAN-1".into(),
+                result: Err("Jira refused: no permission".into()),
+            },
+        );
+        assert_eq!(assignee(&state, "KAN-1").as_deref(), Some("me"));
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+        assert!(state.pending_assigns.is_empty());
     }
 }
