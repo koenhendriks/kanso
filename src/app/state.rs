@@ -110,9 +110,6 @@ pub struct Chat {
     pub queued: Vec<String>,
     /// The latest step while preparing, e.g. a git command.
     pub progress: String,
-    /// What the running process has cost so far: `claude` reports a
-    /// running total, so a reply's cost is the difference.
-    pub spent_usd: f64,
     /// Rows scrolled up from the end; 0 follows the conversation.
     pub from_bottom: u16,
 }
@@ -150,7 +147,6 @@ impl Chat {
             input: TextField::default(),
             queued: Vec::new(),
             progress: String::new(),
-            spent_usd: 0.0,
             from_bottom: 0,
         }
     }

@@ -202,8 +202,6 @@ pub fn ready(state: &mut State, spec: Box<LaunchSpec>, session: &ClaudeSession) 
     let key = session.key.clone();
     let mut cmds = vec![Cmd::StartChat(spec)];
     if let Some(chat) = state.chats.get_mut(&key) {
-        // A new process starts its running total at zero.
-        chat.spent_usd = 0.0;
         let queued = std::mem::take(&mut chat.queued);
         chat.status = if queued.is_empty() {
             ChatStatus::Ready
@@ -269,7 +267,7 @@ pub fn event(state: &mut State, key: IssueKey, event: ChatEvent) {
         ChatEvent::Tool { name, detail } => {
             chat.entries.push(ChatEntry::Tool { name, detail });
         }
-        ChatEvent::TurnDone { cost_usd, error } => {
+        ChatEvent::TurnDone { error } => {
             // A reply that never got its finished block still counts.
             let rest = std::mem::take(&mut chat.streaming);
             if !rest.trim().is_empty() {
@@ -279,14 +277,6 @@ pub fn event(state: &mut State, key: IssueKey, event: ChatEvent) {
                 chat.entries.push(ChatEntry::Note {
                     text: error,
                     error: true,
-                });
-            }
-            if let Some(total) = cost_usd {
-                let reply = (total - chat.spent_usd).max(0.0);
-                chat.spent_usd = total;
-                chat.entries.push(ChatEntry::Note {
-                    text: format!("${reply:.2}"),
-                    error: false,
                 });
             }
             chat.status = ChatStatus::Ready;

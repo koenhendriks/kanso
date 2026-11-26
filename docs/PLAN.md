@@ -472,7 +472,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose \
        --permission-mode plan
 ```
 
-- One long-lived child per open chat; Kanso writes user messages as JSON lines to stdin and a reader task parses stdout events into `Msg::Chat(ChatEvent)` (assistant text deltas, tool use summaries, result/cost).
+- One long-lived child per open chat; Kanso writes user messages as JSON lines to stdin and a reader task parses stdout events into `Msg::Chat(ChatEvent)` (assistant text deltas, tool use summaries, end of turn).
 - `--permission-mode plan` keeps chat read-only, so no permission prompt ever needs answering from inside Kanso.
 - It uses the **same session id** as the interactive launcher. Pressing `C` in the chat closes the chat process and opens the interactive session with `--resume`, carrying the whole conversation into a full Claude Code session. Kanso never runs two processes on one session id at the same time.
 - MR context for chat additionally includes the diff summary (files + line counts) and unresolved threads; Claude can run `git diff origin/<default>...` in the worktree for details.

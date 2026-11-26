@@ -540,10 +540,6 @@ mod tests {
                 detail: "export_invoices".into(),
             },
             ChatEntry::Claude("In `app/Export.php`, which loads **every** invoice at once.".into()),
-            ChatEntry::Note {
-                text: "$0.04".into(),
-                error: false,
-            },
             ChatEntry::You("Can it stream?".into()),
         ];
         chat.streaming = "Yes: a cursor over".into();

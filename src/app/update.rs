@@ -2781,10 +2781,7 @@ mod tests {
             ChatEvent::Thinking,
             ChatEvent::TextDelta("Bec".into()),
             ChatEvent::Text("Because.".into()),
-            ChatEvent::TurnDone {
-                cost_usd: Some(0.2),
-                error: None,
-            },
+            ChatEvent::TurnDone { error: None },
         ] {
             update(
                 &mut state,
@@ -2801,34 +2798,9 @@ mod tests {
             [
                 ChatEntry::You("Why?".into()),
                 ChatEntry::Claude("Because.".into()),
-                ChatEntry::Note {
-                    text: "$0.20".into(),
-                    error: false
-                },
             ]
         );
         assert!(after.streaming.is_empty());
-
-        // claude reports a running total; each reply shows its own cost.
-        type_text(&mut state, "And?");
-        enter(&mut state);
-        update(
-            &mut state,
-            Msg::Chat {
-                key: "KAN-1".into(),
-                event: ChatEvent::TurnDone {
-                    cost_usd: Some(0.35),
-                    error: None,
-                },
-            },
-        );
-        assert_eq!(
-            chat(&state).entries.last(),
-            Some(&ChatEntry::Note {
-                text: "$0.15".into(),
-                error: false
-            })
-        );
 
         // Esc leaves the chat running; a comes back to it.
         press(&mut state, KeyCode::Esc, KeyModifiers::NONE);

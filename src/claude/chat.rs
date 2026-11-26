@@ -30,10 +30,7 @@ pub enum ChatEvent {
     /// Claude used a tool, e.g. read a file.
     Tool { name: String, detail: String },
     /// The turn is over: Claude waits for the next message.
-    TurnDone {
-        cost_usd: Option<f64>,
-        error: Option<String>,
-    },
+    TurnDone { error: Option<String> },
     /// The process ended; `error` holds why, when it did not end cleanly.
     Exited { error: Option<String> },
 }
@@ -93,7 +90,6 @@ pub fn parse_line(line: &str) -> Vec<ChatEvent> {
             let failed = value.get("is_error").and_then(Value::as_bool) == Some(true)
                 || str_at(&value, "/subtype").is_some_and(|s| s != "success");
             vec![ChatEvent::TurnDone {
-                cost_usd: value.get("total_cost_usd").and_then(Value::as_f64),
                 error: failed.then(|| {
                     str_at(&value, "/result")
                         .or_else(|| str_at(&value, "/subtype"))
@@ -254,10 +250,7 @@ mod tests {
                 ChatEvent::Thinking,
                 ChatEvent::TextDelta("hello there".into()),
                 ChatEvent::Text("hello there".into()),
-                ChatEvent::TurnDone {
-                    cost_usd: Some(0.1976588),
-                    error: None
-                },
+                ChatEvent::TurnDone { error: None },
             ]
         );
     }
@@ -276,7 +269,6 @@ mod tests {
         assert_eq!(
             parse_line(failed),
             [ChatEvent::TurnDone {
-                cost_usd: None,
                 error: Some("error_during_execution".into())
             }]
         );

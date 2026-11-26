@@ -132,7 +132,7 @@ Merge request work runs on the merge request's branch, with the merge request, i
 
 ### Chat
 
-`a` opens a chat with Claude beside the board (on a ticket) or in the merge request panel, for questions without leaving Kanso: what does this ticket need, what does this reviewer mean, why does this job fail. It runs `claude -p` in plan mode in the same worktree and with the same context as `c`, so Claude can read the code but never changes files from here. Replies stream in, with the files Claude looked at and what each reply cost.
+`a` opens a chat with Claude beside the board (on a ticket) or in the merge request panel, for questions without leaving Kanso: what does this ticket need, what does this reviewer mean, why does this job fail. It runs `claude -p` in plan mode in the same worktree and with the same context as `c`, so Claude can read the code but never changes files from here. Replies stream in, with the files Claude looked at.
 
 The chat is the same Claude session as `c`: `Ctrl-o` closes the chat and continues the conversation in Claude Code, where Claude can make changes. `Esc` leaves the chat running in the background and `a` comes back to it; a chat whose session runs in tmux right now does not start, so two processes never share a session. Each reply is a full Claude request, priced like one in Claude Code.
 
