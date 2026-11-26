@@ -8,6 +8,7 @@ use serde_json::json;
 
 pub use client::{GitlabClient, GitlabError};
 
+use crate::domain::link::keys_in;
 use crate::domain::mr::{FailedJob, ReviewThread, ThreadNote};
 use crate::domain::{GitlabUser, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
 
@@ -17,7 +18,7 @@ const MERGED_DAYS: i64 = 14;
 
 const MR_FIELDS: &str = r#"
 fragment Mr on MergeRequest {
-  iid title sourceBranch state draft webUrl updatedAt mergedAt detailedMergeStatus
+  iid title description sourceBranch state draft webUrl updatedAt mergedAt detailedMergeStatus
   approved approvalsLeft approvedBy { nodes { username } }
   resolvableDiscussionsCount resolvedDiscussionsCount conflicts
   headPipeline { status }
@@ -332,6 +333,7 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         },
         updated_at: raw.updated_at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
         merged_at: raw.merged_at.and_then(|t| t.parse().ok()),
+        mentions: raw.description.as_deref().map(keys_in).unwrap_or_default(),
         review_requested: false,
         partial: false,
     }

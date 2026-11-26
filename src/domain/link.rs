@@ -22,8 +22,8 @@ pub fn keys_in(text: &str) -> Vec<IssueKey> {
         .collect()
 }
 
-/// Links every merge request to the tickets its source branch or title
-/// mentions. Only keys of tickets Kanso knows about count, so `UTF-8` in a
+/// Links every merge request to the tickets its source branch, title or
+/// description mentions. Only keys of tickets Kanso knows about count, so `UTF-8` in a
 /// title is not mistaken for a ticket. Per ticket, open MRs come first,
 /// then the most recently updated.
 pub fn link<'a>(
@@ -33,7 +33,10 @@ pub fn link<'a>(
     let mut links: HashMap<IssueKey, Vec<&MergeRequest>> = HashMap::new();
     for mr in mrs {
         let mut keys = keys_in(&mr.source_branch);
-        for key in keys_in(&mr.title) {
+        for key in keys_in(&mr.title)
+            .into_iter()
+            .chain(mr.mentions.iter().cloned())
+        {
             if !keys.contains(&key) {
                 keys.push(key);
             }
@@ -86,6 +89,7 @@ pub(crate) mod tests {
             web_url: format!("https://gitlab.example.com/group/api/-/merge_requests/{iid}"),
             updated_at: Timestamp::from_second(iid as i64).unwrap(),
             merged_at: None,
+            mentions: vec![],
             authored_by_me: true,
             review_requested: false,
             partial: false,
@@ -127,5 +131,22 @@ pub(crate) mod tests {
         );
         assert_eq!(links[&IssueKey::from("ORB-2")], [MrId::new("group/api", 8)]);
         assert!(!links.contains_key(&IssueKey::from("UTF-8")));
+    }
+
+    #[test]
+    fn description_mentions_link_too() {
+        // Like !1222: the branch names one ticket, the description another.
+        let known: HashSet<IssueKey> = ["ORB-18040".into(), "ORB-18138".into()].into();
+        let mut agents = mr(1222, "ORB-18040-agents-sync", "feat(cli): agents sync");
+        agents.mentions = vec!["ORB-18040".into(), "ORB-18138".into()];
+        let links = link(&[agents], &known);
+        assert_eq!(
+            links[&IssueKey::from("ORB-18040")],
+            [MrId::new("group/api", 1222)]
+        );
+        assert_eq!(
+            links[&IssueKey::from("ORB-18138")],
+            [MrId::new("group/api", 1222)]
+        );
     }
 }

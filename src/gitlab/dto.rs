@@ -121,6 +121,7 @@ pub struct Mr {
     pub web_url: String,
     pub updated_at: String,
     pub merged_at: Option<String>,
+    pub description: Option<String>,
     pub detailed_merge_status: Option<String>,
     pub approved: Option<bool>,
     pub approvals_left: Option<i64>,

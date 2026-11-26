@@ -3,6 +3,8 @@ use std::fmt;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::issue::IssueKey;
+
 /// `group/project!iid`, unique across projects.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -105,6 +107,9 @@ pub struct MergeRequest {
     pub updated_at: Timestamp,
     #[serde(default)]
     pub merged_at: Option<Timestamp>,
+    /// Ticket keys its description mentions; the text itself is not kept.
+    #[serde(default)]
+    pub mentions: Vec<IssueKey>,
     pub authored_by_me: bool,
     pub review_requested: bool,
     /// Only known from Jira's development panel: state and link, but no
@@ -155,6 +160,7 @@ impl JiraMrRef {
             web_url: self.url.clone(),
             updated_at: Timestamp::UNIX_EPOCH,
             merged_at: None,
+            mentions: vec![],
             authored_by_me: false,
             review_requested: false,
             partial: true,
