@@ -571,6 +571,11 @@ pub struct State {
     /// Thread navigation in the ticket detail, like the Merge requests
     /// view's pane; `List` is the ticket itself.
     pub detail_pane: MrPane,
+    /// The ticket the detail shows instead of the board's cursor: one
+    /// opened from a merge request that the board does not show.
+    pub opened: Option<IssueKey>,
+    /// Tickets that are not on the board, fetched when first opened.
+    pub outside: HashMap<IssueKey, Loadable<Issue>>,
     pub sync: SyncStatus,
     pub gitlab: GitlabState,
     pub repos: Vec<RepoConfig>,
@@ -607,6 +612,8 @@ impl State {
             preview: false,
             detail_scroll: 0,
             detail_pane: MrPane::List,
+            opened: None,
+            outside: HashMap::new(),
             sync: SyncStatus::default(),
             gitlab: GitlabState::default(),
             repos: Vec::new(),
@@ -636,10 +643,29 @@ impl State {
         false
     }
 
+    /// The ticket being worked with: the opened one, else the board's cursor.
+    pub fn selected_key(&self) -> Option<&IssueKey> {
+        self.opened.as_ref().or_else(|| self.board.selected_key())
+    }
+
     pub fn selected_issue(&self) -> Option<&Issue> {
-        self.board
-            .selected_key()
-            .and_then(|key| self.issues.get(key))
+        self.selected_key().and_then(|key| self.issue(key))
+    }
+
+    /// A ticket on the board or one fetched from outside it.
+    pub fn issue(&self, key: &IssueKey) -> Option<&Issue> {
+        self.issues
+            .get(key)
+            .or_else(|| match self.outside.get(key) {
+                Some(Loadable::Ready(issue)) => Some(issue),
+                _ => None,
+            })
+    }
+
+    /// Back from the ticket detail to the board.
+    pub fn close_detail(&mut self) {
+        self.mode = Mode::Board;
+        self.opened = None;
     }
 
     /// Ids of the team's active sprints while the team filter is on. `None`
@@ -706,8 +732,13 @@ impl State {
 
     /// Links from branch and title mentions, plus the ones Jira's
     /// development panel reports.
-    fn relink(&mut self) {
-        let known: HashSet<IssueKey> = self.issues.keys().cloned().collect();
+    pub fn relink(&mut self) {
+        let outside = self
+            .outside
+            .iter()
+            .filter(|(_, issue)| matches!(issue, Loadable::Ready(_)))
+            .map(|(key, _)| key);
+        let known: HashSet<IssueKey> = self.issues.keys().chain(outside).cloned().collect();
         let gitlab = &mut self.gitlab;
         let mut links = link(gitlab.mrs.values(), &known);
         gitlab.partial.clear();
@@ -785,6 +816,10 @@ impl State {
         self.gitlab.sync.in_flight
             || self.gitlab.merged_loading
             || self.sync.in_flight
+            || self
+                .opened
+                .as_ref()
+                .is_some_and(|key| matches!(self.outside.get(key), Some(Loadable::Loading)))
             || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
     }
 

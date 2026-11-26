@@ -6,7 +6,7 @@ use crossterm::event::KeyEvent;
 use jiff::Timestamp;
 
 use crate::claude::launch::{LaunchSpec, Launcher};
-use crate::domain::{ClaudeSession, IssueKey, MergeRequest, MrDetail, MrId, Transition};
+use crate::domain::{ClaudeSession, Issue, IssueKey, MergeRequest, MrDetail, MrId, Transition};
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
@@ -23,6 +23,10 @@ pub enum Msg {
     MrDetail {
         id: MrId,
         result: Result<MrDetail, String>,
+    },
+    Issue {
+        key: IssueKey,
+        result: Result<Box<Issue>, String>,
     },
     Transitions {
         key: IssueKey,

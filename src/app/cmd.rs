@@ -55,6 +55,8 @@ pub enum Cmd {
         job_id: u64,
     },
     FetchTransitions(IssueKey),
+    /// A ticket that is not on the board.
+    FetchIssue(IssueKey),
     /// Assigns the issue to this account, or unassigns it with `None`.
     Assign {
         key: IssueKey,
@@ -196,6 +198,25 @@ impl Executor {
                         .await
                         .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::Assigned { key, result });
+                });
+            }
+            Cmd::FetchIssue(key) => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    // Keys come from IssueKey parsing: letters, digits and a dash.
+                    let jql = format!("key = {}", key.0);
+                    let result = match jira.search(&jql).await {
+                        Ok(found) => found
+                            .into_iter()
+                            .next()
+                            .map(|raw| crate::jira::map::issue(raw, 0, jira.host()))
+                            .ok_or_else(|| format!("{key} was not found in Jira")),
+                        Err(error) => Err(error.to_string()),
+                    };
+                    let _ = tx.send(Msg::Issue {
+                        key,
+                        result: result.map(Box::new),
+                    });
                 });
             }
             Cmd::FetchTransitions(key) => {

@@ -11,6 +11,7 @@ use super::state::{
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
+use crate::domain::link::ticket_keys;
 use crate::domain::mr::ReviewThread;
 use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
@@ -81,6 +82,25 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     Err(error) => DetailState::Failed(error),
                 };
                 state.gitlab.details.insert(id, (mr.updated_at, detail));
+            }
+            vec![]
+        }
+        Msg::Issue { key, result } => {
+            let loaded = result.is_ok();
+            state.outside.insert(
+                key.clone(),
+                match result {
+                    Ok(issue) => Loadable::Ready(*issue),
+                    Err(error) => Loadable::Failed(error),
+                },
+            );
+            state.dirty = true;
+            if !loaded {
+                return vec![];
+            }
+            state.relink();
+            if state.mode == Mode::Detail && state.opened.as_ref() == Some(&key) {
+                return fetch_details(state);
             }
             vec![]
         }
@@ -184,7 +204,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (_, Action::Claude) => return launch::start(state, Intent::Claude { resume: false }),
         (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly),
         (_, Action::OpenMr) => {
-            let first = state.board.selected_key().and_then(|key| {
+            let first = state.selected_key().and_then(|key| {
                 let id = state.linked_mrs(key).first()?.id.clone();
                 Some((key.clone(), id))
             });
@@ -279,7 +299,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         },
 
-        (Mode::Detail, Action::Back) => state.mode = Mode::Board,
+        (Mode::Detail, Action::Back) => state.close_detail(),
         (Mode::Detail, Action::Up) => state.detail_scroll = state.detail_scroll.saturating_sub(1),
         (Mode::Detail, Action::Down) => scroll_detail(state, 1),
         (Mode::Detail, Action::HalfPageUp) => {
@@ -297,7 +317,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 /// Fetches review threads and failed jobs for the open merge requests of
 /// the selected ticket that are not already loaded.
 pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
-    let Some(key) = state.board.selected_key().cloned() else {
+    let Some(key) = state.selected_key().cloned() else {
         return vec![];
     };
     let wanted: Vec<MergeRequest> = state
@@ -558,7 +578,7 @@ fn job_pane(lines: usize, index: usize, from_bottom: u16, action: Action) -> MrP
 /// Thread navigation in the ticket detail, the same as in the Merge
 /// requests view. `None` leaves the action to the normal detail keys.
 fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
-    let key = state.board.selected_key()?.clone();
+    let key = state.selected_key()?.clone();
     let navigation = matches!(
         action,
         Action::Down
@@ -703,31 +723,39 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
 }
 
 /// The selected merge request's ticket, opened on the board.
+/// Opens the merge request's ticket in the detail. One the board does not
+/// show is fetched from Jira now, the first time it is asked for.
 fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
-    let Some(mr) = state.gitlab.selected().map(|mr| mr.id.clone()) else {
+    let Some(mr) = state.gitlab.selected() else {
         return vec![];
     };
-    match state.ticket_of(&mr).cloned() {
-        Some(key) if state.select(&key) => {
-            state.view = View::Board;
-            state.mode = Mode::Detail;
-            state.detail_scroll = 0;
-            state.detail_pane = MrPane::List;
-            fetch_details(state)
-        }
-        Some(key) => {
-            state.notice = Some(Notice::info(format!(
-                "{key} is not on the board with the current filters (m, S)"
-            )));
-            vec![]
-        }
-        None => {
-            state.notice = Some(Notice::info(
-                "No ticket on the board mentions this merge request",
-            ));
-            vec![]
-        }
+    let key = state
+        .ticket_of(&mr.id)
+        .cloned()
+        .or_else(|| ticket_keys(mr).into_iter().next());
+    let Some(key) = key else {
+        state.notice = Some(Notice::info("This merge request names no ticket"));
+        return vec![];
+    };
+    state.view = View::Board;
+    state.mode = Mode::Detail;
+    state.detail_scroll = 0;
+    state.detail_pane = MrPane::List;
+    if state.select(&key) {
+        state.opened = None;
+        return fetch_details(state);
     }
+    state.opened = Some(key.clone());
+    let known = state.issues.contains_key(&key)
+        || matches!(
+            state.outside.get(&key),
+            Some(Loadable::Ready(_) | Loadable::Loading)
+        );
+    if known {
+        return fetch_details(state);
+    }
+    state.outside.insert(key.clone(), Loadable::Loading);
+    vec![Cmd::FetchIssue(key)]
 }
 
 /// Switches to the Merge requests view with `id` selected, pinning it on
@@ -824,8 +852,12 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             state.sync.last_ok = Some(at);
             state.sync.from_cache = false;
             state.apply_snapshot((*snapshot).clone());
-            if state.mode == Mode::Detail && state.selected_issue().is_none() {
-                state.mode = Mode::Board;
+            // A ticket opened from outside the board stays open meanwhile.
+            if state.mode == Mode::Detail
+                && state.opened.is_none()
+                && state.selected_issue().is_none()
+            {
+                state.close_detail();
             }
             vec![
                 Cmd::SaveBoard { snapshot, at },
@@ -1403,6 +1435,61 @@ mod tests {
         update(&mut state, enter());
         let again = update(&mut state, enter());
         assert!(again.is_empty(), "already loading or loaded");
+    }
+
+    #[test]
+    fn a_ticket_off_the_board_is_fetched_when_asked_for() {
+        use crate::domain::board::tests::issue;
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let mut review = mr(9, "chore/bump", "Bump");
+        review.mentions = vec!["OPS-7".into()];
+        update(&mut state, gitlab_snapshot(vec![review]));
+        update(&mut state, alt('2'));
+        assert!(
+            state.outside.is_empty(),
+            "nothing is fetched before it is asked for"
+        );
+
+        let cmds = update(&mut state, key('\\'));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchIssue(k)] if k.0 == "OPS-7"));
+        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(state.selected_key(), Some(&IssueKey::from("OPS-7")));
+        assert!(state.selected_issue().is_none(), "still loading");
+
+        let cmds = update(
+            &mut state,
+            Msg::Issue {
+                key: "OPS-7".into(),
+                result: Ok(Box::new(issue("OPS-7", "1", 0))),
+            },
+        );
+        assert_eq!(
+            state.selected_issue().map(|i| i.key.0.as_str()),
+            Some("OPS-7")
+        );
+        assert_eq!(
+            state.linked_mrs(&"OPS-7".into()).len(),
+            1,
+            "the merge request links to the fetched ticket"
+        );
+        assert!(
+            cmds.is_empty(),
+            "its threads were requested when the merge request was selected"
+        );
+
+        update(&mut state, key('q'));
+        assert_eq!(state.mode, Mode::Board);
+        assert_eq!(state.opened, None);
+        assert_eq!(selected(&state), Some("KAN-1"), "the board cursor stayed");
+
+        update(&mut state, alt('2'));
+        assert!(
+            update(&mut state, key('\\')).is_empty(),
+            "fetched once, then kept"
+        );
+        assert!(state.selected_issue().is_some());
     }
 
     #[test]

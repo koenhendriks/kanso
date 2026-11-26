@@ -15,7 +15,7 @@ use crate::paths::{check_repo_dir, complete_dir, repo_name};
 use crate::ui;
 
 pub fn start(state: &mut State, intent: Intent) -> Vec<Cmd> {
-    let Some(key) = state.board.selected_key().cloned() else {
+    let Some(key) = state.selected_key().cloned() else {
         return vec![];
     };
     if matches!(intent, Intent::Claude { .. }) && state.sessions.contains_key(&key) {

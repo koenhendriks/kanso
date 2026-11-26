@@ -11,8 +11,9 @@ mod titlebar;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
+use ratatui::text::Line;
 
-use crate::app::state::{Mode, State, View};
+use crate::app::state::{Loadable, Mode, State, View};
 
 pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
@@ -53,18 +54,40 @@ fn board_view(
     main: ratatui::layout::Rect,
     state: &State,
 ) -> Option<ratatui::layout::Rect> {
+    // A side panel next to the board, like the Merge requests view; too
+    // narrow for both and the ticket takes the whole width.
+    let split = |main: ratatui::layout::Rect| {
+        if main.width >= SIDE_PANEL_MIN_WIDTH {
+            let [board_area, panel] =
+                Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                    .areas(main);
+            (Some(board_area), panel)
+        } else {
+            (None, main)
+        }
+    };
     match (state.mode, state.selected_issue()) {
-        (Mode::Detail, Some(issue)) => {
-            // A side panel next to the board, like the Merge requests view;
-            // too narrow for both and the ticket takes the whole width.
-            let (board_area, panel) = if main.width >= SIDE_PANEL_MIN_WIDTH {
-                let [board_area, panel] =
-                    Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-                        .areas(main);
-                (Some(board_area), panel)
-            } else {
-                (None, main)
+        (Mode::Detail, None) if let Some(key) = &state.opened => {
+            let (board_area, panel) = split(main);
+            let anchor = board_area.and_then(|area| board::render(frame, area, state));
+            let message = match state.outside.get(key) {
+                Some(Loadable::Failed(error)) => Line::styled(
+                    format!("Could not load {key}: {error}"),
+                    ratatui::style::Style::new().fg(theme::error()),
+                ),
+                _ => Line::styled(
+                    format!(
+                        "{} Loading {key} from Jira",
+                        SPINNER[state.spinner % SPINNER.len()]
+                    ),
+                    theme::muted(),
+                ),
             };
+            detail::render_message(frame, panel, Some(&key.0), message);
+            anchor
+        }
+        (Mode::Detail, Some(issue)) => {
+            let (board_area, panel) = split(main);
             let anchor = board_area.and_then(|area| board::render(frame, area, state));
             detail::render(
                 frame,

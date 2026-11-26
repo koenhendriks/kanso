@@ -22,6 +22,24 @@ pub fn keys_in(text: &str) -> Vec<IssueKey> {
         .collect()
 }
 
+/// The tickets a merge request names, most telling first: its branch, its
+/// title, then its description.
+pub fn ticket_keys(mr: &MergeRequest) -> Vec<IssueKey> {
+    let mut keys = keys_in(&mr.source_branch);
+    // A ticket named by the branch wins: tickets its description
+    // mentions are then related work, not the ticket itself.
+    let mentions: &[IssueKey] = if keys.is_empty() { &mr.mentions } else { &[] };
+    for key in keys_in(&mr.title)
+        .into_iter()
+        .chain(mentions.iter().cloned())
+    {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 /// Links every merge request to the tickets its source branch, title or
 /// description mentions; when the branch names a ticket, description
 /// mentions are ignored. Only keys of tickets Kanso knows about count, so
@@ -33,19 +51,7 @@ pub fn link<'a>(
 ) -> HashMap<IssueKey, Vec<MrId>> {
     let mut links: HashMap<IssueKey, Vec<&MergeRequest>> = HashMap::new();
     for mr in mrs {
-        let mut keys = keys_in(&mr.source_branch);
-        // A ticket named by the branch wins: tickets its description
-        // mentions are then related work, not the ticket itself.
-        let mentions: &[IssueKey] = if keys.is_empty() { &mr.mentions } else { &[] };
-        for key in keys_in(&mr.title)
-            .into_iter()
-            .chain(mentions.iter().cloned())
-        {
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        for key in keys.into_iter().filter(|k| known.contains(k)) {
+        for key in ticket_keys(mr).into_iter().filter(|k| known.contains(k)) {
             links.entry(key).or_default().push(mr);
         }
     }

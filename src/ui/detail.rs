@@ -302,12 +302,21 @@ fn merge_request_lines(
 }
 
 pub fn render_empty(frame: &mut Frame, area: Rect) {
-    frame.render_widget(
-        Paragraph::new(Line::styled("No ticket selected", theme::muted())).block(
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(theme::border()),
-        ),
+    render_message(
+        frame,
         area,
+        None,
+        Line::styled("No ticket selected", theme::muted()),
     );
+}
+
+/// A ticket that is still being fetched, or could not be.
+pub fn render_message(frame: &mut Frame, area: Rect, title: Option<&str>, message: Line) {
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border());
+    if let Some(title) = title {
+        block = block.title(Line::styled(format!(" {title} "), theme::bold()));
+    }
+    frame.render_widget(Paragraph::new(message).block(block), area);
 }
