@@ -16,9 +16,11 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 ## Getting started
 
 ```sh
-cargo install --path . --root ~/.local
+cargo install --git https://git.pixelfy.nl/koen_hendriks/kanso --locked
 kanso
 ```
+
+From a checkout, `cargo install --path . --locked` does the same. Building needs the D-Bus headers for the system keyring: `dbus` on Arch, `libdbus-1-dev` and `pkg-config` on Debian and Ubuntu. On Arch, `makepkg -si` in `packaging/arch` builds and installs a `kanso-git` package from the latest commit. Each `v*` tag gets a Linux x86_64 build attached to its GitLab release.
 
 On first start Kanso asks for what it needs: your Jira site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) (stored in the config file or the system keyring, read from a command such as `pass show jira`, or taken from an environment variable), then lets you pick your board from a list, asks for your team (on sprint boards) and optionally adds a repository. Answers go to `~/.config/kanso/config.toml` (mode 600); later starts skip straight to the board, and the setup only returns for settings that are missing or no longer work. If no repository is configured when you press `c`, Kanso asks for one then.
 
