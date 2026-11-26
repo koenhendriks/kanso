@@ -229,7 +229,9 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     here
                 };
                 let folds = state.gitlab.folds;
-                let width = area.width.saturating_sub(4);
+                // Inside the borders; rows are wrapped here so they keep their indent.
+                let inner_width = area.width.saturating_sub(2);
+                let width = inner_width.saturating_sub(2);
 
                 let description = detail.description.trim();
                 if !description.is_empty() {
@@ -244,7 +246,11 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                         current.accent,
                     ));
                     if !folded {
-                        lines.extend(indent(thread::markdown(description, width)));
+                        lines.extend(thread::wrap_indented(
+                            thread::markdown(description, width),
+                            inner_width,
+                            "  ",
+                        ));
                     }
                     lines.push(Line::default());
                 }
@@ -266,13 +272,26 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                             current.accent,
                         ));
                         for thread in detail.threads.iter().filter(|_| !folded) {
+                            let body: Vec<Line<'static>> = thread
+                                .body
+                                .lines()
+                                .take(6)
+                                .map(|l| Line::raw(l.to_owned()))
+                                .collect();
+                            let body = thread::wrap_indented(body, inner_width, "    ");
+                            // Selecting only restyles the head, so it wraps the same.
+                            let head = |selected| {
+                                thread::wrap_indented(
+                                    vec![thread_line(thread, selected)],
+                                    inner_width,
+                                    "",
+                                )
+                            };
                             let start = lines.len();
-                            let body_lines = thread.body.lines().take(6).count();
-                            let selected = is_cursor(start, start + 1 + body_lines);
-                            lines.push(thread_line(thread, selected));
-                            for body_line in thread.body.lines().take(6) {
-                                lines.push(Line::raw(format!("    {body_line}")));
-                            }
+                            let end = start + head(false).len() + body.len();
+                            let selected = is_cursor(start, end);
+                            lines.extend(head(selected));
+                            lines.extend(body);
                         }
                     }
 
@@ -414,18 +433,6 @@ fn job_line(job: &FailedJob, selected: bool) -> Line<'static> {
         spans.push(Span::styled("  ⏎ show the log", theme::muted()));
     }
     Line::from(spans)
-}
-
-/// Section content sits two columns in, under its header.
-fn indent(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
-    lines
-        .into_iter()
-        .map(|line| {
-            let mut indented = Line::from(Span::raw("  ")).style(line.style);
-            indented.spans.extend(line.spans);
-            indented
-        })
-        .collect()
 }
 
 /// `▍ riverfront  acmecorp/ 3`: the project name in its own color, the

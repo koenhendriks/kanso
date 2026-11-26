@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
@@ -141,7 +141,15 @@ pub fn render_job(
 /// (common in review comments) came out as plain text. Every code block now
 /// gets a bar and a raised background, and known languages keep their colors.
 pub fn markdown(body: &str, width: u16) -> Vec<Line<'static>> {
-    let options = tui_markdown::Options::default().table_width(width);
+    let current = theme::current();
+    let options = tui_markdown::Options::new(Styles {
+        accent: current.accent,
+        text: current.text,
+        surface: current.surface,
+        link: current.blue,
+        quote: current.dim,
+    })
+    .table_width(width);
     let mut lines = Vec::new();
     for block in split(body) {
         match block {
@@ -164,6 +172,160 @@ pub fn markdown(body: &str, width: u16) -> Vec<Line<'static>> {
         lines.pop();
     }
     lines
+}
+
+/// tui-markdown's defaults use fixed ANSI colors; its H1 is a cyan
+/// background that some themes render as an unreadable block.
+#[derive(Clone)]
+struct Styles {
+    accent: Color,
+    text: Color,
+    surface: Color,
+    link: Color,
+    quote: Color,
+}
+
+impl tui_markdown::StyleSheet for Styles {
+    fn heading(&self, level: u8) -> Style {
+        match level {
+            1 | 2 => Style::new().fg(self.accent).add_modifier(Modifier::BOLD),
+            _ => Style::new().add_modifier(Modifier::BOLD),
+        }
+    }
+
+    fn code(&self) -> Style {
+        Style::new().fg(self.text).bg(self.surface)
+    }
+
+    fn link(&self) -> Style {
+        Style::new()
+            .fg(self.link)
+            .add_modifier(Modifier::UNDERLINED)
+    }
+
+    fn blockquote(&self) -> Style {
+        Style::new().fg(self.quote).add_modifier(Modifier::ITALIC)
+    }
+}
+
+/// Word-wraps `lines` to `width` columns with `indent` in front of every
+/// row, so wrapped rows keep the indent a Paragraph's own wrapping drops.
+/// Rows after the first also line up under a list item's text.
+pub fn wrap_indented(lines: Vec<Line<'static>>, width: u16, indent: &str) -> Vec<Line<'static>> {
+    let indent_width = Span::raw(indent).width();
+    let room = usize::from(width).saturating_sub(indent_width).max(8);
+    let mut out = Vec::new();
+    for line in lines {
+        let hang = hanging_width(&line).min(room / 2);
+        let continuation = format!("{indent}{}", " ".repeat(hang));
+        let mut rows = Rows {
+            out: &mut out,
+            style: line.style,
+            row: vec![Span::raw(indent.to_owned())],
+            used: 0,
+            fresh: true,
+        };
+        for (token, style) in tokens(&line) {
+            let token_width = Span::raw(token.as_str()).width();
+            if token.trim().is_empty() {
+                // Spaces never start a row and are cut at its end.
+                if rows.used == hang && !rows.fresh {
+                    continue;
+                }
+                let fits = room.saturating_sub(rows.used).min(token_width);
+                rows.push(" ".repeat(fits), style, fits);
+                continue;
+            }
+            if rows.used + token_width > room && rows.used > hang {
+                rows.next(&continuation, hang);
+            }
+            if rows.used + token_width <= room {
+                rows.push(token, style, token_width);
+                continue;
+            }
+            // A word longer than the row: break it by character.
+            for c in token.chars() {
+                let w = Span::raw(c.to_string()).width();
+                if rows.used + w > room {
+                    rows.next(&continuation, hang);
+                }
+                rows.push(c.to_string(), style, w);
+            }
+        }
+        rows.finish();
+    }
+    out
+}
+
+struct Rows<'a> {
+    out: &'a mut Vec<Line<'static>>,
+    style: Style,
+    row: Vec<Span<'static>>,
+    used: usize,
+    /// Still on the line's first row, where leading spaces are content.
+    fresh: bool,
+}
+
+impl Rows<'_> {
+    fn push(&mut self, text: String, style: Style, width: usize) {
+        if !text.is_empty() {
+            self.row.push(Span::styled(text, style));
+        }
+        self.used += width;
+    }
+
+    fn next(&mut self, continuation: &str, hang: usize) {
+        self.finish();
+        self.row.push(Span::raw(continuation.to_owned()));
+        self.used = hang;
+        self.fresh = false;
+    }
+
+    fn finish(&mut self) {
+        let spans = std::mem::take(&mut self.row);
+        self.out.push(Line::from(spans).style(self.style));
+    }
+}
+
+/// Words and the whitespace between them, each with its span's style.
+fn tokens(line: &Line<'static>) -> Vec<(String, Style)> {
+    let mut tokens = Vec::new();
+    for span in &line.spans {
+        let style = line.style.patch(span.style);
+        let mut current = String::new();
+        let mut blank = None;
+        for c in span.content.chars() {
+            let is_blank = c == ' ';
+            if blank.is_some_and(|b| b != is_blank) {
+                tokens.push((std::mem::take(&mut current), style));
+            }
+            blank = Some(is_blank);
+            current.push(c);
+        }
+        if !current.is_empty() {
+            tokens.push((current, style));
+        }
+    }
+    tokens
+}
+
+/// Leading spaces plus a list marker (`- `, `* `, `1. `), if any.
+fn hanging_width(line: &Line) -> usize {
+    let text = line_text(line);
+    let rest = text.trim_start_matches(' ');
+    let lead = text.len() - rest.len();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let mut chars = rest.chars();
+    let bullet = matches!(chars.next(), Some('-' | '*' | '+' | '•' | '▸' | '✎' | '✗'))
+        && chars.next() == Some(' ');
+    let marker = if bullet {
+        2
+    } else if digits > 0 && rest[digits..].starts_with(". ") {
+        digits + 2
+    } else {
+        0
+    };
+    lead + marker
 }
 
 enum Chunk {
@@ -333,6 +495,35 @@ mod tests {
             .iter()
             .map(|l| line_text(l).trim_end().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn wrapped_rows_keep_their_indent_and_hang_under_list_items() {
+        let lines = vec![
+            Line::raw("one two three four five"),
+            Line::raw("- alpha beta gamma delta"),
+            Line::raw("abcdefghijklmnop"),
+        ];
+        assert_eq!(
+            text(&wrap_indented(lines, 14, "  ")),
+            [
+                "  one two",
+                "  three four",
+                "  five",
+                "  - alpha beta",
+                "    gamma",
+                "    delta",
+                "  abcdefghijkl",
+                "  mnop",
+            ]
+        );
+    }
+
+    #[test]
+    fn headings_use_the_theme_not_a_background() {
+        let lines = markdown("# Description\n\nBody", 40);
+        let heading = &lines[0];
+        assert!(heading.spans.iter().all(|s| s.style.bg.is_none()));
     }
 
     #[test]
