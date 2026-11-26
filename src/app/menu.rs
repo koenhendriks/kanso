@@ -7,8 +7,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::cmd::Cmd;
 use super::launch;
 use super::state::{
-    ActionMenu, Loadable, MenuAction, MenuItem, Modal, MoveTarget, Notice, PendingAssign,
-    PendingMove, State, Submenu,
+    ActionMenu, Direction, Loadable, MenuAction, MenuItem, Modal, MoveTarget, Notice,
+    PendingAssign, PendingMove, State, Submenu,
 };
 use crate::claude::Intent;
 use crate::domain::{IssueKey, Person, Status, Transition};
@@ -395,6 +395,112 @@ pub fn keep_pending_moves(state: &mut State) {
     }
 }
 
+/// `H` / `L`: moves the selected ticket one board column left or right.
+/// Without its transitions loaded yet, the step waits for them in
+/// `State::queued_step` and `step_when_loaded` finishes it.
+pub fn step(state: &mut State, direction: Direction) -> Vec<Cmd> {
+    let Some(issue) = state.selected_issue() else {
+        return vec![];
+    };
+    let key = issue.key.clone();
+    if !state.issues.contains_key(&key) {
+        state.notice = Some(Notice::info(format!("{key} is not on the board")));
+        return vec![];
+    }
+    match state.move_targets(&key) {
+        Loadable::Ready(targets) => {
+            state.queued_step = None;
+            step_with(state, &key, direction, &targets)
+        }
+        Loadable::Failed(error) => {
+            state.queued_step = None;
+            state.notice = Some(Notice::error(format!(
+                "Could not load where {key} can move: {error}"
+            )));
+            // A failed fetch is retried on the next press.
+            fetch_transitions(state, &key)
+        }
+        Loadable::Loading => {
+            state.queued_step = Some((key.clone(), direction));
+            fetch_transitions(state, &key)
+        }
+    }
+}
+
+/// Finishes a step `step` queued while the transitions of `key` loaded.
+pub fn step_when_loaded(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
+    match &state.queued_step {
+        Some((queued, direction)) if queued == key => {
+            let direction = *direction;
+            state.queued_step = None;
+            match state.move_targets(key) {
+                Loadable::Ready(targets) => step_with(state, key, direction, &targets),
+                Loadable::Failed(error) => {
+                    state.notice = Some(Notice::error(format!(
+                        "Could not load where {key} can move: {error}"
+                    )));
+                    vec![]
+                }
+                Loadable::Loading => vec![],
+            }
+        }
+        _ => vec![],
+    }
+}
+
+fn step_with(
+    state: &mut State,
+    key: &IssueKey,
+    direction: Direction,
+    targets: &[MoveTarget],
+) -> Vec<Cmd> {
+    let Some(current) = state
+        .issues
+        .get(key)
+        .and_then(|issue| column_of(state, &issue.status))
+    else {
+        state.notice = Some(Notice::info(format!("{key} is in no board column")));
+        return vec![];
+    };
+    let columns = state.layout.as_ref().map_or(0, |l| l.columns.len());
+    let wanted = match direction {
+        Direction::Previous => current.checked_sub(1),
+        Direction::Next => Some(current + 1).filter(|c| *c < columns),
+    };
+    let Some(wanted) = wanted else {
+        state.notice = Some(Notice::info(match direction {
+            Direction::Previous => format!("{key} is in the first column"),
+            Direction::Next => format!("{key} is in the last column"),
+        }));
+        return vec![];
+    };
+    match targets.iter().find(|t| t.order == wanted) {
+        Some(target) => move_to(state, key, target.transition.clone()),
+        None => {
+            let column = state
+                .layout
+                .as_ref()
+                .and_then(|l| l.columns.get(wanted))
+                .map_or("the next column", |c| c.name.as_str());
+            state.notice = Some(Notice::info(format!(
+                "Jira has no move from here to {column}; t lists where {key} can go"
+            )));
+            vec![]
+        }
+    }
+}
+
+/// The board column a status shows in.
+fn column_of(state: &State, status: &Status) -> Option<usize> {
+    let columns = state.layout.as_ref()?.columns.as_slice();
+    columns.iter().position(|c| {
+        c.status_ids.contains(&status.id)
+            || c.status_names
+                .iter()
+                .any(|n| *n == status.name.to_lowercase())
+    })
+}
+
 /// Where a ticket can go, in board column order, without its own status.
 pub fn targets(state: &State, transitions: &[Transition], current: &Status) -> Vec<MoveTarget> {
     let columns = state
@@ -402,14 +508,7 @@ pub fn targets(state: &State, transitions: &[Transition], current: &Status) -> V
         .as_ref()
         .map(|l| l.columns.as_slice())
         .unwrap_or(&[]);
-    let column_of = |status: &Status| {
-        columns.iter().position(|c| {
-            c.status_ids.contains(&status.id)
-                || c.status_names
-                    .iter()
-                    .any(|n| *n == status.name.to_lowercase())
-        })
-    };
+    let column_of = |status: &Status| column_of(state, status);
     let mut seen = std::collections::HashSet::new();
     let mut targets: Vec<MoveTarget> = transitions
         .iter()
@@ -582,6 +681,65 @@ mod tests {
         assert_eq!(state.issues[&"KAN-1".into()].status.id, "1");
         assert_eq!(state.board.col, 0);
         assert!(state.notice.as_ref().is_some_and(|n| n.error));
+    }
+
+    #[test]
+    fn shift_h_and_l_step_a_card_through_the_columns() {
+        let mut state = board();
+        let cmds = press(&mut state, KeyCode::Char('H'));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::FetchTransitions(_)]),
+            "waits for the transitions"
+        );
+        let cmds = update(
+            &mut state,
+            Msg::Transitions {
+                key: "KAN-1".into(),
+                result: Ok(transitions()),
+            },
+        );
+        assert!(cmds.is_empty());
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("first column"))
+        );
+        assert_eq!(state.queued_step, None);
+
+        // Loaded transitions: L moves right away, into the next column.
+        let cmds = press(&mut state, KeyCode::Char('L'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Transition { transition_id, .. }] if transition_id == "21"
+        ));
+        assert_eq!(state.issues[&"KAN-1".into()].status.name, "Doing");
+        assert_eq!(state.board.col, 1, "selection follows the card");
+
+        // The move dropped the transitions: the next L waits for new ones.
+        assert!(matches!(
+            press(&mut state, KeyCode::Char('L')).as_slice(),
+            [Cmd::FetchTransitions(_)]
+        ));
+        let cmds = update(
+            &mut state,
+            Msg::Transitions {
+                key: "KAN-1".into(),
+                result: Ok(transitions()),
+            },
+        );
+        // The fixture's Done column takes "status 3" by name, which no
+        // transition leads to: the step explains instead of guessing.
+        assert!(cmds.is_empty());
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("no move from here to Done")),
+            "{:?}",
+            state.notice
+        );
+        assert_eq!(state.issues[&"KAN-1".into()].status.name, "Doing");
     }
 
     #[test]

@@ -90,6 +90,7 @@ On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and foll
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
 | `t` | the action menu with "Move to" open; pick a status with `j`/`k` and `Enter`, or its number |
+| `H` / `L` | move the ticket to the previous / next board column, when Jira has a transition into it |
 | `Enter` then `a` | assign the ticket to yourself (also when someone else has it), or unassign yourself |
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |

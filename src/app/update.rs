@@ -6,8 +6,8 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use std::collections::HashMap;
 
 use super::state::{
-    DetailState, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow,
-    PanelSection, ReviewItem, Selection, State, TicketPane, View,
+    DetailState, Direction, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice,
+    PanelRow, PanelSection, ReviewItem, Selection, State, TicketPane, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -152,11 +152,14 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         Err(error) => Loadable::Failed(error),
                     };
                     state.dirty = true;
+                    menu::step_when_loaded(state, &key)
                 }
                 // The ticket moved meanwhile, which drops its transitions.
-                None => tracing::debug!(%key, "dropping transitions nobody waits for"),
+                None => {
+                    tracing::debug!(%key, "dropping transitions nobody waits for");
+                    vec![]
+                }
             }
-            vec![]
         }
         Msg::Merged { limit, result } => {
             let before = state.gitlab.selection();
@@ -307,6 +310,8 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         (Mode::Board, Action::Menu) => return menu::open(state, false),
         (Mode::Board, Action::MoveMenu) => return menu::open(state, true),
+        (Mode::Board, Action::StepLeft) => return menu::step(state, Direction::Previous),
+        (Mode::Board, Action::StepRight) => return menu::step(state, Direction::Next),
         (Mode::Board, Action::Back) => state.preview = false,
         (Mode::Board, Action::TogglePreview) => state.preview = !state.preview,
         (Mode::Board, Action::ToggleScope) => {

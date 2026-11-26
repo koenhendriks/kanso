@@ -29,6 +29,9 @@ pub enum Action {
     OpenMr,
     Menu,
     MoveMenu,
+    /// `H` / `L`: the ticket to the previous / next board column.
+    StepLeft,
+    StepRight,
     GroupByProject,
     GoToTicket,
     JumpDescription,
@@ -132,6 +135,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right => Some(Right),
             KeyCode::Enter => Some(Menu),
             KeyCode::Char('t') => Some(MoveMenu),
+            KeyCode::Char('H') => Some(StepLeft),
+            KeyCode::Char('L') => Some(StepRight),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(TogglePreview),
             KeyCode::Char('m') => Some(ToggleScope),

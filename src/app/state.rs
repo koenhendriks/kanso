@@ -95,6 +95,13 @@ pub struct PendingMove {
     pub since: std::time::Instant,
 }
 
+/// Which neighbouring board column `H` and `L` move a ticket to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Previous,
+    Next,
+}
+
 /// An assignment made here that Jira's search may not reflect yet.
 #[derive(Debug, Clone)]
 pub struct PendingAssign {
@@ -739,6 +746,8 @@ pub struct State {
     pub transitions: HashMap<IssueKey, (String, Loadable<Vec<Transition>>)>,
     pub pending_moves: HashMap<IssueKey, PendingMove>,
     pub pending_assigns: HashMap<IssueKey, PendingAssign>,
+    /// An `H` or `L` waiting for the transitions of its ticket to load.
+    pub queued_step: Option<(IssueKey, Direction)>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -773,6 +782,7 @@ impl State {
             transitions: HashMap::new(),
             pending_moves: HashMap::new(),
             pending_assigns: HashMap::new(),
+            queued_step: None,
             spinner: 0,
             dirty: true,
             quit: false,

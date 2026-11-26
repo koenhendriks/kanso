@@ -12,7 +12,7 @@ use crate::app::state::{Focus, ItemView, MrPane, State, TicketPane};
 fn hints(focus: Focus) -> &'static str {
     match focus {
         Focus::Board => {
-            " ⏎ menu  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
+            " ⏎ menu  H/L move  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
         }
         Focus::Ticket(TicketPane::Ticket) => {
             " j/k scroll  l threads  c/C claude  w worktree  o browser  O mr  esc back"
