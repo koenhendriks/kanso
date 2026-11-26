@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme, thread};
-use crate::app::state::{DetailState, Loadable, MrPane, ReviewItem};
+use crate::app::state::{DetailState, ItemView, Loadable, ReviewItem, TicketPane};
 use crate::domain::{Issue, MergeRequest, MrState};
 
 /// A ticket's merge request with its review detail, when loaded.
@@ -21,14 +21,14 @@ pub fn render(
     area: Rect,
     issue: &Issue,
     mrs: &[LinkedMr],
-    (scroll, pane): (u16, MrPane),
+    (scroll, pane): (u16, TicketPane),
     focused: bool,
     job_logs: (&HashMap<u64, Loadable<Vec<String>>>, usize),
 ) {
-    let pane = if focused { pane } else { MrPane::List };
+    let pane = if focused { pane } else { TicketPane::Ticket };
     let items = open_items(mrs);
     match (pane, &items) {
-        (MrPane::Thread { index, scroll }, items) => {
+        (TicketPane::Item(ItemView::Thread { index, scroll }), items) => {
             if let Some(ReviewItem::Thread(mr, open)) = items.get(index) {
                 let title = format!(
                     " {} · {} · thread {} ",
@@ -40,7 +40,7 @@ pub fn render(
                 return;
             }
         }
-        (MrPane::Job { index, from_bottom }, items) => {
+        (TicketPane::Item(ItemView::Job { index, from_bottom }), items) => {
             if let Some(ReviewItem::Job(mr, job)) = items.get(index) {
                 let title = format!(
                     " {} · {} · {} ({}) failed ",
@@ -57,7 +57,7 @@ pub fn render(
         _ => {}
     }
     let picking = match pane {
-        MrPane::Threads { cursor } => Some(cursor),
+        TicketPane::Picking { cursor } => Some(cursor),
         _ => None,
     };
 

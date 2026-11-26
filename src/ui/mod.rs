@@ -114,7 +114,7 @@ fn board_view(
                         preview_area,
                         issue,
                         &linked,
-                        (0, crate::app::state::MrPane::List),
+                        (0, crate::app::state::TicketPane::Ticket),
                         false,
                         (&state.gitlab.job_logs, state.spinner),
                     )
@@ -416,10 +416,10 @@ mod tests {
     fn opened_review_thread_shows_its_replies() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
-        state.gitlab.pane = crate::app::state::MrPane::Thread {
+        state.gitlab.pane = crate::app::state::MrPane::Item(crate::app::state::ItemView::Thread {
             index: 0,
             scroll: 0,
-        };
+        });
         assert_snapshot!(render(&state, 130, 16));
     }
 
@@ -500,12 +500,13 @@ mod tests {
     fn ticket_detail_picks_and_opens_threads() {
         let mut state = with_merge_requests(state());
         state.mode = Mode::Detail;
-        state.detail_pane = crate::app::state::MrPane::Threads { cursor: 0 };
+        state.detail_pane = crate::app::state::TicketPane::Picking { cursor: 0 };
         assert_snapshot!("ticket_detail_picking_a_thread", render(&state, 90, 22));
-        state.detail_pane = crate::app::state::MrPane::Thread {
-            index: 0,
-            scroll: 0,
-        };
+        state.detail_pane =
+            crate::app::state::TicketPane::Item(crate::app::state::ItemView::Thread {
+                index: 0,
+                scroll: 0,
+            });
         assert_snapshot!("ticket_detail_open_thread", render(&state, 90, 16));
     }
 
@@ -514,10 +515,10 @@ mod tests {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
         // The fixture has one thread, then the failed phpstan job.
-        state.gitlab.pane = crate::app::state::MrPane::Job {
+        state.gitlab.pane = crate::app::state::MrPane::Item(crate::app::state::ItemView::Job {
             index: 1,
             from_bottom: 0,
-        };
+        });
         let mut log: Vec<String> = (1..=30).map(|n| format!("$ step {n}")).collect();
         log.push("\u{1b}[31;1mERROR: Job failed: exit code 1\u{1b}[0;m".into());
         state
@@ -547,10 +548,10 @@ mod tests {
     fn opened_thread_renders_markdown_with_separators() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;
-        state.gitlab.pane = crate::app::state::MrPane::Thread {
+        state.gitlab.pane = crate::app::state::MrPane::Item(crate::app::state::ItemView::Thread {
             index: 0,
             scroll: 0,
-        };
+        });
         for (_, detail) in state.gitlab.details.values_mut() {
             if let crate::app::state::DetailState::Ready(detail) = detail {
                 detail.threads[0].replies[0].body = "### Checked\n\nIt **streams** now:\n\n\

@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, images, mr, theme, thread};
 use crate::app::state::{
-    DetailState, ImageData, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
+    DetailState, ImageData, ItemView, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
 };
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{MergeRequest, MrState};
@@ -203,7 +203,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                 Style::new().fg(current.red),
             )),
             Some(DetailState::Ready(detail)) => {
-                if let MrPane::Thread { index, scroll } = state.gitlab.pane
+                if let MrPane::Item(ItemView::Thread { index, scroll }) = state.gitlab.pane
                     && let Some(open) = detail.threads.get(index)
                 {
                     let title = format!(
@@ -216,7 +216,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     return;
                 }
                 // Jobs come after the threads in the list of items.
-                if let MrPane::Job { index, from_bottom } = state.gitlab.pane
+                if let MrPane::Item(ItemView::Job { index, from_bottom }) = state.gitlab.pane
                     && let Some(job) = index
                         .checked_sub(detail.threads.len())
                         .and_then(|i| detail.failed_jobs.get(i))

@@ -356,6 +356,7 @@ pub enum Selection {
     LoadMore,
 }
 
+/// Where keys go in the Merge requests view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MrPane {
     #[default]
@@ -363,16 +364,44 @@ pub enum MrPane {
     /// The side panel has focus, on row `cursor` of `GitlabState::panel_rows`;
     /// `scroll` is extra scrolling on top of keeping the cursor in view.
     Panel { cursor: usize, scroll: u16 },
-    /// Picking one of the selected merge request's open review threads.
-    Threads { cursor: usize },
-    /// One thread opened with all its replies.
-    Thread { index: usize, scroll: u16 },
-    /// A failed job's log opened; `from_bottom` counts rows up from its end,
-    /// where the error usually is.
-    Job { index: usize, from_bottom: u16 },
+    /// A review thread or failed job opened from the panel; `index` points
+    /// into `GitlabState::selected_items`.
+    Item(ItemView),
     /// An image of the description shown as large as the view allows;
     /// `index` counts the description's images.
     Image { index: usize },
+}
+
+/// Where keys go in the ticket detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TicketPane {
+    /// The ticket itself, scrolled with j/k.
+    #[default]
+    Ticket,
+    /// Picking one of the review threads and failed jobs of the ticket's
+    /// merge requests (`State::ticket_items`).
+    Picking { cursor: usize },
+    /// One of those opened; `index` points into `State::ticket_items`.
+    Item(ItemView),
+}
+
+/// A review thread or failed job opened in full, in the Merge requests view
+/// or the ticket detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemView {
+    /// A thread with all its replies.
+    Thread { index: usize, scroll: u16 },
+    /// A failed job's log; `from_bottom` counts rows up from its end, where
+    /// the error usually is.
+    Job { index: usize, from_bottom: u16 },
+}
+
+impl ItemView {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Thread { index, .. } | Self::Job { index, .. } => index,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -666,9 +695,7 @@ pub struct State {
     pub board: BoardView,
     pub preview: bool,
     pub detail_scroll: u16,
-    /// Thread navigation in the ticket detail, like the Merge requests
-    /// view's pane; `List` is the ticket itself.
-    pub detail_pane: MrPane,
+    pub detail_pane: TicketPane,
     /// The ticket the detail shows instead of the board's cursor: one
     /// opened from a merge request that the board does not show.
     pub opened: Option<IssueKey>,
@@ -711,7 +738,7 @@ impl State {
             board: BoardView::default(),
             preview: false,
             detail_scroll: 0,
-            detail_pane: MrPane::List,
+            detail_pane: TicketPane::Ticket,
             opened: None,
             outside: HashMap::new(),
             sync: SyncStatus::default(),

@@ -6,8 +6,8 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use std::collections::HashMap;
 
 use super::state::{
-    DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow,
-    PanelSection, ReviewItem, Selection, State, View,
+    DetailState, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow,
+    PanelSection, ReviewItem, Selection, State, TicketPane, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -277,7 +277,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             if state.selected_issue().is_some() {
                 state.mode = Mode::Detail;
                 state.detail_scroll = 0;
-                state.detail_pane = MrPane::List;
+                state.detail_pane = TicketPane::Ticket;
                 return fetch_details(state);
             }
         }
@@ -417,18 +417,18 @@ fn mr_pane(state: &mut State, pane: MrPane, action: Action) -> Vec<Cmd> {
             image_step(state, index, action);
             vec![]
         }
-        pane @ (MrPane::Threads { .. } | MrPane::Thread { .. } | MrPane::Job { .. }) => {
-            let (next, fetch) = {
+        MrPane::Item(view) => {
+            let step = {
                 let items = state.gitlab.selected_items();
-                items_step(&items, &state.gitlab.job_logs, pane, action)
+                item_step(&items, &state.gitlab.job_logs, view, action)
             };
             // Stepping back out of a thread or job lands on its row in the panel.
-            state.gitlab.pane = match next {
-                MrPane::Threads { cursor: item } => panel_at(state, PanelRow::Item(item)),
-                MrPane::List => panel_at(state, PanelRow::Section(PanelSection::Threads)),
-                pane => pane,
+            state.gitlab.pane = match step {
+                ItemStep::Stay(view) => MrPane::Item(view),
+                ItemStep::Back(index) => panel_at(state, PanelRow::Item(index)),
+                ItemStep::Gone => panel_at(state, PanelRow::Section(PanelSection::Threads)),
             };
-            fetch_job_log(state, fetch)
+            vec![]
         }
     }
 }
@@ -553,12 +553,14 @@ fn panel_step(state: &mut State, cursor: usize, scroll: u16, action: Action) -> 
                 return vec![];
             }
             Some(PanelRow::Item(item)) => {
-                let (next, fetch) = {
+                let opened = {
                     let items = state.gitlab.selected_items();
-                    let picker = MrPane::Threads { cursor: *item };
-                    items_step(&items, &state.gitlab.job_logs, picker, Action::Open)
+                    open_item(&items, &state.gitlab.job_logs, *item)
                 };
-                state.gitlab.pane = next;
+                let Some((view, fetch)) = opened else {
+                    return vec![];
+                };
+                state.gitlab.pane = MrPane::Item(view);
                 return fetch_job_log(state, fetch);
             }
             None => {
@@ -582,55 +584,62 @@ fn panel_step(state: &mut State, cursor: usize, scroll: u16, action: Action) -> 
     vec![]
 }
 
-/// One step of navigation among a merge request's review items, shared by
-/// the Merge requests view and the ticket detail. Opening a failed job
-/// whose log is not loaded yet also returns what to fetch.
-fn items_step(
+/// Where a key leaves an opened review thread or failed job. Each screen
+/// decides where "back" lands: the panel row, or the ticket's picker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemStep {
+    Stay(ItemView),
+    Back(usize),
+    /// The item is no longer there, e.g. resolved since the last sync.
+    Gone,
+}
+
+/// Opens review item `index`. A failed job whose log is not loaded yet
+/// also returns what to fetch: logs are only fetched when opened, and a
+/// failed fetch is retried.
+fn open_item(
     items: &[ReviewItem],
     logs: &HashMap<u64, Loadable<Vec<String>>>,
-    pane: MrPane,
-    action: Action,
-) -> (MrPane, Option<(String, u64)>) {
-    match pane {
-        MrPane::Threads { cursor } => {
-            let next = threads_pane(items.len(), cursor, action);
-            if let MrPane::Thread { index, .. } = next
-                && let Some(ReviewItem::Job(mr, job)) = items.get(index)
-            {
-                // Only fetched now, when the job is opened; failed ones retry.
-                let fetch = job
-                    .id
-                    .filter(|id| {
-                        !matches!(logs.get(id), Some(Loadable::Ready(_) | Loadable::Loading))
-                    })
-                    .map(|id| (mr.project.clone(), id));
-                return (
-                    MrPane::Job {
-                        index,
-                        from_bottom: 0,
-                    },
-                    fetch,
-                );
-            }
-            (next, None)
-        }
-        MrPane::Thread { index, scroll } => match items.get(index) {
-            Some(ReviewItem::Thread(_, thread)) => {
-                (thread_pane(Some(thread), index, scroll, action), None)
-            }
-            _ => (MrPane::List, None),
-        },
-        MrPane::Job { index, from_bottom } => {
-            let lines = match items.get(index) {
-                Some(ReviewItem::Job(_, job)) => match job.id.and_then(|id| logs.get(&id)) {
-                    Some(Loadable::Ready(lines)) => lines.len(),
-                    _ => 0,
+    index: usize,
+) -> Option<(ItemView, Option<(String, u64)>)> {
+    match items.get(index)? {
+        ReviewItem::Thread(..) => Some((ItemView::Thread { index, scroll: 0 }, None)),
+        ReviewItem::Job(mr, job) => {
+            let fetch = job
+                .id
+                .filter(|id| !matches!(logs.get(id), Some(Loadable::Ready(_) | Loadable::Loading)))
+                .map(|id| (mr.project.clone(), id));
+            Some((
+                ItemView::Job {
+                    index,
+                    from_bottom: 0,
                 },
-                _ => return (MrPane::List, None),
-            };
-            (job_pane(lines, index, from_bottom, action), None)
+                fetch,
+            ))
         }
-        pane => (pane, None),
+    }
+}
+
+/// One key in an opened thread or job, shared by the Merge requests view
+/// and the ticket detail.
+fn item_step(
+    items: &[ReviewItem],
+    logs: &HashMap<u64, Loadable<Vec<String>>>,
+    view: ItemView,
+    action: Action,
+) -> ItemStep {
+    match (view, items.get(view.index())) {
+        (ItemView::Thread { index, scroll }, Some(ReviewItem::Thread(_, thread))) => {
+            thread_step(thread, index, scroll, action)
+        }
+        (ItemView::Job { index, from_bottom }, Some(ReviewItem::Job(_, job))) => {
+            let lines = match job.id.and_then(|id| logs.get(&id)) {
+                Some(Loadable::Ready(lines)) => lines.len(),
+                _ => 0,
+            };
+            job_step(lines, index, from_bottom, action)
+        }
+        _ => ItemStep::Gone,
     }
 }
 
@@ -643,7 +652,7 @@ fn fetch_job_log(state: &mut State, fetch: Option<(String, u64)>) -> Vec<Cmd> {
 }
 
 /// A job log opened at its end; up scrolls back towards the start.
-fn job_pane(lines: usize, index: usize, from_bottom: u16, action: Action) -> MrPane {
+fn job_step(lines: usize, index: usize, from_bottom: u16, action: Action) -> ItemStep {
     let max = u16::try_from(lines).unwrap_or(u16::MAX);
     let from_bottom = match action {
         Action::Up => from_bottom.saturating_add(1),
@@ -652,15 +661,13 @@ fn job_pane(lines: usize, index: usize, from_bottom: u16, action: Action) -> MrP
         Action::HalfPageDown => from_bottom.saturating_sub(DETAIL_PAGE),
         Action::Top => max,
         Action::Bottom => 0,
-        Action::Left | Action::Back | Action::Quit => {
-            return MrPane::Threads { cursor: index };
-        }
+        Action::Left | Action::Back | Action::Quit => return ItemStep::Back(index),
         _ => from_bottom,
     };
-    MrPane::Job {
+    ItemStep::Stay(ItemView::Job {
         index,
         from_bottom: from_bottom.min(max),
-    }
+    })
 }
 
 /// Thread navigation in the ticket detail, the same as in the Merge
@@ -682,9 +689,9 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
             | Action::Quit
     );
     let (pane, fetch) = match state.detail_pane {
-        MrPane::List if matches!(action, Action::Right | Action::Open) => {
+        TicketPane::Ticket if matches!(action, Action::Right | Action::Open) => {
             if !state.ticket_items(&key).is_empty() {
-                (MrPane::Threads { cursor: 0 }, None)
+                (TicketPane::Picking { cursor: 0 }, None)
             } else {
                 let loading = state
                     .linked_mrs(&key)
@@ -695,14 +702,21 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
                 } else {
                     "This ticket's merge requests have no open threads or failed jobs"
                 }));
-                (MrPane::List, None)
+                (TicketPane::Ticket, None)
             }
         }
-        pane @ (MrPane::Threads { .. } | MrPane::Thread { .. } | MrPane::Job { .. })
-            if navigation =>
-        {
+        TicketPane::Picking { cursor } if navigation => {
             let items = state.ticket_items(&key);
-            items_step(&items, &state.gitlab.job_logs, pane, action)
+            picking_step(&items, &state.gitlab.job_logs, cursor, action)
+        }
+        TicketPane::Item(view) if navigation => {
+            let items = state.ticket_items(&key);
+            let pane = match item_step(&items, &state.gitlab.job_logs, view, action) {
+                ItemStep::Stay(view) => TicketPane::Item(view),
+                ItemStep::Back(index) => TicketPane::Picking { cursor: index },
+                ItemStep::Gone => TicketPane::Ticket,
+            };
+            (pane, None)
         }
         _ => return None,
     };
@@ -710,35 +724,34 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
     Some(fetch_job_log(state, fetch))
 }
 
-/// Picking one of `count` threads; shared by the Merge requests view and
-/// the ticket detail.
-fn threads_pane(count: usize, cursor: usize, action: Action) -> MrPane {
-    if count == 0 {
-        return MrPane::List;
-    }
-    let last = count - 1;
-    match action {
-        Action::Down => MrPane::Threads {
-            cursor: (cursor + 1).min(last),
-        },
-        Action::Up => MrPane::Threads {
-            cursor: cursor.saturating_sub(1),
-        },
-        Action::Top => MrPane::Threads { cursor: 0 },
-        Action::Bottom => MrPane::Threads { cursor: last },
-        Action::Right | Action::Open => MrPane::Thread {
-            index: cursor.min(last),
-            scroll: 0,
-        },
-        Action::Left | Action::Back | Action::Quit => MrPane::List,
-        _ => MrPane::Threads { cursor },
-    }
+/// Picking one of the ticket's review items.
+fn picking_step(
+    items: &[ReviewItem],
+    logs: &HashMap<u64, Loadable<Vec<String>>>,
+    cursor: usize,
+    action: Action,
+) -> (TicketPane, Option<(String, u64)>) {
+    let Some(last) = items.len().checked_sub(1) else {
+        return (TicketPane::Ticket, None);
+    };
+    let cursor = match action {
+        Action::Down => (cursor + 1).min(last),
+        Action::Up => cursor.saturating_sub(1),
+        Action::Top => 0,
+        Action::Bottom => last,
+        Action::Right | Action::Open => {
+            return match open_item(items, logs, cursor.min(last)) {
+                Some((view, fetch)) => (TicketPane::Item(view), fetch),
+                None => (TicketPane::Picking { cursor }, None),
+            };
+        }
+        Action::Left | Action::Back | Action::Quit => return (TicketPane::Ticket, None),
+        _ => cursor,
+    };
+    (TicketPane::Picking { cursor }, None)
 }
 
-fn thread_pane(thread: Option<&ReviewThread>, index: usize, scroll: u16, action: Action) -> MrPane {
-    let Some(thread) = thread else {
-        return MrPane::List;
-    };
+fn thread_step(thread: &ReviewThread, index: usize, scroll: u16, action: Action) -> ItemStep {
     // Upper bound on the rendered lines, generous because Markdown adds
     // table borders, separators and wrapping; the view clamps what it draws.
     let lines = std::iter::once(thread.body.as_str())
@@ -754,15 +767,13 @@ fn thread_pane(thread: Option<&ReviewThread>, index: usize, scroll: u16, action:
         Action::HalfPageUp => scroll.saturating_sub(DETAIL_PAGE),
         Action::Top => 0,
         Action::Bottom => max,
-        Action::Left | Action::Back | Action::Quit => {
-            return MrPane::Threads { cursor: index };
-        }
+        Action::Left | Action::Back | Action::Quit => return ItemStep::Back(index),
         _ => scroll,
     };
-    MrPane::Thread {
+    ItemStep::Stay(ItemView::Thread {
         index,
         scroll: scroll.min(max),
-    }
+    })
 }
 
 fn fetch_merged(state: &mut State, limit: usize) -> Vec<Cmd> {
@@ -828,7 +839,7 @@ fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
     state.view = View::Board;
     state.mode = Mode::Detail;
     state.detail_scroll = 0;
-    state.detail_pane = MrPane::List;
+    state.detail_pane = TicketPane::Ticket;
     if state.select(&key) {
         state.opened = None;
         return fetch_details(state);
@@ -1825,18 +1836,18 @@ mod tests {
         update(&mut state, enter());
         assert_eq!(
             state.gitlab.pane,
-            MrPane::Thread {
+            MrPane::Item(ItemView::Thread {
                 index: 0,
                 scroll: 0
-            }
+            })
         );
         update(&mut state, key('j'));
         assert_eq!(
             state.gitlab.pane,
-            MrPane::Thread {
+            MrPane::Item(ItemView::Thread {
                 index: 0,
                 scroll: 1
-            }
+            })
         );
 
         update(&mut state, key('h'));
@@ -2056,7 +2067,7 @@ mod tests {
         update(&mut state, key('l'));
         assert_eq!(
             state.detail_pane,
-            MrPane::List,
+            TicketPane::Ticket,
             "nothing to pick while loading"
         );
         assert!(
@@ -2088,15 +2099,15 @@ mod tests {
         );
 
         update(&mut state, key('l'));
-        assert_eq!(state.detail_pane, MrPane::Threads { cursor: 0 });
+        assert_eq!(state.detail_pane, TicketPane::Picking { cursor: 0 });
         update(&mut state, key('j'));
         update(&mut state, enter());
         assert_eq!(
             state.detail_pane,
-            MrPane::Thread {
+            TicketPane::Item(ItemView::Thread {
                 index: 1,
                 scroll: 0
-            }
+            })
         );
 
         // Other keys still work while in the threads, e.g. o opens Jira.
@@ -2106,8 +2117,13 @@ mod tests {
         ));
 
         update(&mut state, key('h'));
+        assert_eq!(
+            state.detail_pane,
+            TicketPane::Picking { cursor: 1 },
+            "back on the thread it came from"
+        );
         update(&mut state, key('h'));
-        assert_eq!(state.detail_pane, MrPane::List);
+        assert_eq!(state.detail_pane, TicketPane::Ticket);
         assert_eq!(state.mode, Mode::Detail);
         update(&mut state, key('h'));
         assert_eq!(state.mode, Mode::Board);
@@ -2172,10 +2188,10 @@ mod tests {
         ));
         assert_eq!(
             state.gitlab.pane,
-            MrPane::Job {
+            MrPane::Item(ItemView::Job {
                 index: 1,
                 from_bottom: 0
-            }
+            })
         );
 
         update(
@@ -2189,10 +2205,10 @@ mod tests {
         update(&mut state, key('k'));
         assert_eq!(
             state.gitlab.pane,
-            MrPane::Job {
+            MrPane::Item(ItemView::Job {
                 index: 1,
                 from_bottom: 2
-            },
+            }),
             "k scrolls up from the end"
         );
 

@@ -4,7 +4,9 @@
 //! must be covered by `current`: a new screen gets a branch here, and a new
 //! kind of work gets its own prompt file (see `claude::prompt`).
 
-use super::state::{DetailState, Loadable, Mode, MrPane, PanelRow, ReviewItem, State, View};
+use super::state::{
+    DetailState, Loadable, Mode, MrPane, PanelRow, ReviewItem, State, TicketPane, View,
+};
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{JobLog, Subject, Task};
 use crate::domain::link::ticket_keys;
@@ -25,10 +27,7 @@ pub fn current(state: &State) -> Result<Task, String> {
                     Some(PanelRow::Item(index)) => items.get(*index).copied(),
                     _ => None,
                 },
-                MrPane::Threads { cursor } => items.get(cursor).copied(),
-                MrPane::Thread { index, .. } | MrPane::Job { index, .. } => {
-                    items.get(index).copied()
-                }
+                MrPane::Item(view) => items.get(view.index()).copied(),
             };
             Ok(merge_request(state, mr, item))
         }
@@ -37,11 +36,9 @@ pub fn current(state: &State) -> Result<Task, String> {
             if state.mode == Mode::Detail {
                 let items = state.ticket_items(key);
                 let item = match state.detail_pane {
-                    MrPane::Threads { cursor } => items.get(cursor).copied(),
-                    MrPane::Thread { index, .. } | MrPane::Job { index, .. } => {
-                        items.get(index).copied()
-                    }
-                    MrPane::List | MrPane::Panel { .. } | MrPane::Image { .. } => None,
+                    TicketPane::Picking { cursor } => items.get(cursor).copied(),
+                    TicketPane::Item(view) => items.get(view.index()).copied(),
+                    TicketPane::Ticket => None,
                 };
                 if let Some(item) = item {
                     let mr = match item {
