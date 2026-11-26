@@ -169,7 +169,16 @@ async fn build_context(req: &Request, log: git::Log<'_>) -> String {
                     (Some(lines), _, _) => Some(lines.clone()),
                     (None, Some(id), Some(client)) => {
                         log(format!("Reading the log of the {} job", job.name));
-                        gitlab::fetch_job_log(client, &mr.project, id).await.ok()
+                        match gitlab::fetch_job_log(client, &mr.project, id).await {
+                            Ok(lines) => Some(lines),
+                            Err(err) => {
+                                tracing::warn!(mr = %mr.id, job = id, %err, "starting Claude without the job log");
+                                log(format!(
+                                    "Could not read the job log, going on without it: {err}"
+                                ));
+                                None
+                            }
+                        }
                     }
                     _ => None,
                 };
@@ -194,7 +203,16 @@ async fn fetch_detail(
         mr.project,
         mr.reference()
     ));
-    gitlab::fetch_detail(client, mr).await.ok()
+    match gitlab::fetch_detail(client, mr).await {
+        Ok(detail) => Some(detail),
+        Err(err) => {
+            tracing::warn!(mr = %mr.id, %err, "starting Claude without the review threads");
+            log(format!(
+                "Could not read the review threads, going on without them: {err}"
+            ));
+            None
+        }
+    }
 }
 
 /// `sessions/KAN-1/context.md`, or `sessions/group-api!482/context.md`.

@@ -16,15 +16,24 @@ UI state is an enum whose variants are the states a screen can be in, each carry
 
 ## Logging
 
-Logs go to the file `kanso log` prints (the TUI owns the terminal), through `tracing`. Write them so a screen that stays empty or wrong can be traced back to its cause from the log alone:
+Logs go through `tracing`: the TUI writes to the file `kanso log` prints, commands that print a result (`kanso context`, `kanso config check`) write to stderr. Write them so a screen that stays empty or wrong can be traced back to its cause from the log alone.
 
-- Every request to Jira, GitLab or another service runs through `Request::start(..)` / `finish(..)` in `app/cmd.rs`: the start and duration at `debug`, a failure at `warn`, each naming what was asked (`details of group/api!482`). New `Cmd`s that do I/O use it too.
-- Where `update` drops or ignores a result (it arrived for something no longer shown, a list no longer has it), say so at `debug` with the id involved.
+Already logged centrally, so new code gets it for free by going through these:
+
+- Every `Cmd` doing I/O runs through `Request::start(..)` (or `Request::write(..)` when it changes something in Jira or GitLab) and `finish(..)` in `app/cmd.rs`: what was asked and how long it took, failures as `warn`, writes as `info`.
+- Each HTTP call is logged in the clients' `check` (`trace`, errors at `debug`); each failing `git` or `tmux` command at `debug`. Their callers log what the failure means.
+- Every error notice shown to the user is logged by `update` (`error shown`), config saves by `ConfigDoc::save`, panics by the panic hook.
+
+What new code logs itself:
+
+- A fallback taken because something failed (a default prompt, terminal colors, Claude started without the threads) at `warn`; a fallback that is the normal case (no Omarchy, no cache yet) not at all, or at `debug`.
+- A result `update` drops or ignores (it arrived for something no longer shown) at `debug`, with the id involved.
 - Anything the user would otherwise wait on forever gets an answer instead: a missing client or a dropped result still ends in a `Failed` state or a removed `Loading` entry, and a log line.
-- `warn` is for what the user should know about and `debug` for the rest; a failure that repeats every sync is warned about once, then logged at `debug`.
-- Never log tokens, passwords or full request bodies.
+- Something started or finished that the user will ask about later (Claude started or exited, a worktree made, a repo added) at `info`.
+- `warn` is for what the user should know about and `debug` for the rest; a failure that repeats every sync is warned about once, then logged at `debug`. Pure data mapping (a missing optional API field becoming a default) and layout code log nothing.
+- Never log tokens, passwords, request bodies or the prompt sent to Claude.
 
-Check new logging with `kanso --debug` and `tail -f "$(kanso log)"`.
+Check new logging with `kanso --debug` and `tail -f "$(kanso log)"`; `KANSO_LOG=kanso=trace` adds every HTTP call.
 
 ## Claude on every screen
 

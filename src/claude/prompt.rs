@@ -81,8 +81,11 @@ pub fn write_defaults(dir: &Path, ticket_seed: Option<&str>) -> std::io::Result<
 
 /// The prompt file's text, or the default when it cannot be read.
 pub fn load(dir: &Path, kind: PromptKind) -> String {
-    std::fs::read_to_string(dir.join(kind.file_name()))
-        .unwrap_or_else(|_| kind.default_text().to_owned())
+    let path = dir.join(kind.file_name());
+    std::fs::read_to_string(&path).unwrap_or_else(|err| {
+        tracing::warn!(path = %path.display(), %err, "using the default prompt");
+        kind.default_text().to_owned()
+    })
 }
 
 static COMMENT: LazyLock<Regex> =

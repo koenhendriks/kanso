@@ -250,10 +250,29 @@ async fn repo_projects(config: &Config, host: &str) -> HashMap<String, String> {
             .stdin(std::process::Stdio::null())
             .output()
             .await;
-        let Ok(output) = output else { continue };
+        let output = match output {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                tracing::warn!(repo = %repo.name, stderr = %stderr.trim(), "no origin remote; its merge requests are not watched");
+                continue;
+            }
+            Err(err) => {
+                tracing::warn!(repo = %repo.name, %err, "could not run git");
+                continue;
+            }
+        };
         let remote = String::from_utf8_lossy(&output.stdout);
-        if let Some(project) = gitlab::project_from_remote(&remote, host) {
-            projects.entry(project).or_insert_with(|| repo.name.clone());
+        match gitlab::project_from_remote(&remote, host) {
+            Some(project) => {
+                tracing::debug!(repo = %repo.name, %project, "repo checks out a GitLab project");
+                projects.entry(project).or_insert_with(|| repo.name.clone());
+            }
+            None => tracing::info!(
+                repo = %repo.name,
+                remote = %remote.trim(),
+                "origin is not on this GitLab; its merge requests are not watched"
+            ),
         }
     }
     projects
@@ -295,6 +314,7 @@ async fn run_foreground(
         task.stop().await;
     }
     tui::restore()?;
+    tracing::info!(key = %spec.key, cwd = %spec.cwd.display(), "Claude started in the foreground");
     let mut stdout = std::io::stdout();
     let _ = writeln!(
         stdout,
@@ -316,11 +336,17 @@ async fn run_foreground(
     *input = Some(InputTask::start(tx.clone()));
 
     let event = match status {
-        Ok(status) => LaunchEvent::Exited {
-            key: spec.key,
-            code: status.code(),
-        },
-        Err(err) => LaunchEvent::Failed(format!("could not run {}: {err}", spec.program)),
+        Ok(status) => {
+            tracing::info!(key = %spec.key, code = ?status.code(), "Claude exited");
+            LaunchEvent::Exited {
+                key: spec.key,
+                code: status.code(),
+            }
+        }
+        Err(err) => {
+            tracing::warn!(key = %spec.key, program = %spec.program, %err, "could not run Claude");
+            LaunchEvent::Failed(format!("could not run {}: {err}", spec.program))
+        }
     };
     let _ = tx.send(Msg::Launch(event));
     Ok(())
@@ -337,11 +363,15 @@ fn spawn_signal_handler(tx: UnboundedSender<Msg>) -> Result<()> {
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                _ = term.recv() => break,
+                _ = term.recv() => {
+                    tracing::info!("SIGTERM, quitting");
+                    break;
+                }
                 _ = hup.recv() => {
                     // The terminal closed. Detach right away: the app loop may
                     // still draw before it sees the quit message.
                     tui::detach();
+                    tracing::info!("SIGHUP, the terminal closed; quitting");
                     break;
                 }
                 _ = int.recv() => continue,
@@ -365,7 +395,11 @@ fn spawn_theme_poll(tx: UnboundedSender<Msg>) {
                 continue;
             }
             last = now;
-            let theme = ui::theme::load_omarchy().unwrap_or(ui::theme::Theme::TERMINAL);
+            let theme = ui::theme::load_omarchy().unwrap_or_else(|| {
+                tracing::info!("the Omarchy theme is gone or unreadable; using terminal colors");
+                ui::theme::Theme::TERMINAL
+            });
+            tracing::debug!("Omarchy theme changed");
             if tx.send(Msg::Theme(theme)).is_err() {
                 return;
             }

@@ -106,7 +106,6 @@ impl GitlabClient {
         }
     }
 
-    /// A REST call returning plain text, such as a job's log.
     /// A file by full URL. The token only goes along to this GitLab's own
     /// host, never to an image hosted elsewhere.
     pub async fn bytes(&self, url: &str) -> Result<Vec<u8>, GitlabError> {
@@ -123,6 +122,7 @@ impl GitlabClient {
         Ok(bytes.to_vec())
     }
 
+    /// A REST call returning plain text, such as a job's log.
     pub async fn rest_text(&self, path: &str) -> Result<String, GitlabError> {
         let response = self
             .http
@@ -138,11 +138,15 @@ impl GitlabClient {
             .map_err(GitlabError::Network)
     }
 
+    /// Every call passes here, so this is where each one is logged; tokens
+    /// travel in headers, never in the URL.
     async fn check(response: reqwest::Response) -> Result<reqwest::Response, GitlabError> {
         let status = response.status();
         if status.is_success() {
+            tracing::trace!(url = %response.url(), %status, "GitLab");
             return Ok(response);
         }
+        tracing::debug!(url = %response.url(), %status, "GitLab answered with an error");
         let retry_after = response
             .headers()
             .get(header::RETRY_AFTER)

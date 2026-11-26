@@ -365,7 +365,11 @@ pub fn keep_pending_moves(state: &mut State) {
         let Some(issue) = state.issues.get_mut(&key) else {
             continue;
         };
-        if issue.status.id == mv.to.id || mv.since.elapsed() >= PENDING_MOVE_TTL {
+        if issue.status.id == mv.to.id {
+            continue;
+        }
+        if mv.since.elapsed() >= PENDING_MOVE_TTL {
+            tracing::info!(%key, moved_to = %mv.to.name, reported = %issue.status.name, "Jira still reports the old status after the move; showing Jira's");
             continue;
         }
         issue.status = mv.to.clone();
@@ -379,7 +383,11 @@ pub fn keep_pending_moves(state: &mut State) {
         };
         let reported = issue.assignee.as_ref().map(|p| &p.account_id);
         let wanted = assign.to.as_ref().map(|p| &p.account_id);
-        if reported == wanted || assign.since.elapsed() >= PENDING_MOVE_TTL {
+        if reported == wanted {
+            continue;
+        }
+        if assign.since.elapsed() >= PENDING_MOVE_TTL {
+            tracing::info!(%key, "Jira still reports the old assignee after the change; showing Jira's");
             continue;
         }
         issue.assignee = assign.to.clone();

@@ -272,9 +272,13 @@ async fn git(repo: &Path, args: &[&str]) -> Result<String, GitError> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
+        // Probes such as "does this ref exist" fail on purpose; callers log
+        // the failures that matter.
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        tracing::debug!(repo = %repo.display(), args = %args.join(" "), %stderr, "git failed");
         Err(GitError::Command {
             args: args.join(" "),
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            stderr,
         })
     }
 }

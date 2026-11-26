@@ -64,21 +64,32 @@ pub async fn live_targets() -> Option<HashSet<String>> {
     Some(out.split_whitespace().map(str::to_owned).collect())
 }
 
+/// Only the subcommand is logged: the rest can hold Claude's prompt and
+/// environment values.
 async fn tmux(args: &[String]) -> Result<String, String> {
+    let subcommand = args.first().map_or("", String::as_str);
     let output = Command::new("tmux")
         .args(args)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output()
         .await
-        .map_err(|e| format!("could not run tmux: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else {
-        Err(format!(
-            "tmux {} failed: {}",
-            args.first().map_or("", String::as_str),
+        .map_err(|e| format!("could not run tmux: {e}"));
+    // Callers decide what a failure is worth: list-panes runs every few
+    // seconds and fails whenever the tmux server is gone.
+    let result = match output {
+        Ok(output) if output.status.success() => {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        }
+        Ok(output) => Err(format!(
+            "tmux {subcommand} failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        )),
+        Err(err) => Err(err),
+    };
+    match &result {
+        Ok(_) => tracing::trace!(subcommand, "tmux done"),
+        Err(err) => tracing::debug!(subcommand, %err, "tmux failed"),
     }
+    result
 }

@@ -23,6 +23,19 @@ const PANEL_SCROLL_MAX: u16 = 2000;
 const DETAIL_HEADER_LINES: usize = 6;
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
+    let before = state.notice.clone();
+    let cmds = handle(state, msg);
+    // Notices vanish on the next key; the log keeps every error shown.
+    if let Some(notice) = &state.notice
+        && notice.error
+        && state.notice != before
+    {
+        tracing::warn!(text = %notice.text, "error shown");
+    }
+    cmds
+}
+
+fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
     match msg {
         Msg::Key(key) => {
             state.dirty = true;
@@ -132,12 +145,16 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             vec![]
         }
         Msg::Transitions { key, result } => {
-            if let Some((_, cached)) = state.transitions.get_mut(&key) {
-                *cached = match result {
-                    Ok(list) => Loadable::Ready(list),
-                    Err(error) => Loadable::Failed(error),
-                };
-                state.dirty = true;
+            match state.transitions.get_mut(&key) {
+                Some((_, cached)) => {
+                    *cached = match result {
+                        Ok(list) => Loadable::Ready(list),
+                        Err(error) => Loadable::Failed(error),
+                    };
+                    state.dirty = true;
+                }
+                // The ticket moved meanwhile, which drops its transitions.
+                None => tracing::debug!(%key, "dropping transitions nobody waits for"),
             }
             vec![]
         }
@@ -2340,6 +2357,56 @@ mod tests {
             },
             "back on the image's row"
         );
+    }
+
+    /// Log lines written while `f` runs.
+    fn logged(f: impl FnOnce()) -> String {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        tracing::subscriber::with_default(subscriber, f);
+        let bytes = buffer.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn every_error_shown_is_logged_once() {
+        let mut state = kan_board();
+        let log = logged(|| {
+            update(&mut state, Msg::Error("could not save repo".into()));
+            update(&mut state, Msg::Tick);
+        });
+        assert_eq!(log.matches("error shown").count(), 1, "{log}");
+        assert!(log.contains("could not save repo"), "{log}");
+
+        let log = logged(|| {
+            update(
+                &mut state,
+                Msg::Transitioned {
+                    key: "KAN-1".into(),
+                    to: "Done".into(),
+                    result: Ok(()),
+                },
+            );
+        });
+        assert!(!log.contains("error shown"), "infos are not errors: {log}");
     }
 
     #[test]

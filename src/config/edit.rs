@@ -202,6 +202,17 @@ impl ConfigDoc {
 
     /// Writes atomically with owner-only permissions, since the file may hold a token.
     pub fn save(&mut self) -> std::io::Result<()> {
+        let result = self.write();
+        match &result {
+            Ok(()) => tracing::info!(path = %self.path.display(), "config saved"),
+            Err(err) => {
+                tracing::warn!(path = %self.path.display(), %err, "could not save the config")
+            }
+        }
+        result
+    }
+
+    fn write(&mut self) -> std::io::Result<()> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
         let dir = self.path.parent().unwrap_or(Path::new("."));

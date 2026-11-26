@@ -116,6 +116,8 @@ pub fn spawn_gitlab(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut failures = 0u32;
+        // Warned about when they appear, not on every sync.
+        let mut warned: Vec<String> = Vec::new();
         loop {
             if tx.send(Msg::Gitlab(GitlabEvent::Started)).is_err() {
                 return;
@@ -131,6 +133,10 @@ pub fn spawn_gitlab(
                         ms = started.elapsed().as_millis(),
                         "GitLab sync done"
                     );
+                    for warning in snapshot.warnings.iter().filter(|w| !warned.contains(w)) {
+                        tracing::warn!(%warning, "GitLab sync");
+                    }
+                    warned.clone_from(&snapshot.warnings);
                     let busy = snapshot.mrs.iter().any(|mr| {
                         mr.state == MrState::Opened && mr.pipeline.is_some_and(|p| p.is_active())
                     });

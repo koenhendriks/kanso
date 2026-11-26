@@ -135,4 +135,4 @@ If Kanso is ever killed in a way that leaves your terminal in a strange state, r
 
 ## Logs
 
-Kanso writes a log to the file `kanso log` prints (`~/.local/state/kanso/kanso.log`). By default it has warnings: failed requests, with what was asked for. Start Kanso with `--debug` to log every request to Jira and GitLab and how long it took, and follow along in another terminal with `tail -f "$(kanso log)"`. `KANSO_LOG` takes a full filter instead, e.g. `KANSO_LOG=kanso=trace`.
+Kanso writes a log to the file `kanso log` prints (`~/.local/state/kanso/kanso.log`). By default it has every error Kanso showed you, failed requests with what was asked for, changes made in Jira (moves, assignments), Claude sessions started and ended, and crashes. Start Kanso with `--debug` to also log every request to Jira and GitLab and how long it took, and follow along in another terminal with `tail -f "$(kanso log)"`. `KANSO_LOG` takes a full filter instead; `KANSO_LOG=kanso=trace` adds every HTTP call. `kanso context` and `kanso config check` print their warnings to stderr.

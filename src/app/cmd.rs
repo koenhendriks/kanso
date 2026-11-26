@@ -101,6 +101,8 @@ pub struct Executor {
 struct Request {
     what: String,
     started: Instant,
+    /// Changes something in Jira or GitLab: its success is logged at info.
+    write: bool,
 }
 
 impl Request {
@@ -110,6 +112,14 @@ impl Request {
         Self {
             what,
             started: Instant::now(),
+            write: false,
+        }
+    }
+
+    fn write(what: impl Into<String>) -> Self {
+        Self {
+            write: true,
+            ..Self::start(what)
         }
     }
 
@@ -117,7 +127,11 @@ impl Request {
         let ms = self.started.elapsed().as_millis();
         match result {
             Ok(value) => {
-                tracing::debug!(what = %self.what, ms, "request done");
+                if self.write {
+                    tracing::info!(what = %self.what, ms, "request done");
+                } else {
+                    tracing::debug!(what = %self.what, ms, "request done");
+                }
                 Ok(value)
             }
             Err(err) => {
@@ -180,11 +194,17 @@ impl Executor {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let event = match tmux::spawn(&spec, launcher).await {
-                        Ok(target) => LaunchEvent::TmuxStarted {
-                            key: spec.key.clone(),
-                            target,
-                        },
-                        Err(err) => LaunchEvent::Failed(err),
+                        Ok(target) => {
+                            tracing::info!(key = %spec.key, %target, cwd = %spec.cwd.display(), "Claude started in tmux");
+                            LaunchEvent::TmuxStarted {
+                                key: spec.key.clone(),
+                                target,
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(key = %spec.key, %err, "could not start Claude in tmux");
+                            LaunchEvent::Failed(err)
+                        }
                     };
                     let _ = tx.send(Msg::Launch(event));
                 });
@@ -252,7 +272,7 @@ impl Executor {
             Cmd::Assign { key, account_id } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let request = Request::start(match &account_id {
+                    let request = Request::write(match &account_id {
                         Some(_) => format!("assign {key} to me"),
                         None => format!("unassign {key}"),
                     });
@@ -312,7 +332,7 @@ impl Executor {
             } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let request = Request::start(format!("move {key} to {to}"));
+                    let request = Request::write(format!("move {key} to {to}"));
                     let result = request.finish(jira.transition(&key.0, &transition_id).await);
                     let _ = tx.send(Msg::Transitioned { key, to, result });
                 });
@@ -351,11 +371,17 @@ impl Executor {
                                 doc.add_repo(&repo.name, &repo.path);
                                 doc.save().map_err(|e| e.to_string())
                             });
-                    if let Err(err) = result {
-                        let _ = tx.send(Msg::Error(format!(
-                            "could not save repo to {}: {err}",
-                            path.display()
-                        )));
+                    match result {
+                        Ok(()) => {
+                            tracing::info!(repo = %repo.name, path = %repo.path, "repo added to the config")
+                        }
+                        Err(err) => {
+                            tracing::warn!(repo = %repo.name, %err, "could not save the repo to the config");
+                            let _ = tx.send(Msg::Error(format!(
+                                "could not save repo to {}: {err}",
+                                path.display()
+                            )));
+                        }
                     }
                 });
             }
@@ -391,7 +417,11 @@ impl Executor {
         self.launch_task = Some(tokio::spawn(async move {
             let key = request.task.key.clone();
             let log_tx = tx.clone();
+            // The progress lines (git commands and their output) go to the
+            // log too, where they outlive the launch window.
+            let log_key = key.clone();
             let log = move |line: String| {
+                tracing::debug!(key = %log_key, %line, "launch");
                 let _ = log_tx.send(Msg::Launch(LaunchEvent::Log(line)));
             };
             let event = match claude::prepare(request, &log).await {
@@ -406,12 +436,18 @@ impl Executor {
                     launcher,
                     warnings,
                 },
-                Ok(Prepared::Worktree(workspace)) => LaunchEvent::WorktreeReady {
-                    key,
-                    path: workspace.cwd,
-                    warnings: workspace.warnings,
-                },
-                Ok(Prepared::Focused) => LaunchEvent::Focused { key },
+                Ok(Prepared::Worktree(workspace)) => {
+                    tracing::info!(%key, path = %workspace.cwd.display(), created = workspace.created, "worktree ready");
+                    LaunchEvent::WorktreeReady {
+                        key,
+                        path: workspace.cwd,
+                        warnings: workspace.warnings,
+                    }
+                }
+                Ok(Prepared::Focused) => {
+                    tracing::debug!(%key, "focused the running Claude session");
+                    LaunchEvent::Focused { key }
+                }
                 Err(err) => {
                     tracing::warn!(%key, %err, "could not start Claude");
                     LaunchEvent::Failed(err)

@@ -146,10 +146,14 @@ impl JiraClient {
         response: reqwest::Response,
         path: &str,
     ) -> Result<reqwest::Response, JiraError> {
+        // Every call passes here, so this is where each one is logged; the
+        // credentials travel in a header, never in the URL.
         let status = response.status();
         if status.is_success() {
+            tracing::trace!(url = %response.url(), %status, "Jira");
             return Ok(response);
         }
+        tracing::debug!(url = %response.url(), %status, "Jira answered with an error");
         let retry_after = response
             .headers()
             .get(header::RETRY_AFTER)

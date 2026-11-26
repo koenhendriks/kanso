@@ -571,6 +571,7 @@ impl Wizard {
     }
 
     fn event(&mut self, event: Event, doc: &mut ConfigDoc, tx: &UnboundedSender<Event>) -> Flow {
+        log_event(&event);
         match event {
             Event::Connected(Err(error)) => {
                 self.busy = None;
@@ -889,6 +890,28 @@ impl Wizard {
             }
         }
         Flow::Continue
+    }
+}
+
+/// The wizard shows these on screen; the log keeps them for later.
+fn log_event(event: &Event) {
+    match event {
+        Event::Connected(Ok((_, name))) => tracing::info!(%name, "setup: signed in to Jira"),
+        Event::Connected(Err(err)) => tracing::warn!(%err, "setup: Jira sign-in failed"),
+        Event::GitlabConnected(Ok(name)) => tracing::info!(%name, "setup: signed in to GitLab"),
+        Event::GitlabConnected(Err(err)) => tracing::warn!(%err, "setup: GitLab sign-in failed"),
+        Event::Boards(Ok(boards)) => tracing::debug!(count = boards.len(), "setup: boards loaded"),
+        Event::Boards(Err(err)) => tracing::warn!(%err, "setup: could not load boards"),
+        Event::Sprints(Ok(sprints)) => {
+            tracing::debug!(count = sprints.len(), "setup: active sprints loaded");
+        }
+        Event::Sprints(Err(err)) => tracing::warn!(%err, "setup: could not load active sprints"),
+        Event::FutureSprints(Ok(sprints)) => {
+            tracing::debug!(count = sprints.len(), "setup: future sprints loaded");
+        }
+        Event::FutureSprints(Err(err)) => {
+            tracing::warn!(%err, "setup: could not load future sprints");
+        }
     }
 }
 

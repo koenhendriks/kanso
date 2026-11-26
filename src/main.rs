@@ -31,8 +31,14 @@ async fn main() -> Result<()> {
             println!("{}", paths.config.display());
             Ok(())
         }
-        Some(Command::Config(ConfigCommand::Check)) => check_config(&paths).await,
-        Some(Command::Context { key }) => print_context(&paths, &key).await,
+        Some(Command::Config(ConfigCommand::Check)) => {
+            init_stderr_logging(cli.debug);
+            check_config(&paths).await
+        }
+        Some(Command::Context { key }) => {
+            init_stderr_logging(cli.debug);
+            print_context(&paths, &key).await
+        }
         Some(Command::Log) => {
             println!("{}", paths.log_file().display());
             Ok(())
@@ -93,13 +99,22 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
     let config = config::load(&paths.config)?;
     let key = domain::IssueKey(key.to_uppercase());
     let mut state = app::state::State::new(domain::Scope::All);
-    if let Ok(store) = store::Store::open(&paths.cache_db()).await {
-        if let Ok(Some(board)) = store.load_board().await {
-            state.apply_snapshot(board.snapshot);
+    // Without the cache, merge requests are missing and the ticket comes
+    // straight from Jira: worth a warning, not a failure.
+    match store::Store::open(&paths.cache_db()).await {
+        Ok(store) => {
+            match store.load_board().await {
+                Ok(Some(board)) => state.apply_snapshot(board.snapshot),
+                Ok(None) => tracing::debug!("no cached board yet"),
+                Err(err) => tracing::warn!(%err, "could not read the cached board"),
+            }
+            match store.load_gitlab().await {
+                Ok(Some((snapshot, _))) => state.apply_gitlab(snapshot),
+                Ok(None) => tracing::debug!("no cached merge requests yet"),
+                Err(err) => tracing::warn!(%err, "could not read the cached merge requests"),
+            }
         }
-        if let Ok(Some((snapshot, _))) = store.load_gitlab().await {
-            state.apply_gitlab(snapshot);
-        }
+        Err(err) => tracing::warn!(%err, "could not open the cache"),
     }
     let issue = match state.issues.get(&key) {
         Some(issue) => issue.clone(),
@@ -127,7 +142,13 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
     for mr in state.linked_mrs(&key) {
         let detail = match &gitlab {
             Some(client) if mr.state == domain::MrState::Opened && !mr.partial => {
-                gitlab::fetch_detail(client, mr).await.ok()
+                match gitlab::fetch_detail(client, mr).await {
+                    Ok(detail) => Some(detail),
+                    Err(err) => {
+                        tracing::warn!(mr = %mr.id, %err, "leaving out its review threads");
+                        None
+                    }
+                }
             }
             _ => None,
         };
@@ -141,6 +162,19 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
 }
 
 /// The TUI owns stdout, so logs only ever go to a file.
+/// Commands that print their result log to stderr, keeping stdout clean
+/// for the result: warnings by default, everything with `--debug`.
+fn init_stderr_logging(verbose: bool) {
+    let default = if verbose { "kanso=debug" } else { "kanso=warn" };
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_env("KANSO_LOG").unwrap_or_else(|_| EnvFilter::new(default)),
+        )
+        .with_writer(std::io::stderr)
+        .without_time()
+        .init();
+}
+
 /// `KANSO_LOG` (an `EnvFilter`, e.g. `kanso=trace`) wins over `--debug`.
 fn init_logging(
     paths: &Paths,

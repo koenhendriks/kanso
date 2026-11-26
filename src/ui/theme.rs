@@ -161,9 +161,16 @@ pub fn omarchy_colors_path() -> Option<PathBuf> {
     .find(|p| p.is_file())
 }
 
+/// `None` without Omarchy, which is normal and not logged, or when its
+/// palette cannot be read, which is.
 pub fn load_omarchy() -> Option<Theme> {
-    let text = std::fs::read_to_string(omarchy_colors_path()?).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
+    let path = omarchy_colors_path()?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|err| tracing::warn!(path = %path.display(), %err, "could not read the Omarchy palette"))
+        .ok()?;
+    let table: toml::Table = toml::from_str(&text)
+        .map_err(|err| tracing::warn!(path = %path.display(), %err, "could not parse the Omarchy palette"))
+        .ok()?;
     let colors = table
         .into_iter()
         .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))

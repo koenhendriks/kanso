@@ -92,6 +92,8 @@ fn install_panic_hook() {
     ONCE.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
+            // The terminal shows the panic only until it is closed.
+            tracing::error!(%info, "panic");
             let _ = restore();
             previous(info);
         }));
