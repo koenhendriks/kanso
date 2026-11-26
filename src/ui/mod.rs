@@ -14,7 +14,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::text::Line;
 
-use crate::app::state::{Loadable, Mode, State, View};
+use crate::app::state::{Loadable, State, View};
 
 pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
@@ -67,8 +67,8 @@ fn board_view(
             (None, main)
         }
     };
-    match (state.mode, state.selected_issue()) {
-        (Mode::Detail, None) if let Some(key) = &state.opened => {
+    match (&state.detail, state.selected_issue()) {
+        (Some(_), None) if let Some(key) = state.opened() => {
             let (board_area, panel) = split(main);
             let anchor = board_area.and_then(|area| board::render(frame, area, state));
             let message = match state.outside.get(key) {
@@ -87,7 +87,7 @@ fn board_view(
             detail::render_message(frame, panel, Some(&key.0), message);
             anchor
         }
-        (Mode::Detail, Some(issue)) => {
+        (Some(open), Some(issue)) => {
             let (board_area, panel) = split(main);
             let anchor = board_area.and_then(|area| board::render(frame, area, state));
             detail::render(
@@ -95,7 +95,7 @@ fn board_view(
                 panel,
                 issue,
                 &linked(state, issue),
-                (state.detail_scroll, state.detail_pane),
+                (open.scroll, open.pane),
                 true,
                 (&state.gitlab.job_logs, state.spinner),
             );
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn detail() {
         let mut state = state();
-        state.mode = Mode::Detail;
+        state.open_detail(None);
         assert_snapshot!(render(&state, 70, 16));
     }
 
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn detail_lists_merge_request_threads_and_failed_jobs() {
         let mut state = with_merge_requests(state());
-        state.mode = Mode::Detail;
+        state.open_detail(None);
         assert_snapshot!(render(&state, 90, 22));
     }
 
@@ -492,17 +492,17 @@ mod tests {
     #[test]
     fn opened_ticket_shows_next_to_the_board_on_wide_screens() {
         let mut state = with_merge_requests(state());
-        state.mode = Mode::Detail;
+        state.open_detail(None);
         assert_snapshot!(render(&state, 140, 20));
     }
 
     #[test]
     fn ticket_detail_picks_and_opens_threads() {
         let mut state = with_merge_requests(state());
-        state.mode = Mode::Detail;
-        state.detail_pane = crate::app::state::TicketPane::Picking { cursor: 0 };
+        state.open_detail(None);
+        state.detail.as_mut().unwrap().pane = crate::app::state::TicketPane::Picking { cursor: 0 };
         assert_snapshot!("ticket_detail_picking_a_thread", render(&state, 90, 22));
-        state.detail_pane =
+        state.detail.as_mut().unwrap().pane =
             crate::app::state::TicketPane::Item(crate::app::state::ItemView::Thread {
                 index: 0,
                 scroll: 0,

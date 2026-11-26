@@ -199,11 +199,22 @@ impl View {
     }
 }
 
-/// What the Board view is showing.
+/// What the Board view is showing; follows from `State::detail`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Board,
     Detail,
+}
+
+/// The ticket detail beside or over the board. Opening it starts afresh,
+/// so nothing carries over from the ticket shown before.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TicketDetail {
+    /// A ticket opened from a merge request that the board does not show;
+    /// `None` shows the ticket under the board's cursor.
+    pub opened: Option<IssueKey>,
+    pub scroll: u16,
+    pub pane: TicketPane,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -678,7 +689,6 @@ impl BoardView {
 #[derive(Debug)]
 pub struct State {
     pub view: View,
-    pub mode: Mode,
     pub me: Option<Me>,
     pub layout: Option<BoardLayout>,
     pub issues: HashMap<IssueKey, Issue>,
@@ -694,11 +704,8 @@ pub struct State {
     pub lane_prefs: LanePrefs,
     pub board: BoardView,
     pub preview: bool,
-    pub detail_scroll: u16,
-    pub detail_pane: TicketPane,
-    /// The ticket the detail shows instead of the board's cursor: one
-    /// opened from a merge request that the board does not show.
-    pub opened: Option<IssueKey>,
+    /// The ticket detail, while it is open; `None` shows the board.
+    pub detail: Option<TicketDetail>,
     /// Tickets that are not on the board, fetched when first opened.
     pub outside: HashMap<IssueKey, Loadable<Issue>>,
     pub sync: SyncStatus,
@@ -724,7 +731,6 @@ impl State {
     pub fn new(scope: Scope) -> Self {
         Self {
             view: View::Board,
-            mode: Mode::Board,
             me: None,
             layout: None,
             issues: HashMap::new(),
@@ -737,9 +743,7 @@ impl State {
             lane_prefs: LanePrefs::default(),
             board: BoardView::default(),
             preview: false,
-            detail_scroll: 0,
-            detail_pane: TicketPane::Ticket,
-            opened: None,
+            detail: None,
             outside: HashMap::new(),
             sync: SyncStatus::default(),
             gitlab: GitlabState::default(),
@@ -771,9 +775,31 @@ impl State {
         false
     }
 
+    pub fn mode(&self) -> Mode {
+        if self.detail.is_some() {
+            Mode::Detail
+        } else {
+            Mode::Board
+        }
+    }
+
+    /// Opens the ticket detail at its top: on `opened`, a ticket the board
+    /// does not show, or on the board's cursor.
+    pub fn open_detail(&mut self, opened: Option<IssueKey>) {
+        self.detail = Some(TicketDetail {
+            opened,
+            ..TicketDetail::default()
+        });
+    }
+
+    /// The ticket the detail shows that is not on the board, if any.
+    pub fn opened(&self) -> Option<&IssueKey> {
+        self.detail.as_ref()?.opened.as_ref()
+    }
+
     /// The ticket being worked with: the opened one, else the board's cursor.
     pub fn selected_key(&self) -> Option<&IssueKey> {
-        self.opened.as_ref().or_else(|| self.board.selected_key())
+        self.opened().or_else(|| self.board.selected_key())
     }
 
     pub fn selected_issue(&self) -> Option<&Issue> {
@@ -792,8 +818,7 @@ impl State {
 
     /// Back from the ticket detail to the board.
     pub fn close_detail(&mut self) {
-        self.mode = Mode::Board;
-        self.opened = None;
+        self.detail = None;
     }
 
     /// Ids of the team's active sprints while the team filter is on. `None`
@@ -958,8 +983,7 @@ impl State {
                 .values()
                 .any(|image| matches!(image, Loadable::Loading))
             || self
-                .opened
-                .as_ref()
+                .opened()
                 .is_some_and(|key| matches!(self.outside.get(key), Some(Loadable::Loading)))
             || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
     }

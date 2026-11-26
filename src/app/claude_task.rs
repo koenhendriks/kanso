@@ -4,9 +4,7 @@
 //! must be covered by `current`: a new screen gets a branch here, and a new
 //! kind of work gets its own prompt file (see `claude::prompt`).
 
-use super::state::{
-    DetailState, Loadable, Mode, MrPane, PanelRow, ReviewItem, State, TicketPane, View,
-};
+use super::state::{DetailState, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane, View};
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{JobLog, Subject, Task};
 use crate::domain::link::ticket_keys;
@@ -33,9 +31,9 @@ pub fn current(state: &State) -> Result<Task, String> {
         }
         View::Board => {
             let key = state.selected_key().ok_or("No ticket selected")?;
-            if state.mode == Mode::Detail {
+            if let Some(detail) = &state.detail {
                 let items = state.ticket_items(key);
-                let item = match state.detail_pane {
+                let item = match detail.pane {
                     TicketPane::Picking { cursor } => items.get(cursor).copied(),
                     TicketPane::Item(view) => items.get(view.index()).copied(),
                     TicketPane::Ticket => None,

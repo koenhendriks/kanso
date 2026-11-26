@@ -11,7 +11,7 @@ use crate::app::state::{Mode, State, View};
 /// Shortcuts on the left, always: when the line is too narrow they are cut
 /// off at the end rather than dropped. Notices and sync state sit on the right.
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let hints = match (state.view, state.mode) {
+    let hints = match (state.view, state.mode()) {
         (View::Board, Mode::Board) => {
             " ⏎ menu  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
         }

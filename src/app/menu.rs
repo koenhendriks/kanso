@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::cmd::Cmd;
 use super::launch;
 use super::state::{
-    ActionMenu, Loadable, MenuAction, MenuItem, Modal, Mode, MoveTarget, Notice, PendingAssign,
+    ActionMenu, Loadable, MenuAction, MenuItem, Modal, MoveTarget, Notice, PendingAssign,
     PendingMove, State, Submenu,
 };
 use crate::claude::Intent;
@@ -197,9 +197,7 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
     state.modal = None;
     match action {
         MenuAction::OpenDetail => {
-            state.mode = Mode::Detail;
-            state.detail_scroll = 0;
-            state.detail_pane = super::state::TicketPane::Ticket;
+            state.open_detail(None);
             super::update::fetch_details(state)
         }
         MenuAction::Claude => launch::start(state, Intent::Claude { resume: false }, false),
@@ -436,6 +434,7 @@ mod tests {
 
     use super::*;
     use crate::app::msg::{Msg, SyncEvent};
+    use crate::app::state::Mode;
     use crate::app::update::update;
     use crate::domain::board::tests::{issue, layout};
     use crate::domain::{Me, Scope, StatusCategory};
@@ -528,7 +527,7 @@ mod tests {
         // Enter on the first item opens the detail view.
         press(&mut state, KeyCode::Enter);
         assert_eq!(state.modal, None);
-        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(state.mode(), Mode::Detail);
     }
 
     #[test]

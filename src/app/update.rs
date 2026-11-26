@@ -41,7 +41,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     .map(|action| launch::modal_key(state, action))
                     .unwrap_or_default();
             }
-            match keymap::action(state.view, state.mode, key) {
+            match keymap::action(state.view, state.mode(), key) {
                 Some(action) => act(state, action),
                 None => vec![],
             }
@@ -117,7 +117,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 return vec![];
             }
             state.relink();
-            if state.mode == Mode::Detail && state.opened.as_ref() == Some(&key) {
+            if state.opened() == Some(&key) {
                 return fetch_details(state);
             }
             vec![]
@@ -229,12 +229,12 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if state.view == View::MergeRequests {
         return mr_view(state, action);
     }
-    if state.mode == Mode::Detail
+    if state.mode() == Mode::Detail
         && let Some(cmds) = detail_threads(state, action)
     {
         return cmds;
     }
-    match (state.mode, action) {
+    match (state.mode(), action) {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
         (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly, false),
@@ -275,9 +275,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (Mode::Board, Action::Bottom) => move_row(state, |_, last| last),
         (Mode::Board, Action::Open) => {
             if state.selected_issue().is_some() {
-                state.mode = Mode::Detail;
-                state.detail_scroll = 0;
-                state.detail_pane = TicketPane::Ticket;
+                state.open_detail(None);
                 return fetch_details(state);
             }
         }
@@ -335,13 +333,11 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         },
 
         (Mode::Detail, Action::Back) => state.close_detail(),
-        (Mode::Detail, Action::Up) => state.detail_scroll = state.detail_scroll.saturating_sub(1),
+        (Mode::Detail, Action::Up) => scroll_detail_back(state, 1),
         (Mode::Detail, Action::Down) => scroll_detail(state, 1),
-        (Mode::Detail, Action::HalfPageUp) => {
-            state.detail_scroll = state.detail_scroll.saturating_sub(DETAIL_PAGE);
-        }
+        (Mode::Detail, Action::HalfPageUp) => scroll_detail_back(state, DETAIL_PAGE),
         (Mode::Detail, Action::HalfPageDown) => scroll_detail(state, DETAIL_PAGE),
-        (Mode::Detail, Action::Top) => state.detail_scroll = 0,
+        (Mode::Detail, Action::Top) => scroll_detail_back(state, u16::MAX),
         (Mode::Detail, Action::Bottom) => scroll_detail(state, u16::MAX),
 
         _ => {}
@@ -688,7 +684,8 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
             | Action::Back
             | Action::Quit
     );
-    let (pane, fetch) = match state.detail_pane {
+    let current = state.detail.as_ref()?.pane;
+    let (pane, fetch) = match current {
         TicketPane::Ticket if matches!(action, Action::Right | Action::Open) => {
             if !state.ticket_items(&key).is_empty() {
                 (TicketPane::Picking { cursor: 0 }, None)
@@ -720,7 +717,9 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
         }
         _ => return None,
     };
-    state.detail_pane = pane;
+    if let Some(detail) = &mut state.detail {
+        detail.pane = pane;
+    }
     Some(fetch_job_log(state, fetch))
 }
 
@@ -837,14 +836,11 @@ fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
         return vec![];
     };
     state.view = View::Board;
-    state.mode = Mode::Detail;
-    state.detail_scroll = 0;
-    state.detail_pane = TicketPane::Ticket;
     if state.select(&key) {
-        state.opened = None;
+        state.open_detail(None);
         return fetch_details(state);
     }
-    state.opened = Some(key.clone());
+    state.open_detail(Some(key.clone()));
     let known = state.issues.contains_key(&key)
         || matches!(
             state.outside.get(&key),
@@ -915,7 +911,7 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
             gitlab.sync.from_cache = false;
             state.apply_gitlab((*snapshot).clone());
             let mut cmds = vec![Cmd::SaveGitlab { snapshot, at }];
-            if state.view == View::Board && state.mode == Mode::Detail {
+            if state.view == View::Board && state.mode() == Mode::Detail {
                 cmds.extend(fetch_details(state));
             }
             cmds.extend(fetch_shown_mr_detail(state));
@@ -949,7 +945,15 @@ fn scroll_detail(state: &mut State, by: u16) {
         .sum();
     let max = issue.description_md.lines().count() + DETAIL_HEADER_LINES + mr_lines;
     let max = u16::try_from(max).unwrap_or(u16::MAX);
-    state.detail_scroll = state.detail_scroll.saturating_add(by).min(max);
+    if let Some(detail) = &mut state.detail {
+        detail.scroll = detail.scroll.saturating_add(by).min(max);
+    }
+}
+
+fn scroll_detail_back(state: &mut State, by: u16) {
+    if let Some(detail) = &mut state.detail {
+        detail.scroll = detail.scroll.saturating_sub(by);
+    }
 }
 
 fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
@@ -965,8 +969,8 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             state.sync.from_cache = false;
             state.apply_snapshot((*snapshot).clone());
             // A ticket opened from outside the board stays open meanwhile.
-            if state.mode == Mode::Detail
-                && state.opened.is_none()
+            if state.mode() == Mode::Detail
+                && state.opened().is_none()
                 && state.selected_issue().is_none()
             {
                 state.close_detail();
@@ -1044,6 +1048,14 @@ mod tests {
 
     fn selected(state: &State) -> Option<&str> {
         state.board.selected_key().map(|k| k.0.as_str())
+    }
+
+    fn ticket_pane(state: &State) -> TicketPane {
+        state
+            .detail
+            .as_ref()
+            .expect("the ticket detail is open")
+            .pane
     }
 
     #[test]
@@ -1130,9 +1142,9 @@ mod tests {
                 Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             );
         }
-        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(state.mode(), Mode::Detail);
         update(&mut state, key('q'));
-        assert_eq!(state.mode, Mode::Board);
+        assert_eq!(state.mode(), Mode::Board);
         assert!(!state.quit, "q in detail goes back instead of quitting");
         update(&mut state, key('q'));
         assert!(state.quit);
@@ -1567,7 +1579,7 @@ mod tests {
 
         let cmds = update(&mut state, key('\\'));
         assert!(matches!(cmds.as_slice(), [Cmd::FetchIssue(k)] if k.0 == "OPS-7"));
-        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(state.mode(), Mode::Detail);
         assert_eq!(state.selected_key(), Some(&IssueKey::from("OPS-7")));
         assert!(state.selected_issue().is_none(), "still loading");
 
@@ -1593,8 +1605,8 @@ mod tests {
         );
 
         update(&mut state, key('q'));
-        assert_eq!(state.mode, Mode::Board);
-        assert_eq!(state.opened, None);
+        assert_eq!(state.mode(), Mode::Board);
+        assert_eq!(state.opened(), None);
         assert_eq!(selected(&state), Some("KAN-1"), "the board cursor stayed");
 
         update(&mut state, alt('2'));
@@ -1636,7 +1648,7 @@ mod tests {
         );
         let cmds = update(&mut state, key('\\'));
         assert_eq!(state.view, View::Board);
-        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(state.mode(), Mode::Detail);
         assert_eq!(selected(&state), Some("KAN-3"));
         assert!(
             cmds.is_empty(),
@@ -2062,11 +2074,11 @@ mod tests {
         let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         update(&mut state, enter()); // menu
         update(&mut state, enter()); // open details, starts loading threads
-        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(state.mode(), Mode::Detail);
 
         update(&mut state, key('l'));
         assert_eq!(
-            state.detail_pane,
+            ticket_pane(&state),
             TicketPane::Ticket,
             "nothing to pick while loading"
         );
@@ -2099,11 +2111,11 @@ mod tests {
         );
 
         update(&mut state, key('l'));
-        assert_eq!(state.detail_pane, TicketPane::Picking { cursor: 0 });
+        assert_eq!(ticket_pane(&state), TicketPane::Picking { cursor: 0 });
         update(&mut state, key('j'));
         update(&mut state, enter());
         assert_eq!(
-            state.detail_pane,
+            ticket_pane(&state),
             TicketPane::Item(ItemView::Thread {
                 index: 1,
                 scroll: 0
@@ -2118,15 +2130,15 @@ mod tests {
 
         update(&mut state, key('h'));
         assert_eq!(
-            state.detail_pane,
+            ticket_pane(&state),
             TicketPane::Picking { cursor: 1 },
             "back on the thread it came from"
         );
         update(&mut state, key('h'));
-        assert_eq!(state.detail_pane, TicketPane::Ticket);
-        assert_eq!(state.mode, Mode::Detail);
+        assert_eq!(ticket_pane(&state), TicketPane::Ticket);
+        assert_eq!(state.mode(), Mode::Detail);
         update(&mut state, key('h'));
-        assert_eq!(state.mode, Mode::Board);
+        assert_eq!(state.mode(), Mode::Board);
     }
 
     #[test]
@@ -2319,6 +2331,27 @@ mod tests {
             },
             "back on the image's row"
         );
+    }
+
+    #[test]
+    fn the_ticket_detail_opens_fresh_every_time() {
+        let mut state = kan_board();
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        update(&mut state, enter()); // menu
+        update(&mut state, enter()); // open details
+        state.detail.as_mut().unwrap().scroll = 3;
+        update(&mut state, key('q'));
+        assert_eq!(state.detail, None);
+        assert_eq!(state.mode(), Mode::Board);
+
+        update(&mut state, key('j'));
+        update(&mut state, enter());
+        update(&mut state, enter());
+        assert_eq!(
+            state.detail,
+            Some(crate::app::state::TicketDetail::default())
+        );
+        assert_eq!(selected(&state), Some("KAN-2"));
     }
 
     #[test]
