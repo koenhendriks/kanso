@@ -89,6 +89,10 @@ impl Store {
                  CREATE TABLE IF NOT EXISTS sessions (
                      key TEXT PRIMARY KEY,
                      json TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS notified (
+                     id TEXT PRIMARY KEY,
+                     at INTEGER NOT NULL
                  );",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -204,6 +208,30 @@ impl Store {
             .await?;
         Ok(())
     }
+
+    /// Records notifications as shown and returns the ids that were not
+    /// yet, so each is shown once, also across restarts.
+    pub async fn mark_notified(&self, ids: Vec<String>) -> Result<Vec<String>, StoreError> {
+        let fresh = self
+            .conn
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                let mut fresh = Vec::new();
+                for id in ids {
+                    let inserted = tx.execute(
+                        "INSERT OR IGNORE INTO notified (id, at) VALUES (?1, unixepoch())",
+                        params![id],
+                    )?;
+                    if inserted == 1 {
+                        fresh.push(id);
+                    }
+                }
+                tx.commit()?;
+                Ok::<_, StoreError>(fresh)
+            })
+            .await?;
+        Ok(fresh)
+    }
 }
 
 impl Store {
@@ -310,6 +338,17 @@ mod tests {
     async fn empty_store_has_no_board() {
         let store = Store::open_in_memory().await.unwrap();
         assert!(store.load_board().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn each_notification_is_new_only_once() {
+        let store = Store::open_in_memory().await.unwrap();
+        let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            store.mark_notified(ids(&["a", "b"])).await.unwrap(),
+            ["a", "b"]
+        );
+        assert_eq!(store.mark_notified(ids(&["b", "c"])).await.unwrap(), ["c"]);
     }
 
     #[tokio::test]

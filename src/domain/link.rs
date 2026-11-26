@@ -85,6 +85,7 @@ pub(crate) mod tests {
             state: MrState::Opened,
             draft: false,
             pipeline: None,
+            pipeline_id: None,
             approved: false,
             approvals_left: 1,
             approved_by: vec![],

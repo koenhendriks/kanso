@@ -4,6 +4,7 @@ pub mod issue;
 pub mod link;
 pub mod markdown;
 pub mod mr;
+pub mod notify;
 pub mod repo;
 pub mod session;
 

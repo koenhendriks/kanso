@@ -79,3 +79,18 @@ default_scope = "mine-unassigned"
 # auto: the active Omarchy theme when there is one, otherwise the terminal's colors
 # terminal: always the terminal's own colors
 theme = "auto"
+
+[notifications]
+# Desktop notifications about your own tickets and merge requests, each shown
+# once. The first sync after Kanso starts only sets the baseline.
+enabled = true
+# Leave one out to silence it.
+events = [
+  "pipeline_failed",        # a pipeline of your merge request failed
+  "pipeline_passed",        # ... or passed after running
+  "mr_approved",            # someone approved your merge request
+  "new_thread",             # your merge request got new unresolved threads
+  "review_requested",       # someone asked for your review
+  "assigned_to_me",         # someone else assigned a ticket to you
+  "status_changed_by_other" # someone else moved one of your tickets
+]

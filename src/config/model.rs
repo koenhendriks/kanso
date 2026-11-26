@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::secret::SecretSource;
+use crate::domain::notify::EventKind;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -19,6 +20,32 @@ pub struct Config {
     pub sync: SyncConfig,
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default)]
+    pub notifications: NotificationsConfig,
+}
+
+/// Desktop notifications about my tickets and merge requests.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub enabled: bool,
+    /// Which kinds to show; leave one out to silence it.
+    pub events: Vec<EventKind>,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            events: EventKind::ALL.to_vec(),
+        }
+    }
+}
+
+impl NotificationsConfig {
+    pub fn wants(&self, kind: EventKind) -> bool {
+        self.enabled && self.events.contains(&kind)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

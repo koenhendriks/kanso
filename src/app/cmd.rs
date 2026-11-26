@@ -15,6 +15,7 @@ use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig};
 use crate::domain::ClaudeSession;
+use crate::domain::notify::Notification;
 use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
 use crate::jira::JiraClient;
@@ -43,6 +44,8 @@ pub enum Cmd {
     },
     /// Ends a chat's process, if it runs.
     ChatClose(IssueKey),
+    /// Desktop notifications, each shown once and only when configured.
+    Notify(Vec<Notification>),
     /// Renders the task's prompt file for editing before the launch (`C`).
     LoadPrompt(Box<Task>),
     /// Handled by the app loop itself, which owns the terminal.
@@ -197,6 +200,23 @@ impl Executor {
     }
 }
 
+/// Talks to the desktop's notification daemon, which can block.
+fn show_notification(notification: &Notification) {
+    let mut shown = notify_rust::Notification::new();
+    shown
+        .appname("kanso")
+        .summary(&notification.title)
+        .body(&notification.body);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if notification.urgent {
+        shown.urgency(notify_rust::Urgency::Critical);
+    }
+    match shown.show() {
+        Ok(_) => tracing::info!(id = %notification.id, "notified"),
+        Err(err) => tracing::warn!(id = %notification.id, %err, "could not show a notification"),
+    }
+}
+
 /// Without GitLab set up there is nobody to ask; answering keeps the
 /// screen from waiting forever.
 const NO_GITLAB: &str = "GitLab is not set up";
@@ -240,6 +260,32 @@ impl Executor {
                     let template = claude::prompt::load(&dir, task.kind);
                     let text = claude::prompt::render(&template, &task.vars);
                     let _ = tx.send(Msg::PromptLoaded { task, text });
+                });
+            }
+            Cmd::Notify(changes) => {
+                let settings = &self.config.notifications;
+                let wanted: Vec<Notification> = changes
+                    .into_iter()
+                    .filter(|n| settings.wants(n.kind))
+                    .collect();
+                if wanted.is_empty() {
+                    return;
+                }
+                let store = self.store.clone();
+                tokio::spawn(async move {
+                    let ids: Vec<String> = wanted.iter().map(|n| n.id.clone()).collect();
+                    // Without the cache there is no memory of what was shown;
+                    // showing twice beats never showing.
+                    let fresh = match &store {
+                        Some(store) => store.mark_notified(ids).await.unwrap_or_else(|err| {
+                            tracing::warn!(%err, "could not record notifications");
+                            wanted.iter().map(|n| n.id.clone()).collect()
+                        }),
+                        None => ids,
+                    };
+                    for notification in wanted.into_iter().filter(|n| fresh.contains(&n.id)) {
+                        tokio::task::spawn_blocking(move || show_notification(&notification));
+                    }
                 });
             }
             Cmd::StartChat(spec) => self.start_chat(*spec),

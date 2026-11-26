@@ -94,6 +94,9 @@ pub struct MergeRequest {
     pub state: MrState,
     pub draft: bool,
     pub pipeline: Option<PipelineStatus>,
+    /// GitLab's id of the head pipeline, telling one run from the next.
+    #[serde(default)]
+    pub pipeline_id: Option<String>,
     pub approved: bool,
     pub approvals_left: u32,
     pub approved_by: Vec<String>,
@@ -146,6 +149,7 @@ impl JiraMrRef {
             state: self.state,
             draft: false,
             pipeline: None,
+            pipeline_id: None,
             approved: false,
             approvals_left: 0,
             approved_by: vec![],

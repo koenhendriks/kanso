@@ -105,6 +105,8 @@ pub struct FullPath {
 
 #[derive(Debug, Deserialize)]
 pub struct Pipeline {
+    #[serde(default)]
+    pub id: Option<String>,
     pub status: String,
 }
 

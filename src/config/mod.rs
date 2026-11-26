@@ -102,6 +102,11 @@ mod tests {
         assert_eq!(config.sync.jira_interval_secs, 60);
         assert_eq!(config.repos[0].matches.components, ["API"]);
         assert_eq!(config.claude.launcher, LauncherConfig::Auto);
+        assert_eq!(
+            config.notifications.events,
+            crate::domain::notify::EventKind::ALL,
+            "the example lists every kind"
+        );
     }
 
     #[test]

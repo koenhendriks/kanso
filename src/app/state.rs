@@ -173,6 +173,14 @@ impl BoardFilter {
     }
 }
 
+/// Per source, whether a live sync has set the baseline notifications are
+/// compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Armed {
+    pub jira: bool,
+    pub gitlab: bool,
+}
+
 /// Which neighbouring board column `H` and `L` move a ticket to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -838,6 +846,9 @@ pub struct State {
     pub pending_assigns: HashMap<IssueKey, PendingAssign>,
     /// An `H` or `L` waiting for the transitions of its ticket to load.
     pub queued_step: Option<(IssueKey, Direction)>,
+    /// Which syncs notify: the first live one of each only sets the baseline,
+    /// so starting Kanso does not replay what happened while it was closed.
+    pub armed: Armed,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -876,6 +887,7 @@ impl State {
             pending_moves: HashMap::new(),
             pending_assigns: HashMap::new(),
             queued_step: None,
+            armed: Armed::default(),
             spinner: 0,
             dirty: true,
             quit: false,

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -17,6 +17,7 @@ use crate::claude::Intent;
 use crate::domain::Scope;
 use crate::domain::link::ticket_keys;
 use crate::domain::mr::ReviewThread;
+use crate::domain::notify;
 use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
 const BOARD_PAGE: usize = 5;
@@ -1041,8 +1042,16 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
             gitlab.sync.error = None;
             gitlab.sync.last_ok = Some(at);
             gitlab.sync.from_cache = false;
+            let before = state.armed.gitlab.then(|| state.gitlab.mrs.clone());
             state.apply_gitlab((*snapshot).clone());
+            state.armed.gitlab = true;
             let mut cmds = vec![Cmd::SaveGitlab { snapshot, at }];
+            if let (Some(before), Some(me)) = (before, &state.gitlab.me) {
+                let changes = notify::gitlab_changes(&before, &state.gitlab.mrs, &me.username);
+                if !changes.is_empty() {
+                    cmds.push(Cmd::Notify(changes));
+                }
+            }
             if state.view == View::Board && state.mode() == Mode::Detail {
                 cmds.extend(fetch_mr_details(state));
             }
@@ -1143,7 +1152,21 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             state.sync.error = None;
             state.sync.last_ok = Some(at);
             state.sync.from_cache = false;
+            let before = state.armed.jira.then(|| state.issues.clone());
+            // Moves and assignments made here are not news, also when this
+            // sync is the one that confirms them.
+            let own: HashSet<IssueKey> = state
+                .pending_moves
+                .keys()
+                .chain(state.pending_assigns.keys())
+                .cloned()
+                .collect();
             state.apply_snapshot((*snapshot).clone());
+            state.armed.jira = true;
+            let changes = match (before, &state.me) {
+                (Some(before), Some(me)) => notify::jira_changes(&before, &state.issues, me, &own),
+                _ => vec![],
+            };
             // A ticket opened from outside the board stays open meanwhile.
             if state.mode() == Mode::Detail
                 && state.opened().is_none()
@@ -1158,6 +1181,9 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             // A new comment changes the ticket's `updated` time.
             if state.mode() == Mode::Detail {
                 cmds.extend(fetch_comments(state, false));
+            }
+            if !changes.is_empty() {
+                cmds.push(Cmd::Notify(changes));
             }
             cmds
         }
@@ -2567,6 +2593,62 @@ mod tests {
             );
         });
         assert!(!log.contains("error shown"), "infos are not errors: {log}");
+    }
+
+    #[test]
+    fn notifications_start_after_the_first_live_sync() {
+        use crate::domain::PipelineStatus;
+        use crate::domain::link::tests::mr;
+        use crate::domain::notify::EventKind;
+
+        let notified = |cmds: &[Cmd]| -> Vec<EventKind> {
+            cmds.iter()
+                .filter_map(|c| match c {
+                    Cmd::Notify(list) => Some(list.iter().map(|n| n.kind)),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        };
+        let pipeline = |status| {
+            let mut m = mr(4, "KAN-1-export", "Export");
+            m.pipeline = Some(status);
+            m
+        };
+
+        let mut state = kan_board();
+        // Already failed when Kanso starts: that is the baseline, not news.
+        let cmds = update(
+            &mut state,
+            gitlab_snapshot(vec![pipeline(PipelineStatus::Failed)]),
+        );
+        assert!(notified(&cmds).is_empty());
+        update(
+            &mut state,
+            gitlab_snapshot(vec![pipeline(PipelineStatus::Running)]),
+        );
+        let cmds = update(
+            &mut state,
+            gitlab_snapshot(vec![pipeline(PipelineStatus::Failed)]),
+        );
+        assert_eq!(notified(&cmds), [EventKind::PipelineFailed]);
+
+        // Jira: kan_board's sync was the first; someone moves my ticket.
+        let mut moved = state.issues[&IssueKey::from("KAN-1")].clone();
+        moved.assignee = Some(Person {
+            account_id: "me".into(),
+            display_name: "Me".into(),
+        });
+        let mut issues: Vec<Issue> = state.issues.values().cloned().collect();
+        issues.retain(|i| i.key != moved.key);
+        issues.push(moved.clone());
+        update(&mut state, snapshot(issues.clone()));
+        moved.status.id = "2".into();
+        moved.status.name = "Doing".into();
+        issues.retain(|i| i.key != moved.key);
+        issues.push(moved);
+        let cmds = update(&mut state, snapshot(issues));
+        assert_eq!(notified(&cmds), [EventKind::StatusChangedByOther]);
     }
 
     #[test]

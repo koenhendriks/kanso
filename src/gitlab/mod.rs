@@ -21,7 +21,7 @@ fragment Mr on MergeRequest {
   iid title description sourceBranch state draft webUrl updatedAt mergedAt detailedMergeStatus
   approved approvalsLeft approvedBy { nodes { username } }
   resolvableDiscussionsCount resolvedDiscussionsCount conflicts
-  headPipeline { status }
+  headPipeline { id status }
   project { fullPath }
   author { username name }
   reviewers { nodes { username name } }
@@ -405,7 +405,9 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         draft: raw.draft,
         pipeline: raw
             .head_pipeline
+            .as_ref()
             .map(|p| PipelineStatus::from_gitlab(&p.status)),
+        pipeline_id: raw.head_pipeline.and_then(|p| p.id),
         approved: raw.approved.unwrap_or(false),
         approvals_left: raw.approvals_left.unwrap_or(0).max(0) as u32,
         approved_by: raw
