@@ -47,6 +47,8 @@ pub enum Cmd {
         at: Timestamp,
     },
     FetchMrDetail(Box<MergeRequest>),
+    /// My last merged merge requests, this many.
+    FetchMerged(usize),
     FetchTransitions(IssueKey),
     Transition {
         key: IssueKey,
@@ -150,6 +152,18 @@ impl Executor {
                         id: mr.id.clone(),
                         result,
                     });
+                });
+            }
+            Cmd::FetchMerged(limit) => {
+                let Some(client) = self.gitlab.clone() else {
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let result = gitlab::fetch_merged(&client, limit)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::Merged { limit, result });
                 });
             }
             Cmd::FetchTransitions(key) => {

@@ -3,7 +3,9 @@ use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
-use super::state::{DetailState, LaneKind, Loadable, Modal, Mode, MrPane, Notice, State, View};
+use super::state::{
+    DetailState, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, State, View,
+};
 use crate::claude::Intent;
 use crate::domain::Scope;
 use crate::domain::mr::ReviewThread;
@@ -87,6 +89,24 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             vec![]
         }
+        Msg::Merged { limit, result } => {
+            let gitlab = &mut state.gitlab;
+            gitlab.merged_loading = false;
+            match result {
+                Ok((mrs, more)) => {
+                    gitlab.merged = mrs;
+                    gitlab.merged_more = more;
+                    gitlab.merged_limit = limit;
+                }
+                Err(error) => {
+                    state.notice = Some(Notice::error(format!(
+                        "Could not load merged merge requests: {error}"
+                    )));
+                }
+            }
+            state.dirty = true;
+            vec![]
+        }
         Msg::Transitioned { key, to, result } => {
             menu::transitioned(state, key, to, result);
             state.dirty = true;
@@ -121,7 +141,11 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.view = view;
         }
         if state.view == View::MergeRequests {
-            return fetch_selected_mr_detail(state);
+            let mut cmds = fetch_selected_mr_detail(state);
+            if state.gitlab.merged_limit == 0 {
+                cmds.extend(fetch_merged(state, MERGED_PAGE));
+            }
+            return cmds;
         }
         return vec![];
     }
@@ -269,7 +293,12 @@ pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
 
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
-        Action::Refresh => return vec![Cmd::Refresh],
+        Action::Refresh => {
+            let limit = state.gitlab.merged_limit.max(MERGED_PAGE);
+            let mut cmds = vec![Cmd::Refresh];
+            cmds.extend(fetch_merged(state, limit));
+            return cmds;
+        }
         Action::OpenInBrowser => {
             return state
                 .gitlab
@@ -354,8 +383,20 @@ fn thread_pane(state: &State, index: usize, scroll: u16, action: Action) -> MrPa
     }
 }
 
+fn fetch_merged(state: &mut State, limit: usize) -> Vec<Cmd> {
+    if !state.gitlab.enabled || state.gitlab.merged_loading {
+        return vec![];
+    }
+    state.gitlab.merged_loading = true;
+    vec![Cmd::FetchMerged(limit)]
+}
+
 fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
-    let last = state.gitlab.rows().len().saturating_sub(1);
+    let last = state.gitlab.row_count().saturating_sub(1);
+    if action == Action::Open && state.gitlab.on_load_more() {
+        let limit = state.gitlab.merged_limit.max(MERGED_PAGE) + MERGED_PAGE;
+        return fetch_merged(state, limit);
+    }
     if action == Action::Right {
         let Some(mr) = state.gitlab.selected() else {
             return vec![];
@@ -1154,7 +1195,8 @@ mod tests {
                 "Opened from KAN-1",
                 "My merge requests",
                 "Waiting for my review",
-                "Approved by me"
+                "Approved by me",
+                "Recently merged"
             ],
             "a merge request that is not mine is pinned on top"
         );
@@ -1185,7 +1227,7 @@ mod tests {
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
         assert_eq!(
             state.gitlab.sections().len(),
-            3,
+            4,
             "no pinned section for my own"
         );
     }
@@ -1222,6 +1264,7 @@ mod tests {
                 ("My merge requests".to_owned(), vec![1]),
                 ("Waiting for my review".to_owned(), vec![2]),
                 ("Approved by me".to_owned(), vec![3]),
+                ("Recently merged".to_owned(), vec![]),
             ]
         );
 
@@ -1310,5 +1353,84 @@ mod tests {
         assert!(!state.quit, "q steps back out of a pane first");
         update(&mut state, key('q'));
         assert!(state.quit);
+    }
+
+    #[test]
+    fn recently_merged_loads_on_open_and_more_on_request() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        state.gitlab.enabled = true;
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(1, "KAN-1-open", "Open")]),
+        );
+        let merged = |count: u64| {
+            (100..100 + count)
+                .map(|iid| {
+                    let mut done = mr(iid, "KAN-2-done", "Done");
+                    done.state = MrState::Merged;
+                    done
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let cmds = update(&mut state, alt('2'));
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::FetchMerged(5))));
+        assert!(
+            update(&mut state, alt('2'))
+                .iter()
+                .all(|c| !matches!(c, Cmd::FetchMerged(_))),
+            "already loading"
+        );
+        update(
+            &mut state,
+            Msg::Merged {
+                limit: 5,
+                result: Ok((merged(5), true)),
+            },
+        );
+        assert_eq!(
+            state
+                .gitlab
+                .sections()
+                .last()
+                .map(|(t, mrs)| (t.as_str(), mrs.len())),
+            Some(("Recently merged", 5))
+        );
+        assert!(
+            update(&mut state, alt('2'))
+                .iter()
+                .all(|c| !matches!(c, Cmd::FetchMerged(_))),
+            "fetched once on open, not on every visit"
+        );
+
+        // 1 open + 5 merged rows, then "load more".
+        update(&mut state, key('G'));
+        assert!(state.gitlab.on_load_more());
+        let cmds = update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMerged(10)]));
+        update(
+            &mut state,
+            Msg::Merged {
+                limit: 10,
+                result: Ok((merged(7), false)),
+            },
+        );
+        assert_eq!(state.gitlab.merged.len(), 7);
+        assert!(
+            !state.gitlab.merged_more,
+            "no load more once GitLab has no more"
+        );
+        assert_eq!(state.gitlab.cursor, 6, "cursor stays where load more was");
+
+        let cmds = update(&mut state, key('r'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Refresh, Cmd::FetchMerged(10)]
+        ));
     }
 }

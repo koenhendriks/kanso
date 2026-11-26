@@ -85,6 +85,7 @@ pub(crate) mod tests {
             reviewers: vec![],
             web_url: format!("https://gitlab.example.com/group/api/-/merge_requests/{iid}"),
             updated_at: Timestamp::from_second(iid as i64).unwrap(),
+            merged_at: None,
             authored_by_me: true,
             review_requested: false,
             partial: false,

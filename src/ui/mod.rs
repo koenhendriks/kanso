@@ -311,6 +311,19 @@ mod tests {
     }
 
     #[test]
+    fn recently_merged_with_load_more() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        let mut done = crate::domain::link::tests::mr(466, "KAN-2-done", "Done already");
+        done.state = crate::domain::MrState::Merged;
+        done.merged_at = Some(jiff::Timestamp::from_second(1_800_000_000).unwrap());
+        state.gitlab.merged = vec![done];
+        state.gitlab.merged_more = true;
+        state.gitlab.cursor = 3;
+        assert_snapshot!(render(&state, 100, 20));
+    }
+
+    #[test]
     fn picking_a_review_thread_in_the_merge_request_pane() {
         let mut state = with_merge_requests(state());
         state.view = View::MergeRequests;

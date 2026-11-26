@@ -6,8 +6,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{mr, theme};
-use crate::app::state::{DetailState, MrPane, State};
+use super::{SPINNER, mr, theme};
+use crate::app::state::{DetailState, MERGED_PAGE, MrPane, State};
 use crate::domain::mr::ReviewThread;
 use crate::domain::{MergeRequest, MrState};
 
@@ -54,8 +54,14 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
             Span::styled(format!(" {title} "), theme::bold().fg(theme::accent())),
             Span::styled(list.len().to_string(), theme::muted()),
         ]));
+        let merged_section = title == "Recently merged";
         if list.is_empty() {
-            lines.push(Line::styled("   none", theme::muted()));
+            let text = if merged_section && gitlab.merged_loading {
+                "   loading…"
+            } else {
+                "   none"
+            };
+            lines.push(Line::styled(text, theme::muted()));
         }
         for mr in list {
             let selected = index == gitlab.cursor;
@@ -65,6 +71,31 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
             lines.push(row(state, mr, selected));
             index += 1;
         }
+    }
+
+    // The row after the merged ones; the cursor can land on it.
+    if gitlab.merged_more {
+        let selected = gitlab.on_load_more();
+        if selected {
+            selected_line = lines.len();
+        }
+        let text = if gitlab.merged_loading {
+            format!(
+                "   {} loading more…",
+                SPINNER[state.spinner % SPINNER.len()]
+            )
+        } else {
+            format!(
+                "{}↓ load {MERGED_PAGE} more",
+                if selected { " ▸ " } else { "   " }
+            )
+        };
+        let style = if selected {
+            theme::bold().fg(theme::accent())
+        } else {
+            theme::muted()
+        };
+        lines.push(Line::styled(text, style));
     }
 
     let height = usize::from(area.height);
@@ -94,6 +125,9 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
         ])
     };
     lines.push(fact("Branch", mr.source_branch.clone()));
+    if let Some(at) = mr.merged_at {
+        lines.push(fact("Merged", format_time(at)));
+    }
     if !mr.partial {
         lines.push(fact("Author", mr.author.name.clone()));
         if !mr.reviewers.is_empty() {
@@ -328,6 +362,12 @@ fn row(state: &State, mr: &MergeRequest, selected: bool) -> Line<'static> {
     }
     if let Some(key) = state.ticket_of(&mr.id) {
         spans.push(Span::styled(format!("  {key}"), theme::bold()));
+    }
+    if let Some(at) = mr.merged_at {
+        spans.push(Span::styled(
+            format!("  {}", format_time(at)),
+            theme::muted(),
+        ));
     }
     Line::from(spans)
 }

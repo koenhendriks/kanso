@@ -103,6 +103,8 @@ pub struct MergeRequest {
     pub reviewers: Vec<GitlabUser>,
     pub web_url: String,
     pub updated_at: Timestamp,
+    #[serde(default)]
+    pub merged_at: Option<Timestamp>,
     pub authored_by_me: bool,
     pub review_requested: bool,
     /// Only known from Jira's development panel: state and link, but no
@@ -152,6 +154,7 @@ impl JiraMrRef {
             reviewers: vec![],
             web_url: self.url.clone(),
             updated_at: Timestamp::UNIX_EPOCH,
+            merged_at: None,
             authored_by_me: false,
             review_requested: false,
             partial: true,

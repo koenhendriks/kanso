@@ -67,7 +67,8 @@ A ticket's merge requests come from two places: Jira's development panel (the Gi
 
 - The ticket detail lists each merge request with its open review threads (file and line) and failed jobs.
 - `O`, or "Open merge request" in the `Enter` menu, shows the merge request in the Merge requests view (Alt+2). A merge request that is not yours or waiting for your review is pinned on top of the list.
-- The Merge requests view lists your open merge requests, the ones waiting for your review, and the ones you already approved (Approved by me), with a detail pane for the selected one: pipeline, approvals and who gave them, reviewers, open review threads and failed jobs. `⏎` jumps to the ticket, `o` opens the merge request in the browser.
+- The Merge requests view lists your open merge requests, the ones waiting for your review, the ones you already approved (Approved by me) and your last 5 merged ones (Recently merged; `⏎` on "load more" fetches 5 more). The detail pane shows the selected one: pipeline, approvals and who gave them, reviewers, open review threads and failed jobs. `⏎` jumps to the ticket, `o` opens the merge request in the browser.
+- `l` moves into the selected merge request's review threads: `j`/`k` pick one, `⏎` opens it with all its replies, `h` steps back.
 - `c` starts Claude on the merge request's branch and puts the review threads and failed jobs in its context.
 
 GitLab is polled every 30 seconds, every 10 while a pipeline you are watching runs.

@@ -17,7 +17,7 @@ const MERGED_DAYS: i64 = 14;
 
 const MR_FIELDS: &str = r#"
 fragment Mr on MergeRequest {
-  iid title sourceBranch state draft webUrl updatedAt detailedMergeStatus
+  iid title sourceBranch state draft webUrl updatedAt mergedAt detailedMergeStatus
   approved approvalsLeft approvedBy { nodes { username } }
   resolvableDiscussionsCount resolvedDiscussionsCount conflicts
   headPipeline { status }
@@ -47,6 +47,17 @@ const BY_IID: &str = r#"
 query ByIid($path: ID!, $iids: [String!]) {
   project(fullPath: $path) {
     mergeRequests(iids: $iids, first: 100) { nodes { ...Mr } }
+  }
+}"#;
+
+const MERGED: &str = r#"
+query Merged($first: Int!) {
+  currentUser {
+    username
+    merged: authoredMergeRequests(state: merged, first: $first, sort: MERGED_AT_DESC) {
+      pageInfo { hasNextPage }
+      nodes { ...Mr }
+    }
   }
 }"#;
 
@@ -180,6 +191,25 @@ pub async fn fetch_snapshot(
     Ok(GitlabSnapshot { me, mrs, warnings })
 }
 
+/// My most recently merged merge requests, newest merge first, and whether
+/// there are more than `first`.
+pub async fn fetch_merged(
+    client: &GitlabClient,
+    first: usize,
+) -> Result<(Vec<MergeRequest>, bool), GitlabError> {
+    let data: dto::Merged = client
+        .graphql(&format!("{MERGED}\n{MR_FIELDS}"), json!({ "first": first }))
+        .await?;
+    let user = data.current_user.ok_or(GitlabError::Unauthorized)?;
+    let mrs = user
+        .merged
+        .nodes
+        .into_iter()
+        .map(|raw| map(raw, &user.username, client.host()))
+        .collect();
+    Ok((mrs, user.merged.page_info.has_next_page))
+}
+
 pub async fn fetch_detail(
     client: &GitlabClient,
     mr: &MergeRequest,
@@ -299,6 +329,7 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
             raw.web_url
         },
         updated_at: raw.updated_at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
+        merged_at: raw.merged_at.and_then(|t| t.parse().ok()),
         review_requested: false,
         partial: false,
     }

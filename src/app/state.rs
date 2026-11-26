@@ -216,7 +216,18 @@ pub struct GitlabState {
     pub pinned: Option<(MrId, IssueKey)>,
     /// Where keys go in the Merge requests view.
     pub pane: MrPane,
+    /// My most recently merged merge requests, newest merge first. Fetched
+    /// on demand (opening the view, r, load more), not on every sync.
+    pub merged: Vec<MergeRequest>,
+    /// How many merged ones were asked for; load more raises it.
+    pub merged_limit: usize,
+    /// GitLab has more merged ones than `merged` holds.
+    pub merged_more: bool,
+    pub merged_loading: bool,
 }
+
+/// Merged merge requests shown at first, and added per "load more".
+pub const MERGED_PAGE: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MrPane {
@@ -262,11 +273,13 @@ impl GitlabState {
     pub fn sections(&self) -> Vec<(String, Vec<&MergeRequest>)> {
         let [authored, waiting, approved] = self.my_lists();
         let mut sections = Vec::new();
+        let merged: Vec<&MergeRequest> = self.merged.iter().collect();
         if let Some((id, key)) = &self.pinned
             && !authored
                 .iter()
                 .chain(&waiting)
                 .chain(&approved)
+                .chain(&merged)
                 .any(|mr| mr.id == *id)
             && let Some(mr) = self.get(id)
         {
@@ -275,7 +288,18 @@ impl GitlabState {
         sections.push(("My merge requests".to_owned(), authored));
         sections.push(("Waiting for my review".to_owned(), waiting));
         sections.push(("Approved by me".to_owned(), approved));
+        sections.push(("Recently merged".to_owned(), merged));
         sections
+    }
+
+    /// Rows the cursor can be on: every merge request, plus "load more"
+    /// after the merged ones while GitLab has more.
+    pub fn row_count(&self) -> usize {
+        self.rows().len() + usize::from(self.merged_more)
+    }
+
+    pub fn on_load_more(&self) -> bool {
+        self.merged_more && self.cursor == self.rows().len()
     }
 
     pub fn rows(&self) -> Vec<&MergeRequest> {
@@ -523,7 +547,7 @@ impl State {
         gitlab
             .details
             .retain(|id, (updated, _)| mrs.get(id).is_some_and(|mr| mr.updated_at == *updated));
-        let count = gitlab.rows().len();
+        let count = gitlab.row_count();
         gitlab.cursor = gitlab.cursor.min(count.saturating_sub(1));
         self.relink();
     }
@@ -598,6 +622,7 @@ impl State {
 
     pub fn animating(&self) -> bool {
         self.gitlab.sync.in_flight
+            || self.gitlab.merged_loading
             || self.sync.in_flight
             || matches!(&self.modal, Some(Modal::Launch(p)) if p.error.is_none())
     }

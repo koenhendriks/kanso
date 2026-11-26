@@ -59,6 +59,33 @@ pub struct ProjectLists {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Merged {
+    pub current_user: Option<MergedUser>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MergedUser {
+    pub username: String,
+    pub merged: MergedPage,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedPage {
+    pub page_info: PageInfo,
+    #[serde(default = "Vec::new")]
+    pub nodes: Vec<Mr>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageInfo {
+    #[serde(default)]
+    pub has_next_page: bool,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ByIid {
     pub project: Option<ByIidProject>,
 }
@@ -93,6 +120,7 @@ pub struct Mr {
     #[serde(default)]
     pub web_url: String,
     pub updated_at: String,
+    pub merged_at: Option<String>,
     pub detailed_merge_status: Option<String>,
     pub approved: Option<bool>,
     pub approvals_left: Option<i64>,

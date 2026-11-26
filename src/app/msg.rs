@@ -6,7 +6,7 @@ use crossterm::event::KeyEvent;
 use jiff::Timestamp;
 
 use crate::claude::launch::{LaunchSpec, Launcher};
-use crate::domain::{ClaudeSession, IssueKey, MrDetail, MrId, Transition};
+use crate::domain::{ClaudeSession, IssueKey, MergeRequest, MrDetail, MrId, Transition};
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
@@ -32,6 +32,12 @@ pub enum Msg {
         key: IssueKey,
         to: String,
         result: Result<(), String>,
+    },
+    /// My merged merge requests, as many as `limit` asked for, and whether
+    /// GitLab has more.
+    Merged {
+        limit: usize,
+        result: Result<(Vec<MergeRequest>, bool), String>,
     },
     Launch(LaunchEvent),
     TmuxLive(HashSet<String>),
