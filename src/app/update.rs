@@ -83,12 +83,21 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         }
         Msg::MrDetail { id, result } => {
             state.dirty = true;
-            if let Some(mr) = state.gitlab.mrs.get(&id) {
-                let detail = match result {
-                    Ok(detail) => DetailState::Ready(detail),
-                    Err(error) => DetailState::Failed(error),
-                };
-                state.gitlab.details.insert(id, (mr.updated_at, detail));
+            match state.gitlab.get(&id).map(|mr| mr.updated_at) {
+                Some(updated) => {
+                    let detail = match result {
+                        Ok(detail) => DetailState::Ready(detail),
+                        Err(error) => DetailState::Failed(error),
+                    };
+                    state.gitlab.details.insert(id, (updated, detail));
+                }
+                None => {
+                    // Gone from every list meanwhile; dropping the entry lets
+                    // it be fetched again should it come back, instead of
+                    // "loading" for good.
+                    tracing::debug!(%id, "dropping details of a merge request no longer listed");
+                    state.gitlab.details.remove(&id);
+                }
             }
             fetch_images(state)
         }
@@ -2331,6 +2340,54 @@ mod tests {
             },
             "back on the image's row"
         );
+    }
+
+    #[test]
+    fn merged_ones_from_unwatched_projects_load_their_details() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::MrDetail;
+
+        // Like cliff!2069: merged, in a project the sync does not watch, so
+        // only the merged query knows it.
+        let mut state = kan_board();
+        update(&mut state, gitlab_snapshot(vec![]));
+        let mut cliff = mr(2069, "refactor/panels", "Let containers render panels");
+        cliff.project = "acmecorp/cliff".into();
+        cliff.id = MrId::new("acmecorp/cliff", 2069);
+        cliff.state = MrState::Merged;
+        update(&mut state, alt('2'));
+        let cmds = update(
+            &mut state,
+            Msg::Merged {
+                limit: 5,
+                result: Ok((vec![cliff], false)),
+            },
+        );
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(2069));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 2069));
+
+        let id = MrId::new("acmecorp/cliff", 2069);
+        update(
+            &mut state,
+            Msg::MrDetail {
+                id: id.clone(),
+                result: Ok(MrDetail {
+                    description: "Panels".into(),
+                    ..MrDetail::default()
+                }),
+            },
+        );
+        assert!(matches!(
+            state.gitlab.detail(&id),
+            Some(DetailState::Ready(d)) if d.description == "Panels"
+        ));
+
+        let cmds = update(&mut state, gitlab_snapshot(vec![]));
+        assert!(
+            matches!(state.gitlab.detail(&id), Some(DetailState::Ready(_))),
+            "a sync keeps the details of merged ones"
+        );
+        assert!(!cmds.iter().any(|c| matches!(c, Cmd::FetchMrDetail(_))));
     }
 
     #[test]

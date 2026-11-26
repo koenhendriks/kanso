@@ -613,8 +613,13 @@ impl GitlabState {
         self.details.get(id).map(|(_, state)| state)
     }
 
+    /// Any merge request Kanso lists: synced, merged (fetched apart, also
+    /// from projects that are not watched) or partial.
     pub fn get(&self, id: &MrId) -> Option<&MergeRequest> {
-        self.mrs.get(id).or_else(|| self.partial.get(id))
+        self.mrs
+            .get(id)
+            .or_else(|| self.merged.iter().find(|mr| mr.id == *id))
+            .or_else(|| self.partial.get(id))
     }
 
     /// Ids Jira links that GitLab should fetch even when they are in a
@@ -895,10 +900,14 @@ impl State {
             .into_iter()
             .map(|mr| (mr.id.clone(), mr))
             .collect();
-        let mrs = &gitlab.mrs;
-        gitlab
-            .details
-            .retain(|id, (updated, _)| mrs.get(id).is_some_and(|mr| mr.updated_at == *updated));
+        // Merged ones come from their own query, not this sync, so their
+        // details stay as long as they are listed unchanged.
+        let (mrs, merged) = (&gitlab.mrs, &gitlab.merged);
+        gitlab.details.retain(|id, (updated, _)| {
+            mrs.get(id)
+                .or_else(|| merged.iter().find(|mr| mr.id == *id))
+                .is_some_and(|mr| mr.updated_at == *updated)
+        });
         self.link_mrs();
         self.gitlab.reselect(before);
     }
