@@ -1,0 +1,16 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 90, 12)"
+---
+" kanso   1 Board   2 Merge requests  │ Board · All · 1 issue                           Me "
+"──────────────────────────────────────────────────────────────────────────────────────────"
+"To Do 1                       Doing 0                        Done 0                       "
+"┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓                                                             "
+"┃Allow exporting invoices as┃                                                             "
+"┃CSV so finance can         ┃                                                             "
+"┗━━━━━━━━━━━━━━━━━━━━━━━ MM ┛                                                             "
+"                                                                                          "
+"                                                                                          "
+"                                                                                          "
+"                                                                                          "
+" / kan-1                          type to filter  ↑/↓ move  ⏎ keep  e synced 14 Nov 22:13 "

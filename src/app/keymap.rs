@@ -32,6 +32,8 @@ pub enum Action {
     /// `H` / `L`: the ticket to the previous / next board column.
     StepLeft,
     StepRight,
+    /// `/`: start typing the board filter.
+    Filter,
     GroupByProject,
     GoToTicket,
     JumpDescription,
@@ -135,6 +137,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right => Some(Right),
             KeyCode::Enter => Some(Menu),
             KeyCode::Char('t') => Some(MoveMenu),
+            KeyCode::Char('/') => Some(Filter),
             KeyCode::Char('H') => Some(StepLeft),
             KeyCode::Char('L') => Some(StepRight),
             KeyCode::Esc => Some(Back),

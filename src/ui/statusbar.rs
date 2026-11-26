@@ -6,13 +6,14 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::{SPINNER, theme};
-use crate::app::state::{Focus, ItemView, MrPane, State, TicketPane};
+use crate::app::state::{BoardFilter, Focus, ItemView, MrPane, State, TicketPane};
 
 /// The keys that work where the user is, most used first.
 fn hints(focus: Focus) -> &'static str {
     match focus {
+        Focus::Filter => " type to filter  ↑/↓ move  ⏎ keep  esc clear",
         Focus::Board => {
-            " ⏎ menu  H/L move  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
+            " ⏎ menu  / filter  H/L move  c/C claude  O mr  w worktree  o browser  p preview  m scope  S team/all  u/b fold  r refresh  q quit"
         }
         Focus::Ticket(TicketPane::Ticket) => {
             " j/k scroll  l threads  c/C claude  w worktree  o browser  O mr  esc back"
@@ -54,9 +55,49 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(area);
 
+    let left_area = match (&state.filter, state.focus()) {
+        (BoardFilter::Typing(input), Focus::Filter) => {
+            let [label, field, rest] = Layout::horizontal([
+                Constraint::Length(3),
+                Constraint::Length(FILTER_WIDTH.min(left_area.width.saturating_sub(3))),
+                Constraint::Min(0),
+            ])
+            .areas(left_area);
+            frame.render_widget(
+                Span::styled(" / ", theme::bold().fg(theme::accent())),
+                label,
+            );
+            super::input::render(
+                frame,
+                field,
+                &input.0,
+                true,
+                false,
+                "key, summary, label, person",
+            );
+            rest
+        }
+        // A kept filter stays in sight on the board it filters.
+        (BoardFilter::Applied(query), Focus::Board) => {
+            let shown = Line::from(vec![
+                Span::styled(" / ", theme::bold().fg(theme::accent())),
+                Span::styled(query.clone(), theme::bold()),
+                Span::styled("  esc clears ", theme::muted()),
+            ]);
+            let [label, rest] =
+                Layout::horizontal([Constraint::Length(shown.width() as u16), Constraint::Min(0)])
+                    .areas(left_area);
+            frame.render_widget(shown, label);
+            rest
+        }
+        _ => left_area,
+    };
     frame.render_widget(Line::styled(hints, theme::muted()), left_area);
     frame.render_widget(right.right_aligned(), right_area);
 }
+
+/// Columns the `/` filter's input takes while typing.
+const FILTER_WIDTH: u16 = 30;
 
 /// Board name, sprint, scope and count; shown in the title bar.
 pub fn board_summary(state: &State) -> Vec<Span<'static>> {
@@ -77,7 +118,10 @@ pub fn board_summary(state: &State) -> Vec<Span<'static>> {
     spans.extend([
         Span::styled(state.scope.label(), theme::bold()),
         Span::styled(
-            format!(" · {} issues", state.visible_issue_count()),
+            match state.visible_issue_count() {
+                1 => " · 1 issue".to_owned(),
+                count => format!(" · {count} issues"),
+            },
             theme::muted(),
         ),
     ]);

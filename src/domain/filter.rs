@@ -1,3 +1,6 @@
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+
 use super::issue::{Issue, Me};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,11 +47,72 @@ pub fn is_mine(issue: &Issue, me: Option<&Me>) -> bool {
     }
 }
 
+/// The `/` filter: fuzzy, case-insensitive, over the key, summary, labels,
+/// components and assignee. Words separated by spaces must all match,
+/// anywhere, as in fzf.
+pub struct TextFilter {
+    pattern: Pattern,
+    matcher: Matcher,
+    buf: Vec<char>,
+}
+
+impl TextFilter {
+    /// `None` for a blank query, which filters nothing.
+    pub fn new(query: &str) -> Option<Self> {
+        let query = query.trim();
+        if query.is_empty() {
+            return None;
+        }
+        Some(Self {
+            pattern: Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart),
+            matcher: Matcher::new(Config::DEFAULT),
+            buf: Vec::new(),
+        })
+    }
+
+    pub fn matches(&mut self, issue: &Issue) -> bool {
+        let mut haystack = format!("{} {}", issue.key, issue.summary);
+        for word in issue.labels.iter().chain(&issue.components) {
+            haystack.push(' ');
+            haystack.push_str(word);
+        }
+        if let Some(assignee) = &issue.assignee {
+            haystack.push(' ');
+            haystack.push_str(&assignee.display_name);
+        }
+        self.pattern
+            .score(Utf32Str::new(&haystack, &mut self.buf), &mut self.matcher)
+            .is_some()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::Person;
     use crate::domain::board::tests::issue;
+
+    #[test]
+    fn text_filter_matches_fuzzy_across_fields() {
+        let mut export = issue("KAN-7", "1", 0);
+        export.summary = "Allow exporting invoices as CSV".into();
+        export.labels = vec!["billing".into()];
+        export.assignee = Some(Person {
+            account_id: "1".into(),
+            display_name: "Ada Lovelace".into(),
+        });
+        let other = issue("KAN-8", "1", 1);
+
+        let matches = |query: &str| TextFilter::new(query).unwrap().matches(&export);
+        assert!(matches("kan-7"));
+        assert!(matches("exp csv"), "words match anywhere");
+        assert!(matches("expcsv"), "fuzzy");
+        assert!(matches("BILLING"));
+        assert!(matches("ada"));
+        assert!(!matches("refund"));
+        assert!(!TextFilter::new("exp csv").unwrap().matches(&other));
+        assert!(TextFilter::new("  ").is_none());
+    }
 
     fn assigned(account: Option<&str>) -> Issue {
         let mut issue = issue("A-1", "1", 0);

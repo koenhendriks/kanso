@@ -9,7 +9,7 @@ use super::textarea::TextArea;
 use crate::claude::Intent;
 use crate::claude::task::Task;
 use crate::config::RepoConfig;
-use crate::domain::filter::is_mine;
+use crate::domain::filter::{TextFilter, is_mine};
 use crate::domain::link::link;
 use crate::domain::markdown::{ImageRef, images_in};
 use crate::domain::mr::{FailedJob, ReviewThread};
@@ -93,6 +93,27 @@ pub struct PendingMove {
     pub from: Status,
     pub to: Status,
     pub since: std::time::Instant,
+}
+
+/// The board's `/` filter.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum BoardFilter {
+    #[default]
+    Off,
+    /// The query being typed; the board filters as it is typed.
+    Typing(TextField),
+    /// A query kept with Enter; Esc on the board clears it.
+    Applied(String),
+}
+
+impl BoardFilter {
+    pub fn query(&self) -> &str {
+        match self {
+            Self::Off => "",
+            Self::Typing(input) => input.0.value(),
+            Self::Applied(query) => query,
+        }
+    }
 }
 
 /// Which neighbouring board column `H` and `L` move a ticket to.
@@ -214,6 +235,8 @@ impl View {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Board,
+    /// Typing the board's `/` filter: keys go to the query.
+    Filter,
     Ticket(TicketPane),
     Mr(MrPane),
 }
@@ -728,6 +751,7 @@ pub struct State {
     pub lane_prefs: LanePrefs,
     pub board: BoardView,
     pub preview: bool,
+    pub filter: BoardFilter,
     /// The ticket detail, while it is open; `None` shows the board.
     pub detail: Option<TicketDetail>,
     /// Tickets that are not on the board, fetched when first opened.
@@ -769,6 +793,7 @@ impl State {
             lane_prefs: LanePrefs::default(),
             board: BoardView::default(),
             preview: false,
+            filter: BoardFilter::Off,
             detail: None,
             outside: HashMap::new(),
             sync: SyncStatus::default(),
@@ -806,6 +831,7 @@ impl State {
         match (self.view, &self.detail) {
             (View::MergeRequests, _) => Focus::Mr(self.gitlab.pane),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
+            (View::Board, None) if matches!(self.filter, BoardFilter::Typing(_)) => Focus::Filter,
             (View::Board, None) => Focus::Board,
         }
     }
@@ -1087,8 +1113,21 @@ impl State {
         };
         let visible =
             |issue: &Issue| !in_backlog(issue) && scope.matches(issue, me) && in_team_sprint(issue);
+        // Applies to every lane; `None` without a query.
+        let matching: Option<HashSet<&IssueKey>> =
+            TextFilter::new(self.filter.query()).map(|mut filter| {
+                self.issues
+                    .values()
+                    .filter(|issue| filter.matches(issue))
+                    .map(|issue| &issue.key)
+                    .collect()
+            });
         let group =
-            |keep: &dyn Fn(&Issue) -> bool| layout.group(self.issues.values().filter(|i| keep(i)));
+            |keep: &dyn Fn(&Issue) -> bool| {
+                layout.group(self.issues.values().filter(|i| {
+                    keep(i) && matching.as_ref().is_none_or(|keys| keys.contains(&i.key))
+                }))
+            };
         let lane = |kind, title: &str, collapsed| Lane {
             kind,
             title: title.to_owned(),

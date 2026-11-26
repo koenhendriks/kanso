@@ -188,6 +188,18 @@ mod tests {
     }
 
     #[test]
+    fn filtering_the_board() {
+        use crate::app::state::{BoardFilter, TextField};
+
+        let mut state = state();
+        state.filter = BoardFilter::Typing(TextField(tui_input::Input::new("kan-1".into())));
+        state.rebuild_board();
+        assert_snapshot!("filter_typing", render(&state, 90, 12));
+        state.filter = BoardFilter::Applied("kan-1".into());
+        assert_snapshot!("filter_applied", render(&state, 90, 12));
+    }
+
+    #[test]
     fn board_with_preview() {
         let mut state = state();
         state.preview = true;

@@ -1,13 +1,16 @@
+use std::collections::HashMap;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
 use super::cmd::Cmd;
 use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
-use std::collections::HashMap;
-
 use super::state::{
-    DetailState, Direction, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice,
-    PanelRow, PanelSection, ReviewItem, Selection, State, TicketPane, View,
+    BoardFilter, DetailState, Direction, Focus, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal,
+    Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection, State, TextField,
+    TicketPane, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -54,6 +57,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     .map(|action| launch::modal_key(state, action))
                     .unwrap_or_default();
             }
+            if state.focus() == Focus::Filter {
+                filter_key(state, key);
+                return vec![];
+            }
             match keymap::action(state.view, state.mode(), key) {
                 Some(action) => act(state, action),
                 None => vec![],
@@ -67,6 +74,13 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Prompt { .. })) {
                 launch::prompt_paste(state, &text);
+                state.dirty = true;
+            }
+            if state.modal.is_none()
+                && let BoardFilter::Typing(input) = &mut state.filter
+            {
+                crate::ui::input::paste(&mut input.0, &text);
+                state.rebuild_board();
                 state.dirty = true;
             }
             vec![]
@@ -312,6 +326,15 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (Mode::Board, Action::MoveMenu) => return menu::open(state, true),
         (Mode::Board, Action::StepLeft) => return menu::step(state, Direction::Previous),
         (Mode::Board, Action::StepRight) => return menu::step(state, Direction::Next),
+        (Mode::Board, Action::Filter) => {
+            let query = state.filter.query().to_owned();
+            state.filter = BoardFilter::Typing(TextField(tui_input::Input::new(query)));
+        }
+        // Esc first drops a kept filter, then the preview.
+        (Mode::Board, Action::Back) if state.filter != BoardFilter::Off => {
+            state.filter = BoardFilter::Off;
+            state.rebuild_board();
+        }
         (Mode::Board, Action::Back) => state.preview = false,
         (Mode::Board, Action::TogglePreview) => state.preview = !state.preview,
         (Mode::Board, Action::ToggleScope) => {
@@ -950,6 +973,38 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
         }
     }
     vec![]
+}
+
+/// Typing the `/` filter: the board follows every keystroke. Enter keeps
+/// the query (Esc on the board clears it later), Esc drops it now, and the
+/// arrow keys still move through the cards that match.
+fn filter_key(state: &mut State, key: KeyEvent) {
+    let BoardFilter::Typing(input) = &mut state.filter else {
+        return;
+    };
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    match key.code {
+        KeyCode::Esc => state.filter = BoardFilter::Off,
+        _ if ctrl_c => state.filter = BoardFilter::Off,
+        KeyCode::Enter => {
+            let query = input.0.value().trim().to_owned();
+            state.filter = if query.is_empty() {
+                BoardFilter::Off
+            } else {
+                BoardFilter::Applied(query)
+            };
+            return;
+        }
+        KeyCode::Up => return move_row(state, |row, _| row.saturating_sub(1)),
+        KeyCode::Down => return move_row(state, |row, last| (row + 1).min(last)),
+        _ => match crate::ui::input::request(key) {
+            Some(request) => {
+                input.0.handle(request);
+            }
+            None => return,
+        },
+    }
+    state.rebuild_board();
 }
 
 fn move_row(state: &mut State, f: impl Fn(usize, usize) -> usize) {
@@ -2460,6 +2515,47 @@ mod tests {
             "a sync keeps the details of merged ones"
         );
         assert!(!cmds.iter().any(|c| matches!(c, Cmd::FetchMrDetail(_))));
+    }
+
+    #[test]
+    fn slash_filters_the_board_as_you_type() {
+        let mut state = kan_board();
+        assert_eq!(state.visible_issue_count(), 3);
+        let type_text = |state: &mut State, text: &str| {
+            for c in text.chars() {
+                update(state, key(c));
+            }
+        };
+
+        update(&mut state, key('/'));
+        assert_eq!(state.focus(), Focus::Filter);
+        type_text(&mut state, "kan3");
+        assert_eq!(state.visible_issue_count(), 1, "fuzzy: kan3 finds KAN-3");
+        assert_eq!(selected(&state), Some("KAN-3"));
+        assert!(!state.quit, "q and friends are typed, not pressed");
+
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let esc = || Msg::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        update(&mut state, enter());
+        assert_eq!(state.filter, BoardFilter::Applied("kan3".into()));
+        assert_eq!(state.focus(), Focus::Board);
+        assert_eq!(state.visible_issue_count(), 1, "kept after Enter");
+
+        // `/` again edits the kept query; Esc while typing drops it.
+        update(&mut state, key('/'));
+        assert_eq!(state.filter.query(), "kan3");
+        update(&mut state, esc());
+        assert_eq!(state.filter, BoardFilter::Off);
+        assert_eq!(state.visible_issue_count(), 3);
+
+        // Esc on the board clears a kept filter before anything else.
+        update(&mut state, key('/'));
+        type_text(&mut state, "kan-1");
+        update(&mut state, enter());
+        state.preview = true;
+        update(&mut state, esc());
+        assert_eq!(state.filter, BoardFilter::Off);
+        assert!(state.preview, "the preview waits for the next Esc");
     }
 
     #[test]

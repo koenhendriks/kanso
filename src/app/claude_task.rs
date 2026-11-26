@@ -43,7 +43,8 @@ pub fn current(state: &State) -> Result<Task, String> {
                 None => ticket(state, key),
             }
         }
-        Focus::Board => {
+        // Keys go to the query while typing, so `c` is typed, not pressed.
+        Focus::Board | Focus::Filter => {
             let key = state.selected_key().ok_or("No ticket selected")?;
             ticket(state, key)
         }
