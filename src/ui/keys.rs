@@ -44,7 +44,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Ticket(TicketPane::Ticket) => &[
             ("j/k", "scroll"),
-            ("l", "threads"),
+            ("l", "sections"),
             ("a", "chat"),
             ("c/C", "claude"),
             ("w", "worktree"),
@@ -54,8 +54,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("?", "help"),
         ],
         Focus::Ticket(TicketPane::Picking { .. }) => &[
-            ("j/k", "pick"),
-            ("⏎", "open"),
+            ("j/k", "move"),
+            ("⏎", "fold/open"),
             ("c/C", "claude"),
             ("o", "browser"),
             ("h", "back"),

@@ -514,7 +514,7 @@ fn image_line(
 }
 
 /// `▾ Open threads 3`: folded sections point right, unfolded ones down.
-fn section_header(
+pub(super) fn section_header(
     title: &str,
     count: Option<usize>,
     folded: bool,

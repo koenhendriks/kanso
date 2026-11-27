@@ -12,7 +12,7 @@ use super::settings;
 use super::state::{
     BoardFilter, DetailState, Direction, Focus, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal,
     Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection, SettingsFocus, State,
-    TextField, TicketPane, View,
+    TextField, TicketPane, TicketRow, View,
 };
 use crate::claude::Intent;
 use crate::domain::Scope;
@@ -881,31 +881,40 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
     );
     let current = state.detail.as_ref()?.pane;
     let (pane, fetch) = match current {
+        // Onto the first review thread or failed job, or the first section.
         TicketPane::Ticket if matches!(action, Action::Right | Action::Open) => {
-            if !state.ticket_items(&key).is_empty() {
-                (TicketPane::Picking { cursor: 0 }, None)
-            } else {
-                let loading = state
-                    .linked_mrs(&key)
-                    .iter()
-                    .any(|mr| matches!(state.gitlab.detail(&mr.id), Some(DetailState::Loading)));
-                state.notice = Some(Notice::info(if loading {
-                    "Review threads are still loading"
-                } else {
-                    "This ticket's merge requests have no open threads or failed jobs"
-                }));
-                (TicketPane::Ticket, None)
-            }
+            let rows = state.ticket_rows(&key);
+            let cursor = rows
+                .iter()
+                .position(|row| matches!(row, TicketRow::Item(_)))
+                .unwrap_or(0);
+            (TicketPane::Picking { cursor }, None)
         }
         TicketPane::Picking { cursor } if navigation => {
-            let items = state.ticket_items(&key);
-            picking_step(&items, &state.gitlab.job_logs, cursor, action)
+            let rows = state.ticket_rows(&key);
+            match (rows.get(cursor), action) {
+                (Some(TicketRow::Section(section)), Action::Right | Action::Open) => {
+                    state.ticket_folds.toggle(*section);
+                    (TicketPane::Picking { cursor }, None)
+                }
+                _ => {
+                    let items = state.ticket_items(&key);
+                    picking_step(&rows, &items, &state.gitlab.job_logs, cursor, action)
+                }
+            }
         }
         TicketPane::Item(view) if navigation => {
             let items = state.ticket_items(&key);
             let pane = match item_step(&items, &state.gitlab.job_logs, view, action) {
                 ItemStep::Stay(view) => TicketPane::Item(view),
-                ItemStep::Back(index) => TicketPane::Picking { cursor: index },
+                ItemStep::Back(index) => {
+                    let rows = state.ticket_rows(&key);
+                    let cursor = rows
+                        .iter()
+                        .position(|row| *row == TicketRow::Item(index))
+                        .unwrap_or(0);
+                    TicketPane::Picking { cursor }
+                }
                 ItemStep::Gone => TicketPane::Ticket,
             };
             (pane, None)
@@ -918,14 +927,15 @@ fn detail_threads(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
     Some(fetch_job_log(state, fetch))
 }
 
-/// Picking one of the ticket's review items.
+/// Moving over the ticket detail's rows, or opening a review item.
 fn picking_step(
+    rows: &[TicketRow],
     items: &[ReviewItem],
     logs: &HashMap<u64, Loadable<Vec<String>>>,
     cursor: usize,
     action: Action,
 ) -> (TicketPane, Option<(String, u64)>) {
-    let Some(last) = items.len().checked_sub(1) else {
+    let Some(last) = rows.len().checked_sub(1) else {
         return (TicketPane::Ticket, None);
     };
     let cursor = match action {
@@ -934,7 +944,11 @@ fn picking_step(
         Action::Top => 0,
         Action::Bottom => last,
         Action::Right | Action::Open => {
-            return match open_item(items, logs, cursor.min(last)) {
+            let opened = match rows.get(cursor.min(last)) {
+                Some(TicketRow::Item(index)) => open_item(items, logs, *index),
+                _ => None,
+            };
+            return match opened {
                 Some((view, fetch)) => (TicketPane::Item(view), fetch),
                 None => (TicketPane::Picking { cursor }, None),
             };
@@ -2541,15 +2555,10 @@ mod tests {
         update(&mut state, key('l'));
         assert_eq!(
             ticket_pane(&state),
-            TicketPane::Ticket,
-            "nothing to pick while loading"
+            TicketPane::Picking { cursor: 0 },
+            "while the threads load, onto the Merge requests title"
         );
-        assert!(
-            state
-                .notice
-                .as_ref()
-                .is_some_and(|n| n.text.contains("loading"))
-        );
+        update(&mut state, key('h'));
 
         let id = MrId::new("group/api", 4);
         let updated = state.gitlab.mrs[&id].updated_at;
@@ -2573,7 +2582,11 @@ mod tests {
         );
 
         update(&mut state, key('l'));
-        assert_eq!(ticket_pane(&state), TicketPane::Picking { cursor: 0 });
+        assert_eq!(
+            ticket_pane(&state),
+            TicketPane::Picking { cursor: 1 },
+            "onto the first thread, under the Merge requests title"
+        );
         update(&mut state, key('j'));
         update(&mut state, enter());
         assert_eq!(
@@ -2593,9 +2606,33 @@ mod tests {
         update(&mut state, key('h'));
         assert_eq!(
             ticket_pane(&state),
-            TicketPane::Picking { cursor: 1 },
+            TicketPane::Picking { cursor: 2 },
             "back on the thread it came from"
         );
+
+        // Enter on a section title folds it; its threads leave the rows.
+        use crate::app::state::{TicketRow, TicketSection};
+        let key_1 = IssueKey::from("KAN-1");
+        update(&mut state, key('g'));
+        update(&mut state, enter());
+        assert!(state.ticket_folds.merge_requests);
+        assert_eq!(
+            state.ticket_rows(&key_1)[..2],
+            [
+                TicketRow::Section(TicketSection::MergeRequests),
+                TicketRow::Section(TicketSection::Description)
+            ]
+        );
+        update(&mut state, key('j'));
+        update(&mut state, enter());
+        assert!(state.ticket_folds.description);
+        assert_eq!(ticket_pane(&state), TicketPane::Picking { cursor: 1 });
+        update(&mut state, enter());
+        update(&mut state, key('k'));
+        update(&mut state, enter());
+        assert_eq!(state.ticket_folds, Default::default(), "all unfolded again");
+        assert_eq!(state.ticket_rows(&key_1)[1], TicketRow::Item(0));
+
         update(&mut state, key('h'));
         assert_eq!(ticket_pane(&state), TicketPane::Ticket);
         assert_eq!(state.mode(), Mode::Detail);

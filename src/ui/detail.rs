@@ -8,7 +8,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme, thread};
-use crate::app::state::{DetailState, ItemView, Loadable, ReviewItem, TicketPane};
+use crate::app::state::{
+    DetailState, ItemView, Loadable, ReviewItem, TicketFolds, TicketPane, TicketRow, TicketSection,
+};
 use crate::domain::{Comments, Issue, MergeRequest, MrState};
 
 /// A ticket's merge request with its review detail, when loaded.
@@ -20,6 +22,7 @@ pub struct Ticket<'a> {
     pub mrs: &'a [LinkedMr<'a>],
     /// `None` where they are not loaded, as in the board's preview.
     pub comments: Option<&'a Loadable<Comments>>,
+    pub folds: TicketFolds,
 }
 
 /// `focused` is the full detail view (with `pane` for thread navigation);
@@ -36,6 +39,7 @@ pub fn render(
         issue,
         mrs,
         comments,
+        folds,
     } = ticket;
     let pane = if focused { pane } else { TicketPane::Ticket };
     let items = open_items(mrs);
@@ -68,10 +72,13 @@ pub fn render(
         }
         _ => {}
     }
+    // The row the cursor is on, counted as `TicketFolds::rows` does.
+    let rows = folds.rows(!mrs.is_empty(), items.len(), comments.is_some());
     let picking = match pane {
-        TicketPane::Picking { cursor } => Some(cursor),
+        TicketPane::Picking { cursor } => rows.get(cursor).copied(),
         _ => None,
     };
+    let on = |section| picking == Some(TicketRow::Section(section));
 
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -93,11 +100,9 @@ pub fn render(
         );
     if focused {
         let hints = if picking.is_some() {
-            " j/k thread · ⏎ open · h back "
-        } else if !items.is_empty() {
-            " esc back · j/k scroll · l threads · c claude · o browser "
+            " j/k move · ⏎ fold/open · h back "
         } else {
-            " esc back · j/k scroll · c claude · w worktree · o browser "
+            " esc back · j/k scroll · l sections · c claude · o browser "
         };
         block = block.title_bottom(Line::styled(hints, theme::muted()).right_aligned());
     }
@@ -136,23 +141,82 @@ pub fn render(
     }
     lines.push(Line::default());
 
+    let accent = theme::current().accent;
+    // Lines under a section title keep the same margin as in the Merge
+    // requests view; wrapped rows stay inside it.
+    let indented = inner.width.saturating_sub(2);
     let mut picked = None;
-    if !mrs.is_empty() {
+    let header = |lines: &mut Vec<Line<'static>>,
+                  picked: &mut Option<Range<usize>>,
+                  section,
+                  title: &str,
+                  count| {
+        let selected = on(section);
+        if selected {
+            *picked = Some(lines.len()..lines.len() + 1);
+        }
+        let folded = folds.folded(section);
+        lines.push(super::merge_requests::section_header(
+            title, count, folded, selected, accent,
+        ));
+        !folded
+    };
+    if !mrs.is_empty()
+        && header(
+            &mut lines,
+            &mut picked,
+            TicketSection::MergeRequests,
+            "Merge requests",
+            Some(mrs.len()),
+        )
+    {
         let offset = lines.len();
-        let (mr_lines, selected) = merge_request_lines(mrs, focused, picking);
-        picked = selected.map(|range| range.start + offset..range.end + offset);
+        let item = match picking {
+            Some(TicketRow::Item(index)) => Some(index),
+            _ => None,
+        };
+        let (mr_lines, selected) = merge_request_lines(mrs, focused, item);
+        if let Some(range) = selected {
+            picked = Some(range.start + offset..range.end + offset);
+        }
         lines.extend(mr_lines);
+    }
+    if !mrs.is_empty() {
         lines.push(Line::default());
     }
 
-    if issue.description_md.trim().is_empty() {
-        lines.push(Line::styled("No description.", theme::muted()));
-    } else {
-        lines.extend(thread::markdown(&issue.description_md, inner.width));
+    if header(
+        &mut lines,
+        &mut picked,
+        TicketSection::Description,
+        "Description",
+        None,
+    ) {
+        if issue.description_md.trim().is_empty() {
+            lines.push(Line::styled("  No description.", theme::muted()));
+        } else {
+            lines.extend(thread::wrap_indented(
+                thread::markdown(&issue.description_md, indented),
+                inner.width,
+                "  ",
+            ));
+        }
     }
     if let Some(comments) = comments {
         lines.push(Line::default());
-        lines.extend(comment_lines(comments, inner.width));
+        let count = match comments {
+            Loadable::Ready(comments) => Some(comments.total.max(comments.latest.len())),
+            _ => None,
+        };
+        if header(
+            &mut lines,
+            &mut picked,
+            TicketSection::Comments,
+            "Comments",
+            count,
+        ) {
+            lines.extend(comment_lines(comments, inner.width));
+        }
     }
 
     // While picking a thread, follow the selection instead of the scroll.
@@ -166,40 +230,35 @@ pub fn render(
     );
 }
 
-/// The ticket's latest comments as a conversation, newest at the bottom.
+/// The ticket's latest comments as a conversation, newest at the bottom,
+/// under the Comments title.
 fn comment_lines(comments: &Loadable<Comments>, width: u16) -> Vec<Line<'static>> {
-    let heading = |count: String| {
-        Line::from(vec![
-            Span::styled("Comments", theme::bold().fg(theme::accent())),
-            Span::styled(count, theme::muted()),
-        ])
-    };
     match comments {
-        Loadable::Loading => vec![
-            heading(String::new()),
-            Line::styled("  Loading the comments…", theme::muted()),
-        ],
-        Loadable::Failed(error) => vec![
-            heading(String::new()),
-            Line::styled(
-                format!("  Could not load the comments: {error}"),
-                Style::new().fg(theme::error()),
-            ),
-        ],
+        Loadable::Loading => vec![Line::styled("  Loading the comments…", theme::muted())],
+        Loadable::Failed(error) => vec![Line::styled(
+            format!("  Could not load the comments: {error}"),
+            Style::new().fg(theme::error()),
+        )],
         Loadable::Ready(comments) if comments.latest.is_empty() => {
-            vec![Line::styled("No comments.", theme::muted())]
+            vec![Line::styled("  No comments.", theme::muted())]
         }
         Loadable::Ready(comments) => {
+            let mut lines = Vec::new();
             let shown = comments.latest.len();
-            let count = if comments.total > shown {
-                format!(" {} · the latest {shown}", comments.total)
-            } else {
-                format!(" {shown}")
-            };
-            let mut lines = vec![heading(count)];
-            for comment in &comments.latest {
-                lines.push(Line::default());
-                let mut head = vec![Span::styled(comment.author.clone(), theme::bold())];
+            if comments.total > shown {
+                lines.push(Line::styled(
+                    format!("  The latest {shown}"),
+                    theme::muted(),
+                ));
+            }
+            for (index, comment) in comments.latest.iter().enumerate() {
+                if index > 0 || comments.total > shown {
+                    lines.push(Line::default());
+                }
+                let mut head = vec![
+                    Span::raw("  "),
+                    Span::styled(comment.author.clone(), theme::bold()),
+                ];
                 if let Some(at) = comment.created {
                     head.push(Span::styled(
                         format!("  {}", thread::format_time(at)),
@@ -208,9 +267,9 @@ fn comment_lines(comments: &Loadable<Comments>, width: u16) -> Vec<Line<'static>
                 }
                 lines.push(Line::from(head));
                 lines.extend(thread::wrap_indented(
-                    thread::markdown(&comment.body_md, width.saturating_sub(2)),
+                    thread::markdown(&comment.body_md, width.saturating_sub(4)),
                     width,
-                    "  ",
+                    "    ",
                 ));
             }
             lines
@@ -242,19 +301,17 @@ fn open_items<'a>(mrs: &[LinkedMr<'a>]) -> Vec<ReviewItem<'a>> {
         .collect()
 }
 
-/// Threads and failed jobs are only listed in the full detail view; the
-/// preview pane keeps to one status line per merge request. Returns the
-/// lines and, while picking, the range of the selected thread.
+/// Under the Merge requests title. Threads and failed jobs are only listed
+/// in the full detail view; the preview pane keeps to one status line per
+/// merge request. Returns the lines and, while picking, the range of the
+/// selected thread.
 fn merge_request_lines(
     mrs: &[LinkedMr],
     full: bool,
     picking: Option<usize>,
 ) -> (Vec<Line<'static>>, Option<Range<usize>>) {
     let current = theme::current();
-    let mut lines = vec![Line::styled(
-        "Merge requests",
-        theme::bold().fg(current.accent),
-    )];
+    let mut lines = Vec::new();
     let mut picked = None;
     let mut thread_index = 0;
     for (mr, detail) in mrs {

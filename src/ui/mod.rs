@@ -113,6 +113,7 @@ fn board_view(
                     issue,
                     mrs: &mrs,
                     comments: state.comments.get(&issue.key).map(|(_, c)| c),
+                    folds: state.ticket_folds,
                 },
                 (open.scroll, open.pane),
                 true,
@@ -135,6 +136,7 @@ fn board_view(
                             issue,
                             mrs: &linked,
                             comments: None,
+                            folds: state.ticket_folds,
                         },
                         (0, crate::app::state::TicketPane::Ticket),
                         false,
@@ -695,7 +697,7 @@ mod tests {
     fn ticket_detail_picks_and_opens_threads() {
         let mut state = with_merge_requests(state());
         state.open_detail(None);
-        state.detail.as_mut().unwrap().pane = crate::app::state::TicketPane::Picking { cursor: 0 };
+        state.detail.as_mut().unwrap().pane = crate::app::state::TicketPane::Picking { cursor: 1 };
         assert_snapshot!("ticket_detail_picking_a_thread", render(&state, 90, 22));
         state.detail.as_mut().unwrap().pane =
             crate::app::state::TicketPane::Item(crate::app::state::ItemView::Thread {

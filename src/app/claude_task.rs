@@ -3,7 +3,9 @@
 //! Every `Focus` is covered by `current`: a new screen gets a branch here,
 //! and a new kind of work gets its own prompt file (see `claude::prompt`).
 
-use super::state::{DetailState, Focus, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane};
+use super::state::{
+    DetailState, Focus, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane, TicketRow,
+};
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{JobLog, Subject, Task};
 use crate::domain::link::ticket_keys;
@@ -32,7 +34,10 @@ pub fn current(state: &State) -> Result<Task, String> {
             let key = state.selected_key().ok_or("No ticket selected")?;
             let items = state.ticket_items(key);
             let item = match pane {
-                TicketPane::Picking { cursor } => items.get(cursor).copied(),
+                TicketPane::Picking { cursor } => match state.ticket_rows(key).get(cursor) {
+                    Some(TicketRow::Item(index)) => items.get(*index).copied(),
+                    _ => None,
+                },
                 TicketPane::Item(view) => items.get(view.index()).copied(),
                 TicketPane::Ticket | TicketPane::Chat => None,
             };

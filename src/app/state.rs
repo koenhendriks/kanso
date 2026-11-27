@@ -640,13 +640,75 @@ pub enum TicketPane {
     /// The ticket itself, scrolled with j/k.
     #[default]
     Ticket,
-    /// Picking one of the review threads and failed jobs of the ticket's
-    /// merge requests (`State::ticket_items`).
+    /// The cursor on row `cursor` of `State::ticket_rows`: a section title
+    /// (Enter folds it) or one of the review threads and failed jobs of the
+    /// ticket's merge requests (Enter opens it).
     Picking { cursor: usize },
     /// One of those opened; `index` points into `State::ticket_items`.
     Item(ItemView),
     /// The chat about the ticket; keys go to its input.
     Chat,
+}
+
+/// A foldable section of the ticket detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketSection {
+    MergeRequests,
+    Description,
+    Comments,
+}
+
+/// A row the cursor can be on in the ticket detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketRow {
+    Section(TicketSection),
+    /// An index into `State::ticket_items`.
+    Item(usize),
+}
+
+/// Folded ticket detail sections, the same for every ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TicketFolds {
+    pub merge_requests: bool,
+    pub description: bool,
+    pub comments: bool,
+}
+
+impl TicketFolds {
+    pub fn folded(&self, section: TicketSection) -> bool {
+        match section {
+            TicketSection::MergeRequests => self.merge_requests,
+            TicketSection::Description => self.description,
+            TicketSection::Comments => self.comments,
+        }
+    }
+
+    pub fn toggle(&mut self, section: TicketSection) {
+        let folded = match section {
+            TicketSection::MergeRequests => &mut self.merge_requests,
+            TicketSection::Description => &mut self.description,
+            TicketSection::Comments => &mut self.comments,
+        };
+        *folded = !*folded;
+    }
+
+    /// The detail's rows in display order: the merge requests (when there
+    /// are any) with their `items` review threads and failed jobs, the
+    /// description, and the comments (when they are fetched).
+    pub fn rows(&self, has_mrs: bool, items: usize, has_comments: bool) -> Vec<TicketRow> {
+        let mut rows = Vec::new();
+        if has_mrs {
+            rows.push(TicketRow::Section(TicketSection::MergeRequests));
+            if !self.merge_requests {
+                rows.extend((0..items).map(TicketRow::Item));
+            }
+        }
+        rows.push(TicketRow::Section(TicketSection::Description));
+        if has_comments {
+            rows.push(TicketRow::Section(TicketSection::Comments));
+        }
+        rows
+    }
 }
 
 /// A review thread or failed job opened in full, in the Merge requests view
@@ -1112,6 +1174,7 @@ pub struct State {
     /// Read from the config file each time the screen opens without
     /// unsaved changes.
     pub settings: Loadable<SettingsView>,
+    pub ticket_folds: TicketFolds,
     pub keymap: super::keymap::Keymap,
     pub spinner: usize,
     pub dirty: bool,
@@ -1154,6 +1217,7 @@ impl State {
             queued_step: None,
             armed: Armed::default(),
             settings: Loadable::Loading,
+            ticket_folds: TicketFolds::default(),
             keymap: Default::default(),
             spinner: 0,
             dirty: true,
@@ -1426,6 +1490,15 @@ impl State {
             .into_iter()
             .flat_map(|mr| self.gitlab.items(mr))
             .collect()
+    }
+
+    /// See `TicketFolds::rows`.
+    pub fn ticket_rows(&self, key: &IssueKey) -> Vec<TicketRow> {
+        self.ticket_folds.rows(
+            !self.linked_mrs(key).is_empty(),
+            self.ticket_items(key).len(),
+            self.comments.contains_key(key),
+        )
     }
 
     pub fn linked_mrs(&self, key: &IssueKey) -> Vec<&MergeRequest> {
