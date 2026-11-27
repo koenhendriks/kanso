@@ -236,10 +236,10 @@ fn my_merge_requests(state: &State) -> Vec<Item> {
         }
     }
     let order = |reason: &Reason| match reason {
-        Reason::AwaitingReply { .. } => 0,
-        Reason::PipelineFailed => 1,
-        Reason::Conflicts => 2,
-        Reason::OpenThreads { .. } => 3,
+        Reason::PipelineFailed => 0,
+        Reason::AwaitingReply { .. } => 1,
+        Reason::OpenThreads { .. } => 2,
+        Reason::Conflicts => 3,
         Reason::ReadyToMerge => 4,
         _ => 5,
     };
@@ -307,22 +307,65 @@ fn tickets(state: &State) -> Vec<Item> {
         .collect()
 }
 
-/// The row of the selected item: the one with the remembered id, or the
-/// remembered row when that item is gone.
-pub fn cursor(state: &State, items: &[Item]) -> Option<usize> {
-    if items.is_empty() {
+/// One ticket or merge request on the dashboard, with every reason it is
+/// there for in its section: what the cursor moves over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub section: Section,
+    pub subject: Subject,
+    /// In the order the section lists them, the most pressing first.
+    pub reasons: Vec<Reason>,
+}
+
+impl Entry {
+    /// The same for as long as the entry stays on the dashboard, whatever
+    /// its reasons become.
+    pub fn id(&self) -> String {
+        let subject = match &self.subject {
+            Subject::Ticket(key) => key.0.as_str(),
+            Subject::Mr(id) => id.0.as_str(),
+        };
+        format!("{:?}:{subject}", self.section)
+    }
+}
+
+/// `items` with the reasons of one subject in a section put together,
+/// where its first reason puts it.
+pub fn entries(state: &State) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    for item in items(state) {
+        let section = item.reason.section();
+        match entries
+            .iter_mut()
+            .find(|e| e.section == section && e.subject == item.subject)
+        {
+            Some(entry) => entry.reasons.push(item.reason),
+            None => entries.push(Entry {
+                section,
+                subject: item.subject,
+                reasons: vec![item.reason],
+            }),
+        }
+    }
+    entries
+}
+
+/// The row of the selected entry: the one with the remembered id, or the
+/// remembered row when that entry is gone.
+pub fn cursor(state: &State, entries: &[Entry]) -> Option<usize> {
+    if entries.is_empty() {
         return None;
     }
     let view = &state.dashboard;
     view.selected
         .as_ref()
-        .and_then(|id| items.iter().position(|item| item.id() == *id))
-        .or(Some(view.row.min(items.len() - 1)))
+        .and_then(|id| entries.iter().position(|entry| entry.id() == *id))
+        .or(Some(view.row.min(entries.len() - 1)))
 }
 
-pub fn selected(state: &State) -> Option<Item> {
-    let items = items(state);
-    cursor(state, &items).map(|row| items[row].clone())
+pub fn selected(state: &State) -> Option<Entry> {
+    let entries = entries(state);
+    cursor(state, &entries).map(|row| entries[row].clone())
 }
 
 /// Shown: the details that tell which threads wait for me are fetched.
@@ -353,7 +396,7 @@ pub fn fetch_details(state: &mut State) -> Vec<Cmd> {
 }
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
-    let items = items(state);
+    let items = entries(state);
     let Some(row) = cursor(state, &items) else {
         return match action {
             Action::Quit => {
@@ -393,17 +436,15 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 
 /// `⏎`: a merge request in the Merge requests view, a ticket in its detail
 /// on the board, and a finished Claude session in its tmux window.
-fn open(state: &mut State, item: &Item) -> Vec<Cmd> {
-    match (&item.reason, &item.subject) {
-        (Reason::ClaudeDone { .. }, Subject::Ticket(key)) => {
-            match claude_task::ticket(state, key) {
-                Ok(task) => launch::choose_repo(state, task, Intent::Claude { resume: true }),
-                Err(message) => {
-                    state.notice = Some(Notice::info(message));
-                    vec![]
-                }
+fn open(state: &mut State, entry: &Entry) -> Vec<Cmd> {
+    match (entry.section, &entry.subject) {
+        (Section::Claude, Subject::Ticket(key)) => match claude_task::ticket(state, key) {
+            Ok(task) => launch::choose_repo(state, task, Intent::Claude { resume: true }),
+            Err(message) => {
+                state.notice = Some(Notice::info(message));
+                vec![]
             }
-        }
+        },
         (_, Subject::Mr(id)) => super::update::open_mr(state, id),
         (_, Subject::Ticket(key)) => super::update::open_ticket(state, key),
     }

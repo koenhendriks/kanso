@@ -1,16 +1,18 @@
 ---
 source: src/ui/mod.rs
-expression: "render(&state, 100, 14)"
+expression: "render(&state, 100, 16)"
 ---
 " kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                   Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────"
 "  Your merge requests 2                                                                             "
-"    !2         pipeline failed           Export invoices  group/api                                 "
+"    !2                                   Export invoices  group/api                                 "
+"               pipeline failed                                                                      "
+"               1 open thread                                                                        "
+"               has conflicts                                                                        "
 "  ▸ !3         approved, ready to merge  Fix rounding  group/api                                    "
 "                                                                                                    "
 "  Reviews 1                                                                                         "
 "    !6         waiting for your review   Add logging  group/api  by Bob                             "
-"                                                                                                    "
 "                                                                                                    "
 "                                                                                                    "
 "                                                                                                    "

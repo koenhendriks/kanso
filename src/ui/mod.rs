@@ -306,6 +306,8 @@ mod tests {
         let mut state = state();
         let mut red = mr(2, "KAN-1-export", "Export invoices");
         red.pipeline = Some(PipelineStatus::Failed);
+        red.conflicts = true;
+        red.unresolved_threads = 1;
         let mut green = mr(3, "fix", "Fix rounding");
         green.approved = true;
         green.approvals_left = 0;
@@ -333,7 +335,7 @@ mod tests {
         );
         state.view = View::Dashboard;
         state.dashboard.row = 1;
-        assert_snapshot!(render(&state, 100, 14));
+        assert_snapshot!(render(&state, 100, 16));
     }
 
     #[test]

@@ -2051,8 +2051,16 @@ mod tests {
             },
         );
         let items = crate::app::dashboard::items(&state);
-        assert_eq!(items[1].id(), "awaiting_reply:group/api!1");
-        assert_eq!(items[1].reason.text(), "a thread waits for your reply");
+        let reply = items
+            .iter()
+            .find(|item| item.id() == "awaiting_reply:group/api!1")
+            .expect("the thread waiting for me");
+        assert_eq!(reply.reason.text(), "a thread waits for your reply");
+        assert!(
+            !items
+                .iter()
+                .any(|item| item.id() == "open_threads:group/api!1")
+        );
     }
 
     #[test]
@@ -2087,7 +2095,7 @@ mod tests {
 
         update(&mut state, alt('1'));
         while crate::app::dashboard::selected(&state).map(|i| i.id())
-            != Some("review_asked:group/api!6".into())
+            != Some("Reviews:group/api!6".into())
         {
             update(&mut state, key('j'));
         }
@@ -2102,13 +2110,57 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_request_with_several_reasons_is_one_entry() {
+        use crate::app::dashboard::{Reason, entries};
+        use crate::domain::PipelineStatus;
+
+        let mut state = dashboard_state();
+        let mut mrs: Vec<_> = state.gitlab.mrs.values().cloned().collect();
+        let red = mrs.iter_mut().find(|mr| mr.iid == 2).unwrap();
+        red.conflicts = true;
+        red.unresolved_threads = 1;
+        red.pipeline = Some(PipelineStatus::Failed);
+        update(&mut state, gitlab_snapshot(mrs));
+
+        let all = entries(&state);
+        let red: Vec<_> = all
+            .iter()
+            .filter(|e| e.id() == "MyMrs:group/api!2")
+            .collect();
+        assert_eq!(red.len(), 1, "one entry for the merge request");
+        assert_eq!(
+            red[0].reasons,
+            [
+                Reason::PipelineFailed,
+                Reason::OpenThreads { threads: 1 },
+                Reason::Conflicts
+            ]
+        );
+        assert_eq!(
+            all[0].id(),
+            "MyMrs:group/api!2",
+            "its first reason puts it first"
+        );
+
+        // The cursor moves from merge request to merge request.
+        update(&mut state, alt('1'));
+        update(&mut state, key('j'));
+        assert_eq!(
+            crate::app::dashboard::selected(&state)
+                .map(|e| e.id())
+                .as_deref(),
+            Some("MyMrs:group/api!1")
+        );
+    }
+
+    #[test]
     fn the_dashboard_keeps_its_selection_when_items_come_and_go() {
         let mut state = dashboard_state();
         update(&mut state, alt('1'));
         update(&mut state, key('j'));
         update(&mut state, key('j'));
         let before = crate::app::dashboard::selected(&state).map(|i| i.id());
-        assert_eq!(before.as_deref(), Some("ready_to_merge:group/api!3"));
+        assert_eq!(before.as_deref(), Some("MyMrs:group/api!3"));
 
         with_claude_in_tmux(&mut state, "KAN-3");
         claude_waiting(&mut state, "KAN-3", 100);

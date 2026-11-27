@@ -343,7 +343,7 @@ pub enum Focus {
 /// what its notifications compare with.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DashboardView {
-    /// The id (`dashboard::Item::id`) of the selected item.
+    /// The id (`dashboard::Entry::id`) of the selected entry.
     pub selected: Option<String>,
     /// Its row, for when that item is gone.
     pub row: usize,

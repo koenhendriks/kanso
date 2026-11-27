@@ -5,15 +5,17 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::{theme, thread};
-use crate::app::dashboard::{self, Item, Reason, Section, Subject};
+use crate::app::dashboard::{self, Entry, Reason, Section, Subject};
 use crate::app::state::State;
 
 /// Width of the ticket key or merge request reference column.
 const LABEL: usize = 11;
+/// The marker in front of the label.
+const MARKER: usize = 3;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
-    let items = dashboard::items(state);
-    if items.is_empty() {
+    let entries = dashboard::entries(state);
+    if entries.is_empty() {
         let waiting = !state.armed.jira && state.sync.last_ok.is_none();
         let text = if waiting {
             "Loading what needs you…"
@@ -22,28 +24,31 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         };
         return message(frame, area, text);
     }
-    let cursor = dashboard::cursor(state, &items);
+    let cursor = dashboard::cursor(state, &entries);
     // The titles start in one column, after the longest reason.
-    let width = items
+    let width = entries
         .iter()
-        .map(|item| reason(item).chars().count())
+        .flat_map(|entry| &entry.reasons)
+        .map(|reason| text(reason).chars().count())
         .max()
         .unwrap_or(0);
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
     let mut lines: Vec<Line> = Vec::new();
     let mut selected_line = 0;
     let mut section: Option<Section> = None;
-    for (index, item) in items.iter().enumerate() {
-        let this = item.reason.section();
-        if section != Some(this) {
-            section = Some(this);
+    for (index, entry) in entries.iter().enumerate() {
+        if section != Some(entry.section) {
+            section = Some(entry.section);
             if !lines.is_empty() {
                 lines.push(Line::default());
             }
-            let count = items.iter().filter(|i| i.reason.section() == this).count();
+            let count = entries
+                .iter()
+                .filter(|e| e.section == entry.section)
+                .count();
             lines.push(Line::from(vec![
                 Span::styled(
-                    format!(" {} ", this.title()),
+                    format!(" {} ", entry.section.title()),
                     theme::bold().fg(theme::accent()),
                 ),
                 Span::styled(count.to_string(), theme::muted()),
@@ -53,7 +58,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         if selected {
             selected_line = lines.len();
         }
-        lines.push(row(state, item, selected, width));
+        lines.extend(rows(state, entry, selected, width));
     }
     let height = usize::from(area.height);
     let offset = selected_line.saturating_sub(height.saturating_sub(2));
@@ -61,24 +66,36 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
 }
 
 /// The reason, with the time a Claude session finished.
-fn reason(item: &Item) -> String {
-    match &item.reason {
+fn text(reason: &Reason) -> String {
+    match reason {
         Reason::ClaudeDone { since: Some(at) } => {
-            format!("{} at {}", item.reason.text(), thread::format_time(*at))
+            format!("{} at {}", reason.text(), thread::format_time(*at))
         }
-        _ => item.reason.text(),
+        _ => reason.text(),
     }
 }
 
-fn row(state: &State, item: &Item, selected: bool, width: usize) -> Line<'static> {
+fn reason_style(reason: &Reason) -> Style {
     let current = theme::current();
+    match reason {
+        Reason::PipelineFailed | Reason::Conflicts => Style::new().fg(current.red),
+        Reason::ReadyToMerge | Reason::DraftReady | Reason::ClaudeDone { .. } => {
+            Style::new().fg(current.green)
+        }
+        _ => Style::new().fg(theme::accent()),
+    }
+}
+
+/// One line with its only reason; with several, the first line keeps
+/// the reason column empty and each reason gets a line under it.
+fn rows(state: &State, entry: &Entry, selected: bool, width: usize) -> Vec<Line<'static>> {
     let marker = if selected { " ▸ " } else { "   " };
     let strong = if selected {
         theme::bold().fg(theme::accent())
     } else {
         theme::bold()
     };
-    let (label, title, place) = match &item.subject {
+    let (label, title, place) = match &entry.subject {
         Subject::Ticket(key) => (
             key.0.clone(),
             state
@@ -91,27 +108,25 @@ fn row(state: &State, item: &Item, selected: bool, width: usize) -> Line<'static
             Some(mr) => (
                 mr.reference(),
                 mr.title.clone(),
-                Some(match &item.reason {
-                    Reason::ReviewAsked | Reason::TeamReview => {
-                        format!("{}  by {}", mr.project, mr.author.name)
-                    }
+                Some(match entry.section {
+                    Section::Reviews => format!("{}  by {}", mr.project, mr.author.name),
                     _ => mr.project.clone(),
                 }),
             ),
             None => (id.0.clone(), String::new(), None),
         },
     };
-    let reason_style = match &item.reason {
-        Reason::PipelineFailed | Reason::Conflicts => Style::new().fg(current.red),
-        Reason::ReadyToMerge | Reason::DraftReady | Reason::ClaudeDone { .. } => {
-            Style::new().fg(current.green)
-        }
-        _ => Style::new().fg(theme::accent()),
+    let (first, under) = match entry.reasons.as_slice() {
+        [only] => (
+            Span::styled(format!("{:<width$}", text(only)), reason_style(only)),
+            &[][..],
+        ),
+        all => (Span::raw(" ".repeat(width)), all),
     };
     let mut spans = vec![
         Span::styled(marker, strong),
         Span::styled(format!("{label:<LABEL$}"), strong),
-        Span::styled(format!("{:<width$}", reason(item)), reason_style),
+        first,
     ];
     if !title.is_empty() {
         spans.push(Span::raw(format!("  {title}")));
@@ -119,7 +134,15 @@ fn row(state: &State, item: &Item, selected: bool, width: usize) -> Line<'static
     if let Some(place) = place {
         spans.push(Span::styled(format!("  {place}"), theme::muted()));
     }
-    Line::from(spans)
+    let mut lines = vec![Line::from(spans)];
+    let indent = " ".repeat(MARKER + LABEL);
+    lines.extend(under.iter().map(|reason| {
+        Line::from(vec![
+            Span::raw(indent.clone()),
+            Span::styled(text(reason), reason_style(reason)),
+        ])
+    }));
+    lines
 }
 
 fn message(frame: &mut Frame, area: Rect, text: &str) {
