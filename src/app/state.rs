@@ -236,6 +236,11 @@ pub enum Modal {
     Launch(LaunchProgress),
     /// `?`: every key of the screen under it; any key closes it.
     Help,
+    /// A reply to the open review thread, being written (`r`).
+    Reply {
+        target: Box<super::thread::ThreadTarget>,
+        editor: TextArea,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

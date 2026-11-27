@@ -138,6 +138,25 @@ impl GitlabClient {
             .map_err(GitlabError::Network)
     }
 
+    /// A REST call that changes something, with a JSON body; only success
+    /// matters, not what GitLab answers with.
+    pub async fn rest_send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &Value,
+    ) -> Result<(), GitlabError> {
+        let response = self
+            .http
+            .request(method, format!("{}/api/v4{path}", self.host))
+            .bearer_auth(self.token.expose_secret())
+            .json(body)
+            .send()
+            .await
+            .map_err(GitlabError::Network)?;
+        Self::check(response).await.map(|_| ())
+    }
+
     /// Every call passes here, so this is where each one is logged; tokens
     /// travel in headers, never in the URL.
     async fn check(response: reqwest::Response) -> Result<reqwest::Response, GitlabError> {

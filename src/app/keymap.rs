@@ -53,6 +53,9 @@ pub enum Action {
     /// `[` / `]`: the view left or right of this one.
     PreviousView,
     NextView,
+    /// In an open review thread: write a reply (`r`) or resolve it (`x`).
+    Reply,
+    Resolve,
     /// Settings: back to the default value.
     Reset,
     /// Settings: write the changes to the config file.
@@ -98,6 +101,8 @@ impl Action {
         ("suspend", Action::Suspend),
         ("group_by_project", Action::GroupByProject),
         ("previous_view", Action::PreviousView),
+        ("reply", Action::Reply),
+        ("resolve", Action::Resolve),
         ("next_view", Action::NextView),
         ("by_person", Action::ByPerson),
         ("ticket", Action::GoToTicket),
@@ -246,6 +251,26 @@ impl Keymap {
             return Some(*action);
         }
         action(view, mode, key).filter(|action| !self.moved.contains_key(action))
+    }
+
+    /// The keys of an open review thread, which go before the screen's own
+    /// (`r` is refresh elsewhere).
+    pub fn thread_action(&self, key: KeyEvent) -> Option<Action> {
+        if let Some(action @ (Action::Reply | Action::Resolve)) = self.bound.get(&Chord::of(key)) {
+            return Some(*action);
+        }
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        }
+        let action = match key.code {
+            KeyCode::Char('r') => Action::Reply,
+            KeyCode::Char('x') => Action::Resolve,
+            _ => return None,
+        };
+        (!self.moved.contains_key(&action)).then_some(action)
     }
 
     /// The key `action` was moved to, if `[keys]` moved it.

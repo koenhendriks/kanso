@@ -3,7 +3,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::app::keymap::{self, Keymap};
+use crate::app::keymap::{self, Action, Keymap};
 use crate::app::state::{Focus, ItemView, Mode, MrPane, SettingsFocus, TicketPane, View};
 
 /// A key, or keys, and what it does there. An empty key is a hint without
@@ -73,6 +73,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Ticket(TicketPane::Item(item)) | Focus::Mr(MrPane::Item(item)) => match item {
             ItemView::Thread { .. } => &[
+                ("r", "reply"),
+                ("x", "resolve"),
                 ("j/k", "scroll"),
                 ("c/C", "claude"),
                 ("o", "browser"),
@@ -195,8 +197,19 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
         Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),
         Focus::Settings(SettingsFocus::List) => Some((View::Settings, Mode::Board)),
     };
+    let ascii = super::glyphs::ascii();
     list.iter()
-        .map(|(key, what)| (label(key, context, keymap), *what))
+        .map(|(key, what)| {
+            // A thread's own keys go before the screen's, so `r` there is
+            // reply and not the refresh the keymap would look it up as.
+            let shown = match *what {
+                "reply" => keymap.moved(Action::Reply).map(|c| c.label(ascii)),
+                "resolve" => keymap.moved(Action::Resolve).map(|c| c.label(ascii)),
+                _ => None,
+            };
+            let key = shown.unwrap_or_else(|| label(key, context, keymap));
+            (key, *what)
+        })
         .collect()
 }
 

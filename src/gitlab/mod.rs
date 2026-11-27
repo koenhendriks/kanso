@@ -69,7 +69,7 @@ query Detail($path: ID!, $iid: String!) {
       description
       discussions(first: 100) {
         nodes {
-          resolvable resolved
+          id resolvable resolved
           notes(first: 50) { nodes { body system createdAt author { username name } position { newPath newLine oldPath oldLine } } }
         }
       }
@@ -212,6 +212,43 @@ pub async fn fetch_merged(
     Ok((mrs, user.merged.page_info.has_next_page))
 }
 
+/// The REST path of a review thread: the project, the merge request and
+/// the discussion, by the id GraphQL gave it.
+fn discussion_path(project: &str, iid: u64, discussion: &str) -> String {
+    let project = project.replace('/', "%2F");
+    let id = discussion.rsplit('/').next().unwrap_or(discussion);
+    format!("/projects/{project}/merge_requests/{iid}/discussions/{id}")
+}
+
+/// Adds a reply to a review thread.
+pub async fn reply(
+    client: &GitlabClient,
+    (project, iid, discussion): (&str, u64, &str),
+    body: &str,
+) -> Result<(), GitlabError> {
+    client
+        .rest_send(
+            reqwest::Method::POST,
+            &format!("{}/notes", discussion_path(project, iid, discussion)),
+            &json!({ "body": body }),
+        )
+        .await
+}
+
+/// Marks a review thread resolved.
+pub async fn resolve(
+    client: &GitlabClient,
+    (project, iid, discussion): (&str, u64, &str),
+) -> Result<(), GitlabError> {
+    client
+        .rest_send(
+            reqwest::Method::PUT,
+            &discussion_path(project, iid, discussion),
+            &json!({ "resolved": true }),
+        )
+        .await
+}
+
 /// Lines kept from the end of a job's log.
 const JOB_LOG_LINES: usize = 400;
 
@@ -339,6 +376,7 @@ pub async fn fetch_detail(
                 })
                 .collect();
             Some(ReviewThread {
+                id: d.id,
                 author: author_name(first.author),
                 location: first.position.and_then(|p| {
                     let path = p.new_path.or(p.old_path)?;
@@ -477,6 +515,36 @@ pub fn project_from_remote(remote: &str, host: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn replies_and_resolves_a_thread_by_its_discussion() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let thread = "/api/v4/projects/group%2Fapi/merge_requests/482/discussions/6a9c1750b37d";
+        Mock::given(method("POST"))
+            .and(path(format!("{thread}/notes")))
+            .and(body_json(json!({"body": "Fixed in the next commit"})))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": 1})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(thread))
+            .and(body_json(json!({"resolved": true})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
+        let at = ("group/api", 482, "gid://gitlab/Discussion/6a9c1750b37d");
+        reply(&client, at, "Fixed in the next commit")
+            .await
+            .unwrap();
+        resolve(&client, at).await.unwrap();
+    }
 
     #[test]
     fn image_addresses_for_uploads_paths_and_full_urls() {

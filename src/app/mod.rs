@@ -9,6 +9,7 @@ pub mod msg;
 mod settings;
 pub mod state;
 pub mod textarea;
+pub mod thread;
 pub mod update;
 
 use std::collections::HashMap;

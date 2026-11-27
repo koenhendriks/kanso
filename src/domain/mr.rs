@@ -198,6 +198,8 @@ pub struct MrDetail {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewThread {
+    /// GitLab's id of the discussion, for replying to and resolving it.
+    pub id: String,
     /// Author and text of the comment that opened the thread.
     pub author: String,
     /// `path:line` for comments on the diff, `None` for general comments.

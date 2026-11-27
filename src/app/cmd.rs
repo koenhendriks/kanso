@@ -121,6 +121,12 @@ pub enum Cmd {
     TestSettings(Vec<(usize, Option<String>)>),
     /// The Jira boards the account these changes make can see.
     FetchBoards(Vec<(usize, Option<String>)>),
+    /// A reply to a review thread (`body`), or resolving it.
+    WriteThread {
+        target: Box<super::thread::ThreadTarget>,
+        write: super::thread::Write,
+        body: String,
+    },
     /// Puts `text` on the clipboard; `what` names it in the notice.
     Copy {
         text: String,
@@ -716,6 +722,40 @@ impl Executor {
                         Err(err) => Err(err),
                     };
                     let _ = tx.send(Msg::Settings(SettingsEvent::Boards(result)));
+                });
+            }
+            Cmd::WriteThread {
+                target,
+                write,
+                body,
+            } => {
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    use super::thread::Write;
+                    let request = Request::write(match write {
+                        Write::Reply => format!("reply to thread {}", target.label),
+                        Write::Resolve => format!("resolve thread {}", target.label),
+                    });
+                    let at = (
+                        target.project.as_str(),
+                        target.iid,
+                        target.discussion.as_str(),
+                    );
+                    let result = match (&gitlab, write) {
+                        (Some(client), Write::Reply) => gitlab::reply(client, at, &body)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        (Some(client), Write::Resolve) => {
+                            gitlab::resolve(client, at).await.map_err(|e| e.to_string())
+                        }
+                        (None, _) => Err(NO_GITLAB.to_owned()),
+                    };
+                    let result = request.finish(result);
+                    let _ = tx.send(Msg::ThreadWritten {
+                        target,
+                        write,
+                        result,
+                    });
                 });
             }
             Cmd::Copy { text, what } => {

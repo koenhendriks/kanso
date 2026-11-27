@@ -15,6 +15,7 @@ use super::state::{
     Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection, SettingsFocus, State,
     TextField, TicketPane, TicketRow, View,
 };
+use super::thread;
 use crate::claude::Intent;
 use crate::domain::Scope;
 use crate::domain::link::ticket_keys;
@@ -69,6 +70,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Prompt { .. })) {
                 return launch::prompt_key(state, key);
             }
+            if matches!(state.modal, Some(Modal::Reply { .. })) {
+                return thread::reply_key(state, key);
+            }
             if state.modal == Some(Modal::Help) {
                 state.modal = None;
                 return vec![];
@@ -96,6 +100,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             ) {
                 return chat::key(state, key);
             }
+            if thread::open(state).is_some()
+                && let Some(action) = state.keymap.thread_action(key)
+            {
+                return thread::act(state, action);
+            }
             // The merge request panel on the dashboard has the keys it has
             // in the Merge requests view.
             let view = if state.dashboard_panel_open() {
@@ -116,6 +125,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Prompt { .. })) {
                 launch::prompt_paste(state, &text);
+                state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::Reply { .. })) {
+                thread::reply_paste(state, &text);
                 state.dirty = true;
             }
             if state.modal.is_none() {
@@ -322,6 +335,14 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::PromptLoaded { task, text } => {
             state.dirty = true;
             launch::prompt_loaded(state, task, text)
+        }
+        Msg::ThreadWritten {
+            target,
+            write,
+            result,
+        } => {
+            state.dirty = true;
+            thread::written(state, *target, write, result)
         }
         Msg::Copied { what, result } => {
             state.notice = Some(match result {
@@ -2094,6 +2115,7 @@ mod tests {
 
         // Once the threads are loaded, only the one not answered by me counts.
         let thread = |replied_by: Option<&str>| ReviewThread {
+            id: String::new(),
             author: "Ada".into(),
             location: None,
             body: "Why?".into(),
@@ -2746,6 +2768,145 @@ mod tests {
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
     }
 
+    /// The Merge requests view on !4 with its one thread open.
+    fn thread_open() -> State {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{MrDetail, ReviewThread};
+
+        let mut state = kan_board();
+        let mut with_thread = mr(4, "KAN-1-export", "Export");
+        with_thread.unresolved_threads = 1;
+        update(&mut state, gitlab_snapshot(vec![with_thread]));
+        update(&mut state, alt('3'));
+        let id = MrId::new("group/api", 4);
+        let updated = state.gitlab.mrs[&id].updated_at;
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    description: String::new(),
+                    threads: vec![ReviewThread {
+                        id: "gid://gitlab/Discussion/abc".into(),
+                        author: "Ada".into(),
+                        location: None,
+                        body: "Why?".into(),
+                        created_at: None,
+                        replies: vec![],
+                    }],
+                    failed_jobs: vec![],
+                }),
+            ),
+        );
+        state.gitlab.pane = MrPane::Item(ItemView::Thread {
+            index: 0,
+            scroll: 0,
+        });
+        state
+    }
+
+    fn the_thread(state: &State) -> Option<&crate::domain::mr::ReviewThread> {
+        match state.gitlab.detail(&MrId::new("group/api", 4)) {
+            Some(DetailState::Ready(detail)) => detail.threads.first(),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn r_replies_to_the_open_thread_without_leaving_it() {
+        let mut state = thread_open();
+        assert!(
+            update(&mut state, key('r')).is_empty(),
+            "r is not refresh here"
+        );
+        assert!(matches!(state.modal, Some(Modal::Reply { .. })));
+        for c in "Because".chars() {
+            update(&mut state, key(c));
+        }
+        let cmds = update(&mut state, ctrl('s'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::WriteThread { write: thread::Write::Reply, body, target }]
+                if body == "Because" && target.discussion == "gid://gitlab/Discussion/abc"
+                    && target.iid == 4 && target.project == "group/api"
+        ));
+        assert_eq!(state.modal, None);
+        assert!(
+            matches!(
+                state.focus(),
+                Focus::Mr(MrPane::Item(ItemView::Thread { .. }))
+            ),
+            "still in the thread"
+        );
+        let replies = &the_thread(&state).unwrap().replies;
+        assert_eq!(
+            replies.last().map(|r| r.body.as_str()),
+            Some("Because"),
+            "shown at once"
+        );
+
+        let Cmd::WriteThread { target, .. } = &cmds[0] else {
+            unreachable!()
+        };
+        let cmds = update(
+            &mut state,
+            Msg::ThreadWritten {
+                target: target.clone(),
+                write: thread::Write::Reply,
+                result: Ok(()),
+            },
+        );
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 4));
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.text.as_str()),
+            Some("Replied to !4 · Ada")
+        );
+
+        // Outside a thread r is refresh again.
+        update(&mut state, key('h'));
+        update(&mut state, key('h'));
+        assert!(matches!(
+            update(&mut state, key('r')).as_slice(),
+            [Cmd::Refresh, ..]
+        ));
+    }
+
+    #[test]
+    fn x_resolves_the_open_thread_and_goes_back_to_the_list() {
+        let mut state = thread_open();
+        let cmds = update(&mut state, key('x'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::WriteThread {
+                write: thread::Write::Resolve,
+                ..
+            }]
+        ));
+        assert!(the_thread(&state).is_none(), "gone from the list at once");
+        assert!(matches!(state.gitlab.pane, MrPane::Panel { .. }));
+        assert_eq!(
+            state.gitlab.mrs[&MrId::new("group/api", 4)].unresolved_threads,
+            0
+        );
+
+        let Cmd::WriteThread { target, .. } = &cmds[0] else {
+            unreachable!()
+        };
+        let cmds = update(
+            &mut state,
+            Msg::ThreadWritten {
+                target: target.clone(),
+                write: thread::Write::Resolve,
+                result: Err("403 Forbidden".into()),
+            },
+        );
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::FetchMrDetail(_)]),
+            "fetched again, which brings the thread back"
+        );
+    }
+
     #[test]
     fn an_opened_thread_fetches_its_images_once() {
         use crate::domain::link::tests::mr;
@@ -2766,6 +2927,7 @@ mod tests {
                 DetailState::Ready(MrDetail {
                     description: String::new(),
                     threads: vec![ReviewThread {
+                        id: String::new(),
                         author: "Ada".into(),
                         location: None,
                         body: "See:\n![shot](/uploads/abc/shot.png){width=900 height=362}".into(),
@@ -2804,6 +2966,7 @@ mod tests {
         );
         update(&mut state, alt('3'));
         let thread = |author: &str, replies: usize| ReviewThread {
+            id: String::new(),
             author: author.into(),
             location: None,
             body: "Why?".into(),
@@ -2928,6 +3091,7 @@ mod tests {
                 DetailState::Ready(MrDetail {
                     description: "Adds an export".into(),
                     threads: vec![ReviewThread {
+                        id: String::new(),
                         author: "Ada".into(),
                         location: None,
                         body: "Why?".into(),
@@ -3111,6 +3275,7 @@ mod tests {
         let id = MrId::new("group/api", 4);
         let updated = state.gitlab.mrs[&id].updated_at;
         let thread = |author: &str| ReviewThread {
+            id: String::new(),
             author: author.into(),
             location: None,
             body: "Why?".into(),
@@ -3208,6 +3373,7 @@ mod tests {
                 DetailState::Ready(MrDetail {
                     description: String::new(),
                     threads: vec![ReviewThread {
+                        id: String::new(),
                         author: "Ada".into(),
                         location: None,
                         body: "Why?".into(),
@@ -4000,6 +4166,7 @@ mod tests {
                 DetailState::Ready(MrDetail {
                     description: String::new(),
                     threads: vec![ReviewThread {
+                        id: String::new(),
                         author: "Ada".into(),
                         location: Some("app/Fix.php:3".into()),
                         body: "Off by one?".into(),

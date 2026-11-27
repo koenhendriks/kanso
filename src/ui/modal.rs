@@ -81,6 +81,18 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         }
         Modal::Launch(progress) => render_progress(frame, progress, state.spinner),
         Modal::Prompt { task, editor } => render_prompt(frame, task, editor),
+        Modal::Reply { target, editor } => {
+            let screen = frame.area();
+            let width = (screen.width * 3 / 5).clamp(40.min(screen.width), screen.width);
+            let height = (screen.height * 2 / 5).clamp(8.min(screen.height), screen.height);
+            render_editor(
+                frame,
+                centered(screen, width, height),
+                &format!("Reply to {}", target.label),
+                "ctrl-s send · esc cancel",
+                editor,
+            );
+        }
         Modal::Help => render_help(frame, state),
     }
 }

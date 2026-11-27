@@ -470,6 +470,7 @@ mod tests {
                     description: "Adds a **CSV** export.\n\n```sql\nselect * from invoices;\n```"
                         .into(),
                     threads: vec![ReviewThread {
+                        id: String::new(),
                         author: "Ada".into(),
                         location: Some("app/Export.php:41".into()),
                         body: "This loads every invoice into memory.".into(),
@@ -648,6 +649,31 @@ mod tests {
             "opened_thread_shows_where_its_image_goes",
             render(&state, 130, 18)
         );
+    }
+
+    #[test]
+    fn reply_editor_opens_over_the_thread() {
+        use crate::app::state::{ItemView, Modal, MrPane};
+        use crate::app::textarea::TextArea;
+        use crate::app::thread::ThreadTarget;
+
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.pane = MrPane::Item(ItemView::Thread {
+            index: 0,
+            scroll: 0,
+        });
+        state.modal = Some(Modal::Reply {
+            target: Box::new(ThreadTarget {
+                mr: crate::domain::MrId::new("group/api", 482),
+                project: "group/api".into(),
+                iid: 482,
+                discussion: "gid://gitlab/Discussion/abc".into(),
+                label: "!482 · Ada".into(),
+            }),
+            editor: TextArea::new("Streams now, see the second commit."),
+        });
+        assert_snapshot!(render(&state, 110, 18));
     }
 
     #[test]

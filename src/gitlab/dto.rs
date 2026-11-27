@@ -161,6 +161,9 @@ pub struct DetailMr {
 
 #[derive(Debug, Deserialize)]
 pub struct Discussion {
+    /// `gid://gitlab/Discussion/<id>`; REST knows it by `<id>`.
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub resolvable: bool,
     #[serde(default)]

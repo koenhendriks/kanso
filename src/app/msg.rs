@@ -88,6 +88,11 @@ pub enum Msg {
         what: String,
         result: Result<(), String>,
     },
+    ThreadWritten {
+        target: Box<super::thread::ThreadTarget>,
+        write: super::thread::Write,
+        result: Result<(), String>,
+    },
     TmuxLive(HashSet<String>),
     /// What each Claude session in tmux is doing, from its transcript.
     ClaudeActivity(std::collections::HashMap<IssueKey, crate::claude::transcript::Activity>),

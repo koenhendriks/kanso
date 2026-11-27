@@ -93,7 +93,13 @@ pub fn render(
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(current.accent))
         .title(Line::styled(title, theme::bold()))
-        .title_bottom(Line::styled(" j/k scroll · h back ", theme::muted()).right_aligned());
+        .title_bottom(
+            Line::styled(
+                " r reply · x resolve · j/k scroll · h back ",
+                theme::muted(),
+            )
+            .right_aligned(),
+        );
     let inner = block.inner(area);
     let rows_above: Vec<u16> = placed
         .iter()

@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 18)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                             Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+" My merge requests 1                                                                                          "
+" ▸ !482 ✓ 1/2 ✎2  Export invoices as CSV  group/api  KAN-1                                                    "
+"                                                                                                              "
+" Waiting for my review╭ Reply to !482 · Ada ───────────────────────────────────────────╮                      "
+"   !77 ● 0/1  Fix roun│ Streams now, see the second commit.                            │                      "
+"                      │                                                                │                      "
+" Approved by me 0     │                                                                │                      "
+"╭ !482 · thread 1/1 ──│                                                                │─────────────────────╮"
+"│app/Export.php:41    │                                                                │                     │"
+"│                     │                                                                │                     │"
+"│✎ Ada                ╰────────────────────────────────────── ctrl-s send · esc cancel ╯                     │"
+"│  This loads every invoice into memory.                                                                     │"
+"│                                                                                                            │"
+"│────────────────────────────────────────────────────────────────────────────────────────────────────────────│"
+"╰───────────────────────────────────────────────────────────────── r reply · x resolve · j/k scroll · h back ╯"
+" r reply  x resolve  j/k scroll  c/C claude  o browser  h back  ? help                    synced 14 Nov 22:13 "

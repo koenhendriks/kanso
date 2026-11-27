@@ -293,6 +293,7 @@ mod tests {
         let detail = MrDetail {
             description: "Adds a CSV export for finance.".into(),
             threads: vec![ReviewThread {
+                id: String::new(),
                 author: "Ada".into(),
                 location: Some("app/Export.php:41".into()),
                 body: "This loads every invoice into memory.\nStream it instead.".into(),
