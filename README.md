@@ -4,6 +4,10 @@ A fast, keyboard-driven terminal cockpit that puts your Jira tickets, their GitL
 
 Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) for the architecture and milestone plan.
 
+![The board](docs/images/board.png)
+
+`kanso demo` opens Kanso on made-up tickets and merge requests without connecting to Jira or GitLab, to try the keys or take screenshots. The screenshots in this README come from it.
+
 ## Status
 
 - Milestone 1, read-only Jira board with local cache: done
@@ -55,6 +59,16 @@ Each team also keeps an inactive sprint as its backlog ("Otter Backlog"). Its ti
 
 The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers which ones you folded.
 
+## Tickets
+
+`Enter` on a card opens its action menu: open the details, move the ticket to another status, assign or unassign yourself, start Claude, create its worktree, open it in Jira, copy its link or show its merge request. Each item's key picks it directly; `t` opens the menu with "Move to" unfolded.
+
+![The action menu on a ticket](docs/images/action-menu.png)
+
+`Enter` twice opens the ticket's details, in a side panel next to the board on wide terminals: its merge requests with their open review threads and failed jobs, the description and the latest Jira comments. `l` moves onto these sections.
+
+![A ticket's details beside the board](docs/images/ticket-detail.png)
+
 ## Dashboard
 
 Kanso opens on the Dashboard (Alt+1): what needs you now, in sections.
@@ -63,6 +77,8 @@ Kanso opens on the Dashboard (Alt+1): what needs you now, in sections.
 - **Your merge requests**: threads that wait for your reply (unresolved, and the last comment is not yours; before the threads are loaded it says how many are open), a failed pipeline, conflicts, approved and ready to merge, or a draft with a green pipeline that can probably be marked ready. Drafts are left out of the failed and conflict items.
 - **Reviews**: merge requests waiting for your review, and teammates' merge requests short of approvals, that you have not approved.
 - **Your tickets**: tickets of yours in progress without a merge request yet.
+
+![The Dashboard](docs/images/dashboard.png)
 
 `Enter` on a merge request opens its side panel next to the list, the same panel as in the Merge requests view with the same keys (`h` or `Esc` closes it). A ticket opens in its detail on the board, and a finished Claude session in its tmux window. `c` starts Claude for it, `o` opens it in the browser, and `p` groups each section's merge requests by project, as in the Merge requests view (it is one setting for both; the project with the most pressing merge request comes first). The cursor stays on its item when the list changes.
 
@@ -89,6 +105,8 @@ A ticket's merge requests come from two places: Jira's development panel (the Gi
 - `p` groups every section by project (riverfront, infra, ...) and back; Kanso remembers the choice.
 - `c` starts Claude on the merge request's branch, in the repo whose `origin` is the merge request's project: on your own merge request to pick up its review feedback, on someone else's to review it, on a review thread to address or answer that thread, on a failed job to fix it (see [Claude Code sessions](#claude-code-sessions)).
 - `\` opens the merge request's ticket, also when the board's filters hide it or it is not on the board at all; such tickets are fetched from Jira when first opened.
+
+![The Merge requests view with a merge request's open threads](docs/images/merge-requests.png)
 
 GitLab is polled every 30 seconds, every 10 while a pipeline you are watching runs.
 
