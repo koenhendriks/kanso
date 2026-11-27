@@ -5,7 +5,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, input, theme};
-use crate::app::state::{Loadable, SettingsPane, SettingsView, State};
+use crate::app::state::{Loadable, SettingsPane, SettingsRow, SettingsView, State};
+use crate::claude::prompt::PromptKind;
 use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind};
 use crate::doctor::{Check, Verdict};
 
@@ -25,12 +26,23 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     } else {
         Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
     };
+    if let SettingsPane::Prompt { kind, editor } = &settings.pane {
+        super::modal::render_editor(
+            frame,
+            area,
+            &format!("prompts/{}", kind.file_name()),
+            "ctrl-s save · ctrl-r Kanso's own · esc cancel",
+            editor,
+        );
+        return;
+    }
     render_list(frame, list, settings);
-    match &settings.pane {
-        SettingsPane::Boards { boards, cursor } => {
+    match (&settings.pane, settings.row()) {
+        (SettingsPane::Boards { boards, cursor }, _) => {
             render_boards(frame, side, boards, *cursor, state.spinner);
         }
-        _ => render_side(frame, side, settings, state.spinner),
+        (_, SettingsRow::Prompt(kind)) => render_prompt_side(frame, side, kind),
+        (_, SettingsRow::Field(index)) => render_side(frame, side, settings, index, state.spinner),
     }
 }
 
@@ -73,6 +85,27 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
             spans.push(Span::styled("  •", theme::bold().fg(theme::accent())));
         }
         lines.push(Line::from(spans));
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled(" Prompts", theme::bold().fg(theme::accent())));
+    for (offset, kind) in PromptKind::ALL.into_iter().enumerate() {
+        let selected = FIELDS.len() + offset == settings.cursor;
+        if selected {
+            selected_line = lines.len();
+        }
+        let (marker, label_style) = if selected {
+            (" ▸ ", theme::bold().fg(theme::accent()))
+        } else {
+            ("   ", Style::new())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker, theme::bold().fg(theme::accent())),
+            Span::styled(
+                format!("{:<width$}", kind.title(), width = LABEL - 3),
+                label_style,
+            ),
+            Span::styled(format!("prompts/{}", kind.file_name()), theme::muted()),
+        ]));
     }
 
     let height = usize::from(area.height);
@@ -127,8 +160,51 @@ fn value(settings: &SettingsView, index: usize) -> Vec<Span<'static>> {
     vec![Span::styled(shown, style)]
 }
 
-fn render_side(frame: &mut Frame, area: Rect, settings: &SettingsView, spinner: usize) {
-    let field = &FIELDS[settings.cursor];
+fn render_prompt_side(frame: &mut Frame, area: Rect, kind: PromptKind) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border())
+        .title(Span::styled(
+            format!(" {} prompt ", kind.title()),
+            theme::bold(),
+        ));
+    let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 1));
+    frame.render_widget(block, area);
+    let fact = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!("{label:<10}"), theme::muted()),
+            Span::raw(value),
+        ])
+    };
+    let enter = if super::glyphs::ascii() {
+        "enter"
+    } else {
+        "⏎"
+    };
+    let lines = vec![
+        Line::raw(kind.used_for()),
+        Line::default(),
+        fact("File", format!("prompts/{}", kind.file_name())),
+        fact("Applies", "right away".to_owned()),
+        Line::default(),
+        Line::styled(
+            format!(
+                "{enter} edits it here, x starts from Kanso's own. The comment at its top lists the {{names}} filled in."
+            ),
+            theme::muted(),
+        ),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn render_side(
+    frame: &mut Frame,
+    area: Rect,
+    settings: &SettingsView,
+    index: usize,
+    spinner: usize,
+) {
+    let field = &FIELDS[index];
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::border())

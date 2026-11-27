@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 16)"
+---
+" kanso   1 Board   2 Merge requests   3 Settings                                                           Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"                                                                ╭ Thread to review prompt ───────────────────╮"
+"  Interface                                                     │                                            │"
+"    Board shows            mine-unassigned                      │ Used when c starts Claude on a review      │"
+"    Colors                 auto                                 │ thread of someone else's merge request, to │"
+"    ASCII only             off                                  │ follow it up.                              │"
+"                                                                │                                            │"
+"  Prompts                                                       │ File      prompts/thread-review.md         │"
+"    Ticket                 prompts/ticket.md                    │ Applies   right away                       │"
+"    Review                 prompts/mr-review.md                 │                                            │"
+"    My merge request       prompts/mr-feedback.md               │ ⏎ edits it here, x starts from Kanso's     │"
+"    Thread on mine         prompts/thread-feedback.md           │ own. The comment at its top lists the      │"
+"  ▸ Thread to review       prompts/thread-review.md             │                                            │"
+"    Failed job             prompts/failed-job.md                ╰────────────────────────────────────────────╯"
+" j/k move  ⏎ change  x default  s save  t test  u discard  q quit  ? help                 synced 14 Nov 22:13 "

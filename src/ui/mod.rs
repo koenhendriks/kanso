@@ -238,6 +238,32 @@ mod tests {
     }
 
     #[test]
+    fn settings_list_the_prompt_files_last() {
+        use crate::app::state::{Loadable, SettingsRow};
+        let mut state = settings_state();
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.cursor = SettingsRow::COUNT - 2;
+            settings.test = None;
+        }
+        assert_snapshot!(render(&state, 110, 16));
+    }
+
+    #[test]
+    fn settings_edit_a_prompt_file_over_the_screen() {
+        use crate::app::state::{Loadable, SettingsPane};
+        use crate::app::textarea::TextArea;
+        use crate::claude::prompt::PromptKind;
+        let mut state = settings_state();
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.pane = SettingsPane::Prompt {
+                kind: PromptKind::Review,
+                editor: TextArea::new("Review {mr}.\n\nBe kind."),
+            };
+        }
+        assert_snapshot!(render(&state, 80, 12));
+    }
+
+    #[test]
     fn settings_edit_a_value_in_place() {
         use crate::app::state::{Loadable, SettingsPane, TextField};
         let mut state = settings_state();

@@ -282,23 +282,32 @@ fn render_prompt(frame: &mut Frame, task: &Task, editor: &TextArea) {
     let width = (screen.width * 4 / 5).clamp(40.min(screen.width), screen.width);
     let height = (screen.height * 7 / 10).clamp(10.min(screen.height), screen.height);
     let rect = centered(screen, width, height);
+    render_editor(
+        frame,
+        rect,
+        &format!("Claude prompt for {}", task.label),
+        &format!(
+            "from prompts/{} · ctrl-s start · esc cancel",
+            task.kind.file_name()
+        ),
+        editor,
+    );
+}
+
+/// A bordered multi-line editor filling `rect`, its lines wrapped and
+/// scrolled to keep the cursor in view.
+pub(super) fn render_editor(
+    frame: &mut Frame,
+    rect: Rect,
+    title: &str,
+    footer: &str,
+    editor: &TextArea,
+) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::accent()))
-        .title(Line::styled(
-            format!(" Claude prompt for {} ", task.label),
-            theme::bold(),
-        ))
-        .title_bottom(
-            Line::styled(
-                format!(
-                    " from prompts/{} · ctrl-s start · esc cancel ",
-                    task.kind.file_name()
-                ),
-                theme::muted(),
-            )
-            .right_aligned(),
-        );
+        .title(Line::styled(format!(" {title} "), theme::bold()))
+        .title_bottom(Line::styled(format!(" {footer} "), theme::muted()).right_aligned());
     let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);

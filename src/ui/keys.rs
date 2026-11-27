@@ -116,6 +116,12 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Settings(SettingsFocus::Editing) => {
             &[("", "type the value"), ("⏎", "keep"), ("esc", "cancel")]
         }
+        Focus::Settings(SettingsFocus::Prompt) => &[
+            ("", "edit the prompt"),
+            ("ctrl-s", "save"),
+            ("ctrl-r", "Kanso's own"),
+            ("esc", "cancel"),
+        ],
         Focus::Settings(SettingsFocus::Boards) => &[
             ("j/k", "move"),
             ("⏎", "pick"),
@@ -165,7 +171,9 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
         Focus::Filter
         | Focus::Ticket(TicketPane::Chat)
         | Focus::Mr(MrPane::Chat)
-        | Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards) => None,
+        | Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards | SettingsFocus::Prompt) => {
+            None
+        }
         Focus::Board => Some((View::Board, Mode::Board)),
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
         Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),

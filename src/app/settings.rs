@@ -7,7 +7,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SettingsEvent;
-use super::state::{Loadable, Notice, SettingsPane, SettingsView, State, TextField, View};
+use super::state::{
+    Loadable, Notice, SettingsPane, SettingsRow, SettingsView, State, TextField, View,
+};
+use super::textarea::TextArea;
 use crate::config::settings::{FIELDS, HIDDEN, Kind};
 
 /// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
@@ -47,7 +50,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     let Loadable::Ready(settings) = &mut state.settings else {
         return vec![];
     };
-    let last = FIELDS.len() - 1;
+    let last = SettingsRow::COUNT - 1;
     match action {
         Action::Up => settings.cursor = settings.cursor.saturating_sub(1),
         Action::Down => settings.cursor = (settings.cursor + 1).min(last),
@@ -55,11 +58,20 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::HalfPageDown => settings.cursor = (settings.cursor + PAGE).min(last),
         Action::Top => settings.cursor = 0,
         Action::Bottom => settings.cursor = last,
-        Action::Open => return change(settings),
-        Action::Reset => {
-            let index = settings.cursor;
-            settings.set(index, None);
-        }
+        Action::Open => match settings.row() {
+            SettingsRow::Field(_) => return change(settings),
+            SettingsRow::Prompt(kind) => return vec![Cmd::ReadPrompt(kind)],
+        },
+        // A prompt starts over from Kanso's own, which is only written once saved.
+        Action::Reset => match settings.row() {
+            SettingsRow::Field(index) => settings.set(index, None),
+            SettingsRow::Prompt(kind) => {
+                settings.pane = SettingsPane::Prompt {
+                    kind,
+                    editor: TextArea::new(kind.default_text().trim_end()),
+                };
+            }
+        },
         Action::Discard => {
             if !settings.changes.is_empty() {
                 settings.changes.clear();
@@ -138,6 +150,29 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let index = settings.cursor;
     match &mut settings.pane {
         SettingsPane::List => {}
+        SettingsPane::Prompt { kind, editor } => {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                KeyCode::Char('s') if ctrl => {
+                    let text = editor.text();
+                    if text.trim().is_empty() {
+                        state.notice = Some(Notice::info(
+                            "The prompt is empty; ctrl-r brings back Kanso's own",
+                        ));
+                        return vec![];
+                    }
+                    let kind = *kind;
+                    settings.pane = SettingsPane::List;
+                    return vec![Cmd::SavePrompt { kind, text }];
+                }
+                KeyCode::Char('r') if ctrl => {
+                    *editor = TextArea::new(kind.default_text().trim_end());
+                }
+                _ => {
+                    editor.handle(key);
+                }
+            }
+        }
         SettingsPane::Editing(input) => {
             if key.code == KeyCode::Enter {
                 let text = input.0.value().trim().to_owned();
@@ -194,11 +229,15 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
 }
 
 pub fn paste(state: &mut State, text: &str) {
-    if state.view == View::Settings
-        && let Loadable::Ready(settings) = &mut state.settings
-        && let SettingsPane::Editing(input) = &mut settings.pane
-    {
-        crate::ui::input::paste(&mut input.0, text);
+    if state.view != View::Settings {
+        return;
+    }
+    if let Loadable::Ready(settings) = &mut state.settings {
+        match &mut settings.pane {
+            SettingsPane::Editing(input) => crate::ui::input::paste(&mut input.0, text),
+            SettingsPane::Prompt { editor, .. } => editor.insert_str(text),
+            SettingsPane::List | SettingsPane::Boards { .. } => {}
+        }
     }
 }
 
@@ -269,6 +308,26 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
             }
             _ => tracing::debug!("boards arrived after the picker closed"),
         },
+        SettingsEvent::PromptRead { kind, result } => match (&mut state.settings, result) {
+            // Only while the cursor is still on it and nothing else is open.
+            (Loadable::Ready(settings), Ok(text))
+                if settings.pane == SettingsPane::List
+                    && settings.row() == SettingsRow::Prompt(kind) =>
+            {
+                settings.pane = SettingsPane::Prompt {
+                    kind,
+                    editor: TextArea::new(text.trim_end()),
+                };
+            }
+            (_, Err(error)) => state.notice = Some(Notice::error(error)),
+            _ => tracing::debug!(file = kind.file_name(), "prompt read after moving on"),
+        },
+        SettingsEvent::PromptSaved { kind, result } => {
+            state.notice = Some(match result {
+                Ok(()) => Notice::info(format!("Saved prompts/{}", kind.file_name())),
+                Err(error) => Notice::error(error),
+            });
+        }
     }
     vec![]
 }

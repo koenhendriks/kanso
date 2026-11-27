@@ -7,6 +7,7 @@ use jiff::Timestamp;
 
 use super::textarea::TextArea;
 use crate::claude::Intent;
+use crate::claude::prompt::PromptKind;
 use crate::claude::task::Task;
 use crate::config::RepoConfig;
 use crate::domain::filter::{TextFilter, is_mine};
@@ -317,6 +318,28 @@ pub enum SettingsFocus {
     /// Typing a value: keys go to the field.
     Editing,
     Boards,
+    /// Editing a prompt file: keys go to the editor.
+    Prompt,
+}
+
+/// A row of the settings screen: a config field (index into
+/// `config::settings::FIELDS`), then the prompt files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRow {
+    Field(usize),
+    Prompt(PromptKind),
+}
+
+impl SettingsRow {
+    pub const COUNT: usize = crate::config::settings::FIELDS.len() + PromptKind::ALL.len();
+
+    pub fn at(index: usize) -> Self {
+        let fields = crate::config::settings::FIELDS.len();
+        match index.checked_sub(fields) {
+            None => Self::Field(index),
+            Some(prompt) => Self::Prompt(PromptKind::ALL[prompt.min(PromptKind::ALL.len() - 1)]),
+        }
+    }
 }
 
 /// The settings screen: the config file's values, the changes not saved
@@ -368,6 +391,10 @@ impl SettingsView {
         }
     }
 
+    pub fn row(&self) -> SettingsRow {
+        SettingsRow::at(self.cursor)
+    }
+
     pub fn change_list(&self) -> Vec<(usize, Option<String>)> {
         self.changes
             .iter()
@@ -386,6 +413,11 @@ pub enum SettingsPane {
         boards: Loadable<Vec<(u64, String)>>,
         cursor: usize,
     },
+    /// A prompt file, written only when saved.
+    Prompt {
+        kind: PromptKind,
+        editor: TextArea,
+    },
 }
 
 impl SettingsPane {
@@ -394,6 +426,7 @@ impl SettingsPane {
             Self::List => SettingsFocus::List,
             Self::Editing(_) => SettingsFocus::Editing,
             Self::Boards { .. } => SettingsFocus::Boards,
+            Self::Prompt { .. } => SettingsFocus::Prompt,
         }
     }
 }
@@ -441,6 +474,9 @@ impl std::fmt::Debug for ImageData {
     }
 }
 
+/// Title of the Merge requests view's section of teammates' work.
+pub const TEAM_SECTION: &str = "Team, needs approval";
+
 #[derive(Debug, Default)]
 pub struct GitlabState {
     pub enabled: bool,
@@ -482,6 +518,10 @@ pub struct GitlabState {
     pub images: HashMap<String, Loadable<ImageData>>,
     /// Which side panel sections are folded, for every merge request.
     pub folds: Folds,
+    /// Open merge requests of my Jira teammates: linked to a ticket of
+    /// theirs, or written by someone with a teammate's name. Kept up to
+    /// date with the links (`State::relink`).
+    pub team: HashSet<MrId>,
 }
 
 impl GitlabState {
@@ -710,17 +750,43 @@ impl GitlabState {
         [authored, waiting, approved]
     }
 
+    /// Teammates' merge requests that are ready for review (out of draft)
+    /// and still short of approvals, leaving out the ones `listed` already.
+    pub fn team_needing_approval(&self, listed: &[&MergeRequest]) -> Vec<&MergeRequest> {
+        let mut team: Vec<&MergeRequest> = self
+            .team
+            .iter()
+            .filter_map(|id| self.mrs.get(id))
+            .filter(|mr| {
+                mr.state == MrState::Opened
+                    && !mr.draft
+                    && !mr.partial
+                    && !mr.approved
+                    && !mr.authored_by_me
+                    && !listed.iter().any(|other| other.id == mr.id)
+            })
+            .collect();
+        team.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+        team
+    }
+
     /// The Merge requests view's sections, in display order.
     pub fn sections(&self) -> Vec<(String, Vec<&MergeRequest>)> {
         let [authored, waiting, approved] = self.my_lists();
+        let listed: Vec<&MergeRequest> = authored
+            .iter()
+            .chain(&waiting)
+            .chain(&approved)
+            .copied()
+            .collect();
+        let team = self.team_needing_approval(&listed);
         let mut sections = Vec::new();
         let mut merged: Vec<&MergeRequest> = self.merged.iter().collect();
         merged.sort_by_key(|mr| std::cmp::Reverse(mr.merged_at));
         if let Some((id, key)) = &self.pinned
-            && !authored
+            && !listed
                 .iter()
-                .chain(&waiting)
-                .chain(&approved)
+                .chain(&team)
                 .chain(&merged)
                 .any(|mr| mr.id == *id)
             && let Some(mr) = self.get(id)
@@ -730,6 +796,7 @@ impl GitlabState {
         sections.push(("My merge requests".to_owned(), authored));
         sections.push(("Waiting for my review".to_owned(), waiting));
         sections.push(("Approved by me".to_owned(), approved));
+        sections.push((TEAM_SECTION.to_owned(), team));
         if self.by_project {
             // A stable sort keeps the most recent first within each project,
             // and rows() follows the same order, so the cursor matches.
@@ -1176,6 +1243,51 @@ impl State {
             });
         }
         gitlab.links = links;
+        self.gitlab.team = self.team_mrs();
+    }
+
+    /// See `GitlabState::team`. Teammates are the other assignees of the
+    /// team's sprints (of the board, without a team), whatever `S` shows.
+    fn team_mrs(&self) -> HashSet<MrId> {
+        let me = self.me.as_ref().map(|me| me.account_id.as_str());
+        let sprints: Option<HashSet<u64>> = self.team.as_deref().and_then(|team| {
+            let ids: HashSet<u64> = self
+                .sprints
+                .iter()
+                .filter(|s| s.belongs_to(team))
+                .map(|s| s.id)
+                .collect();
+            (!ids.is_empty()).then_some(ids)
+        });
+        let theirs: Vec<(&IssueKey, &Person)> = self
+            .issues
+            .values()
+            .filter(|issue| {
+                sprints
+                    .as_ref()
+                    .is_none_or(|ids| issue.sprint.as_ref().is_some_and(|s| ids.contains(&s.id)))
+            })
+            .filter_map(|issue| Some((&issue.key, issue.assignee.as_ref()?)))
+            .filter(|(_, person)| Some(person.account_id.as_str()) != me)
+            .collect();
+        let names: HashSet<String> = theirs
+            .iter()
+            .map(|(_, person)| person.display_name.trim().to_lowercase())
+            .collect();
+        let mut team: HashSet<MrId> = theirs
+            .iter()
+            .filter_map(|(key, _)| self.gitlab.links.get(*key))
+            .flatten()
+            .cloned()
+            .collect();
+        team.extend(
+            self.gitlab
+                .mrs
+                .values()
+                .filter(|mr| names.contains(&mr.author.name.trim().to_lowercase()))
+                .map(|mr| mr.id.clone()),
+        );
+        team
     }
 
     /// The review threads and failed jobs of a ticket's merge requests, in

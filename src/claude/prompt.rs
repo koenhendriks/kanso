@@ -40,6 +40,37 @@ impl PromptKind {
         }
     }
 
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ticket => "Ticket",
+            Self::Review => "Review",
+            Self::Feedback => "My merge request",
+            Self::ThreadFeedback => "Thread on mine",
+            Self::ThreadReview => "Thread to review",
+            Self::FailedJob => "Failed job",
+        }
+    }
+
+    /// When `c` uses it, as a sentence.
+    pub fn used_for(self) -> &'static str {
+        match self {
+            Self::Ticket => "Used when c starts Claude on a ticket, to work on it.",
+            Self::Review => {
+                "Used when c starts Claude on someone else's merge request, to review it."
+            }
+            Self::Feedback => {
+                "Used when c starts Claude on one of your merge requests, to pick up its threads and failed jobs."
+            }
+            Self::ThreadFeedback => {
+                "Used when c starts Claude on a review thread of your merge request, to address it."
+            }
+            Self::ThreadReview => {
+                "Used when c starts Claude on a review thread of someone else's merge request, to follow it up."
+            }
+            Self::FailedJob => "Used when c starts Claude on a failed pipeline job, to fix it.",
+        }
+    }
+
     pub fn default_text(self) -> &'static str {
         match self {
             Self::Ticket => include_str!("../../prompts/ticket.md"),
@@ -77,6 +108,22 @@ pub fn write_defaults(dir: &Path, ticket_seed: Option<&str>) -> std::io::Result<
         std::fs::write(path, text)?;
     }
     Ok(())
+}
+
+/// The prompt file's text as it is, the default when there is no file.
+pub fn read(dir: &Path, kind: PromptKind) -> std::io::Result<String> {
+    match std::fs::read_to_string(dir.join(kind.file_name())) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(kind.default_text().to_owned())
+        }
+        other => other,
+    }
+}
+
+pub fn save(dir: &Path, kind: PromptKind, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let text = format!("{}\n", text.trim_end());
+    std::fs::write(dir.join(kind.file_name()), text)
 }
 
 /// The prompt file's text, or the default when it cannot be read.

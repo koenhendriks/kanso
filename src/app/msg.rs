@@ -149,6 +149,14 @@ pub enum SettingsEvent {
     Saved(Result<Saved, String>),
     Tested(Result<Vec<crate::doctor::Check>, String>),
     Boards(Result<Vec<(u64, String)>, String>),
+    PromptRead {
+        kind: crate::claude::prompt::PromptKind,
+        result: Result<String, String>,
+    },
+    PromptSaved {
+        kind: crate::claude::prompt::PromptKind,
+        result: Result<(), String>,
+    },
 }
 
 #[derive(Debug)]

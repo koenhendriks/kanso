@@ -70,7 +70,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(
                 state.focus(),
-                Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards)
+                Focus::Settings(
+                    SettingsFocus::Editing | SettingsFocus::Boards | SettingsFocus::Prompt
+                )
             ) {
                 return settings::key(state, key);
             }
@@ -1932,6 +1934,7 @@ mod tests {
                 "My merge requests",
                 "Waiting for my review",
                 "Approved by me",
+                "Team, needs approval",
                 "Recently merged"
             ],
             "a merge request that is not mine is pinned on top"
@@ -1963,8 +1966,72 @@ mod tests {
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
         assert_eq!(
             state.gitlab.sections().len(),
-            4,
+            5,
             "no pinned section for my own"
+        );
+    }
+
+    #[test]
+    fn teammates_merge_requests_short_of_approvals_get_a_section() {
+        use crate::domain::GitlabUser;
+        use crate::domain::link::tests::mr;
+
+        let mut state = State::new(Scope::All);
+        update(
+            &mut state,
+            snapshot(vec![
+                assigned_to(issue("KAN-1", "1", 0), "Ann"),
+                assigned_to(issue("KAN-2", "1", 1), "me"),
+                issue("KAN-3", "1", 2),
+            ]),
+        );
+        let theirs = |iid, branch: &str, author: &str| {
+            let mut mr = mr(iid, branch, "Work");
+            mr.authored_by_me = false;
+            mr.author = GitlabUser {
+                username: author.to_lowercase(),
+                name: author.into(),
+            };
+            mr
+        };
+        let mut draft = theirs(2, "KAN-1-draft", "Ann");
+        draft.draft = true;
+        let mut approved = theirs(3, "KAN-1-done", "Ann");
+        approved.approved = true;
+        approved.approvals_left = 0;
+        let mut asked = theirs(6, "other-branch", "Ann");
+        asked.review_requested = true;
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                theirs(1, "KAN-1-export", "Bob"),
+                draft,
+                approved,
+                theirs(4, "unrelated", "ann"),
+                theirs(5, "unrelated", "Carol"),
+                asked,
+                mr(7, "KAN-2-mine", "Mine"),
+            ]),
+        );
+        let team: Vec<u64> = state
+            .gitlab
+            .sections()
+            .into_iter()
+            .find(|(title, _)| title == crate::app::state::TEAM_SECTION)
+            .map(|(_, mrs)| mrs.iter().map(|mr| mr.iid).collect())
+            .unwrap();
+        // 1 is on Ann's ticket, 4 is by Ann on another branch; 2 is a draft,
+        // 3 approved, 5 by someone not on the board, 6 already asks me, 7 mine.
+        assert_eq!(team, [4, 1]);
+
+        update(&mut state, alt('2'));
+        while state.gitlab.selected().map(|mr| mr.iid) != Some(1) {
+            update(&mut state, key('j'));
+        }
+        assert_eq!(
+            claude_for(&state).0,
+            PromptKind::Review,
+            "c reviews a teammate's merge request"
         );
     }
 
@@ -2000,6 +2067,7 @@ mod tests {
                 ("My merge requests".to_owned(), vec![1]),
                 ("Waiting for my review".to_owned(), vec![2]),
                 ("Approved by me".to_owned(), vec![3]),
+                ("Team, needs approval".to_owned(), vec![]),
                 ("Recently merged".to_owned(), vec![]),
             ]
         );
@@ -3397,6 +3465,56 @@ mod tests {
         update(&mut state, key('j'));
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(settings(&state).value(field("Board")), Some("50"));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+    }
+
+    #[test]
+    fn prompt_files_are_edited_on_the_settings_screen() {
+        use crate::app::state::{SettingsPane, SettingsRow};
+        use crate::claude::prompt::PromptKind;
+
+        let mut state = settings_state();
+        update(&mut state, key('G'));
+        assert_eq!(
+            settings(&state).row(),
+            SettingsRow::Prompt(PromptKind::FailedJob),
+            "the prompts come last"
+        );
+        update(&mut state, key('k'));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::ReadPrompt(PromptKind::ThreadReview)]
+        ));
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::PromptRead {
+                kind: PromptKind::ThreadReview,
+                result: Ok("Look at {thread}\n".into()),
+            }),
+        );
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Prompt));
+        assert!(update(&mut state, key('q')).is_empty(), "q is typed");
+        assert!(!state.quit);
+        update(&mut state, key('!'));
+        let cmds = update(&mut state, ctrl('s'));
+        let [Cmd::SavePrompt { kind, text }] = cmds.as_slice() else {
+            panic!("unexpected {cmds:?}");
+        };
+        assert_eq!(*kind, PromptKind::ThreadReview);
+        assert_eq!(text, "Look at {thread}q!");
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+
+        // x starts from Kanso's own; nothing is written until ctrl-s.
+        assert!(update(&mut state, key('x')).is_empty());
+        let SettingsPane::Prompt { editor, .. } = &settings(&state).pane else {
+            panic!("not editing");
+        };
+        assert_eq!(
+            editor.text(),
+            PromptKind::ThreadReview.default_text().trim_end()
+        );
+        update(&mut state, press(KeyCode::Esc));
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
     }
 

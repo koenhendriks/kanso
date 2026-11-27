@@ -1,0 +1,16 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 80, 12)"
+---
+" kanso   1 Board   2 Merge requests   3 Settings                             Me "
+"────────────────────────────────────────────────────────────────────────────────"
+"╭ prompts/mr-review.md ────────────────────────────────────────────────────────╮"
+"│ Review {mr}.                                                                 │"
+"│                                                                              │"
+"│ Be kind.                                                                     │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"╰─────────────────────────────── ctrl-s save · ctrl-r Kanso's own · esc cancel ╯"
+" edit the prompt  ctrl-s save  ctrl-r Kanso's own  esc canc synced 14 Nov 22:13 "

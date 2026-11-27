@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use super::msg::{LaunchEvent, Msg, Saved, SettingsEvent};
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::{LaunchSpec, Launcher};
+use crate::claude::prompt::PromptKind;
 use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig, settings};
@@ -111,6 +112,12 @@ pub enum Cmd {
     TestSettings(Vec<(usize, Option<String>)>),
     /// The Jira boards the account these changes make can see.
     FetchBoards(Vec<(usize, Option<String>)>),
+    /// A prompt file, to edit on the settings screen.
+    ReadPrompt(PromptKind),
+    SavePrompt {
+        kind: PromptKind,
+        text: String,
+    },
 }
 
 pub struct Executor {
@@ -635,6 +642,35 @@ impl Executor {
                         Err(err) => Err(err),
                     };
                     let _ = tx.send(Msg::Settings(SettingsEvent::Boards(result)));
+                });
+            }
+            Cmd::ReadPrompt(kind) => {
+                let (dir, tx) = (self.prompts_dir.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let result = claude::prompt::read(&dir, kind).map_err(|err| {
+                        tracing::warn!(file = kind.file_name(), %err, "could not read the prompt");
+                        format!("could not read prompts/{}: {err}", kind.file_name())
+                    });
+                    let _ = tx.send(Msg::Settings(SettingsEvent::PromptRead { kind, result }));
+                });
+            }
+            Cmd::SavePrompt { kind, text } => {
+                let (dir, tx) = (self.prompts_dir.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let result = match claude::prompt::save(&dir, kind, &text) {
+                        Ok(()) => {
+                            tracing::info!(file = kind.file_name(), "prompt saved");
+                            Ok(())
+                        }
+                        Err(err) => {
+                            tracing::warn!(file = kind.file_name(), %err, "could not save the prompt");
+                            Err(format!(
+                                "could not write prompts/{}: {err}",
+                                kind.file_name()
+                            ))
+                        }
+                    };
+                    let _ = tx.send(Msg::Settings(SettingsEvent::PromptSaved { kind, result }));
                 });
             }
             Cmd::RunForeground(_) | Cmd::Suspend => {
