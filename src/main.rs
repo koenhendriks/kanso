@@ -3,6 +3,7 @@ mod claude;
 mod cli;
 mod clipboard;
 mod config;
+mod demo;
 mod doctor;
 mod domain;
 mod git;
@@ -54,6 +55,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Command::Demo) => demo::run().await,
         None => {
             paths
                 .create_dirs()

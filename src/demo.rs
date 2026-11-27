@@ -1,0 +1,684 @@
+//! `kanso demo`: the TUI on made-up tickets and merge requests, for
+//! screenshots and trying the keys. Nothing talks to Jira, GitLab or the
+//! cache; commands that would are answered with canned data or a notice.
+
+use std::collections::HashMap;
+
+use color_eyre::eyre::Result;
+use jiff::{Timestamp, ToSpan};
+use tokio::sync::mpsc;
+
+use crate::app::cmd::Cmd;
+use crate::app::msg::Msg;
+use crate::app::state::{Notice, State, View};
+use crate::app::update::update;
+use crate::config::RepoConfig;
+use crate::domain::mr::{FailedJob, ReviewThread, ThreadNote};
+use crate::domain::{
+    BoardLayout, ClaudeSession, ColumnDef, GitlabUser, Issue, IssueKey, Me, MergeRequest, MrDetail,
+    MrId, MrState, Person, PipelineStatus, Scope, Sprint, Status, StatusCategory, Transition,
+};
+use crate::gitlab::GitlabSnapshot;
+use crate::jira::JiraSnapshot;
+use crate::term::{input::InputTask, tui};
+use crate::ui;
+
+const PROJECT: &str = "shop/storefront";
+const SPRINT: u64 = 42;
+const BACKLOG: u64 = 40;
+
+pub async fn run() -> Result<()> {
+    if let Some(theme) = ui::theme::load_omarchy() {
+        ui::theme::set(theme);
+    }
+    let mut state = state(Timestamp::now());
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (mut terminal, _guard) = tui::init()?;
+    let input = InputTask::start(tx.clone());
+
+    while !state.quit {
+        if state.dirty {
+            terminal.draw(|frame| ui::view(frame, &state))?;
+            state.dirty = false;
+        }
+        let Some(msg) = rx.recv().await else { break };
+        let mut queue = vec![msg];
+        while let Some(msg) = queue.pop() {
+            for cmd in update(&mut state, msg) {
+                queue.extend(answer(&mut state, cmd));
+            }
+        }
+    }
+
+    input.stop().await;
+    Ok(())
+}
+
+/// What the real executor would eventually send back for `cmd`.
+fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
+    match cmd {
+        Cmd::FetchTransitions { key, status } => {
+            let current = state.issues.get(&key)?.status.id.clone();
+            Some(Msg::Transitions {
+                key,
+                status,
+                result: Ok(transitions(&current)),
+            })
+        }
+        Cmd::Transition { key, to, .. } => Some(Msg::Transitioned {
+            key,
+            to,
+            result: Ok(()),
+        }),
+        Cmd::FetchMrDetail(mr) => Some(Msg::MrDetail {
+            id: mr.id.clone(),
+            updated_at: mr.updated_at,
+            result: Ok(mr_detail(&mr.id)),
+        }),
+        Cmd::FetchMerged(limit) => Some(Msg::Merged {
+            limit,
+            result: Ok((merged(Timestamp::now()), false)),
+        }),
+        Cmd::FetchComments { key, updated } => Some(Msg::Comments {
+            key,
+            updated,
+            result: Ok(Default::default()),
+        }),
+        Cmd::Assign { key, .. } => Some(Msg::Assigned {
+            key,
+            result: Ok(()),
+        }),
+        Cmd::Launch { .. }
+        | Cmd::StartChat(_)
+        | Cmd::LoadPrompt(_)
+        | Cmd::OpenUrl(_)
+        | Cmd::AddRepo(_)
+        | Cmd::Copy { .. }
+        | Cmd::WriteThread { .. } => {
+            state.notice = Some(Notice::info("demo mode: nothing is started or opened"));
+            state.modal = None;
+            state.dirty = true;
+            None
+        }
+        _ => None,
+    }
+}
+
+pub fn state(now: Timestamp) -> State {
+    let mut state = State::new(Scope::MineAndUnassigned);
+    state.view = View::Dashboard;
+    state.team = Some("Otter".into());
+    state.backlog_name = Some("Otter Backlog".into());
+    state.repos = vec![RepoConfig {
+        name: "storefront".into(),
+        path: "~/Code/storefront".into(),
+        matches: Default::default(),
+        default: true,
+        strategy: None,
+        post_worktree: vec![],
+    }];
+
+    update(
+        &mut state,
+        Msg::Sync(crate::app::msg::SyncEvent::Finished {
+            snapshot: Box::new(jira(now)),
+            at: now - 40.seconds(),
+        }),
+    );
+    state.apply_gitlab(gitlab(now));
+    state.gitlab.enabled = true;
+    state.gitlab.sync.last_ok = Some(now - 12.seconds());
+
+    let key = IssueKey::from("SHOP-150");
+    state.sessions.insert(
+        key.clone(),
+        ClaudeSession {
+            key,
+            repo: "storefront".into(),
+            cwd: "~/Code/storefront-worktrees/SHOP-150-retry-failed-payments".into(),
+            branch: Some("SHOP-150-retry-failed-payments".into()),
+            session_id: "5f0c1d2e-8a7b-4c3d-9e1f-2a3b4c5d6e7f".into(),
+            tmux_target: Some("@3".into()),
+            created_at: now - 3.hours(),
+            last_used_at: now - 20.minutes(),
+        },
+    );
+    state.tmux_live.insert("@3".into());
+
+    state.select(&"SHOP-142".into());
+    state
+}
+
+fn status(id: &str) -> Status {
+    let (name, category) = match id {
+        "10" => ("To Do", StatusCategory::ToDo),
+        "11" => ("In Progress", StatusCategory::InProgress),
+        "12" => ("In Review", StatusCategory::InProgress),
+        _ => ("Done", StatusCategory::Done),
+    };
+    Status {
+        id: id.into(),
+        name: name.into(),
+        category,
+    }
+}
+
+fn transitions(current: &str) -> Vec<Transition> {
+    [
+        ("21", "Back to To Do", "10"),
+        ("31", "Start progress", "11"),
+        ("41", "Ready for review", "12"),
+        ("51", "Done", "13"),
+    ]
+    .into_iter()
+    .filter(|(_, _, to)| *to != current)
+    .map(|(id, name, to)| Transition {
+        id: id.into(),
+        name: name.into(),
+        to: status(to),
+        needs_input: false,
+    })
+    .collect()
+}
+
+fn person(name: &str) -> Person {
+    Person {
+        account_id: name.to_lowercase().replace(' ', "."),
+        display_name: name.into(),
+    }
+}
+
+const ME: &str = "Robin Vos";
+
+struct Ticket {
+    key: &'static str,
+    summary: &'static str,
+    status: &'static str,
+    kind: &'static str,
+    priority: &'static str,
+    assignee: Option<&'static str>,
+    labels: &'static [&'static str],
+    backlog: bool,
+    age_hours: i64,
+}
+
+const TICKETS: &[Ticket] = &[
+    Ticket {
+        key: "SHOP-150",
+        summary: "Retry failed card payments before cancelling the order",
+        status: "11",
+        kind: "Story",
+        priority: "High",
+        assignee: Some(ME),
+        labels: &["checkout", "payments"],
+        backlog: false,
+        age_hours: 1,
+    },
+    Ticket {
+        key: "SHOP-131",
+        summary: "VAT is rounded per line instead of per invoice on credit notes",
+        status: "11",
+        kind: "Bug",
+        priority: "Highest",
+        assignee: Some(ME),
+        labels: &["billing"],
+        backlog: false,
+        age_hours: 5,
+    },
+    Ticket {
+        key: "SHOP-142",
+        summary: "Export invoices as CSV so finance can reconcile them",
+        status: "12",
+        kind: "Story",
+        priority: "Medium",
+        assignee: Some(ME),
+        labels: &["billing", "finance"],
+        backlog: false,
+        age_hours: 2,
+    },
+    Ticket {
+        key: "SHOP-155",
+        summary: "Show stock per warehouse on the product page",
+        status: "10",
+        kind: "Story",
+        priority: "Medium",
+        assignee: Some(ME),
+        labels: &["catalog"],
+        backlog: false,
+        age_hours: 26,
+    },
+    Ticket {
+        key: "SHOP-158",
+        summary: "Upgrade the payment provider SDK to v5",
+        status: "10",
+        kind: "Task",
+        priority: "Low",
+        assignee: Some(ME),
+        labels: &["payments"],
+        backlog: false,
+        age_hours: 48,
+    },
+    Ticket {
+        key: "SHOP-128",
+        summary: "Send the order confirmation in the customer's language",
+        status: "13",
+        kind: "Story",
+        priority: "Medium",
+        assignee: Some(ME),
+        labels: &["email"],
+        backlog: false,
+        age_hours: 30,
+    },
+    Ticket {
+        key: "SHOP-136",
+        summary: "Remember the last used delivery address",
+        status: "13",
+        kind: "Story",
+        priority: "Low",
+        assignee: Some(ME),
+        labels: &["checkout"],
+        backlog: false,
+        age_hours: 70,
+    },
+    Ticket {
+        key: "SHOP-147",
+        summary: "Filter search results by brand and price range",
+        status: "12",
+        kind: "Story",
+        priority: "Medium",
+        assignee: Some("Lars Smit"),
+        labels: &["search"],
+        backlog: false,
+        age_hours: 3,
+    },
+    Ticket {
+        key: "SHOP-149",
+        summary: "Coupon codes are case sensitive at checkout",
+        status: "11",
+        kind: "Bug",
+        priority: "High",
+        assignee: Some("Noor Bakker"),
+        labels: &["checkout"],
+        backlog: false,
+        age_hours: 4,
+    },
+    Ticket {
+        key: "SHOP-153",
+        summary: "Lazy-load images below the fold on category pages",
+        status: "12",
+        kind: "Story",
+        priority: "Medium",
+        assignee: Some("Mila Peters"),
+        labels: &["performance"],
+        backlog: false,
+        age_hours: 6,
+    },
+    Ticket {
+        key: "SHOP-161",
+        summary: "Abandoned cart email after 24 hours",
+        status: "10",
+        kind: "Story",
+        priority: "Medium",
+        assignee: None,
+        labels: &["email"],
+        backlog: false,
+        age_hours: 20,
+    },
+    Ticket {
+        key: "SHOP-163",
+        summary: "Product images load at full size on mobile",
+        status: "10",
+        kind: "Bug",
+        priority: "High",
+        assignee: None,
+        labels: &["performance"],
+        backlog: false,
+        age_hours: 8,
+    },
+    Ticket {
+        key: "SHOP-170",
+        summary: "Gift cards as a payment method",
+        status: "10",
+        kind: "Epic",
+        priority: "Medium",
+        assignee: None,
+        labels: &["payments"],
+        backlog: true,
+        age_hours: 200,
+    },
+    Ticket {
+        key: "SHOP-172",
+        summary: "Wishlist shared by link",
+        status: "10",
+        kind: "Story",
+        priority: "Low",
+        assignee: None,
+        labels: &[],
+        backlog: true,
+        age_hours: 300,
+    },
+];
+
+const DESCRIPTION_142: &str = "\
+Finance reconciles invoices against bank statements by hand. A CSV export of \
+the invoice list saves them a day every month.
+
+## Acceptance criteria
+
+- **Export** button on the invoice overview, using the filters on screen
+- Columns: number, date, customer, net, VAT, gross, paid on
+- Amounts with a dot as decimal separator, no thousands separator
+- Large exports (10k+ invoices) stream instead of loading everything at once
+
+## Notes
+
+The accounting package imports the same format, see the attached example.";
+
+fn description(key: &str) -> String {
+    match key {
+        "SHOP-142" => DESCRIPTION_142.into(),
+        "SHOP-150" => "When the card is declined with a soft decline code, retry once after \
+                       a minute and again after an hour before cancelling.\n\n\
+                       - only for soft declines\n- tell the customer by email after the last try"
+            .into(),
+        _ => String::new(),
+    }
+}
+
+fn jira(now: Timestamp) -> JiraSnapshot {
+    let sprint = Sprint {
+        id: SPRINT,
+        name: "Otter Sprint 42".into(),
+    };
+    let backlog = Sprint {
+        id: BACKLOG,
+        name: "Otter Backlog".into(),
+    };
+    let issues = TICKETS
+        .iter()
+        .enumerate()
+        .map(|(rank, t)| Issue {
+            key: t.key.into(),
+            summary: t.summary.into(),
+            status: status(t.status),
+            issue_type: t.kind.into(),
+            priority: Some(t.priority.into()),
+            assignee: t.assignee.map(person),
+            reporter: Some(person("Mila Peters")),
+            labels: t.labels.iter().map(|l| (*l).into()).collect(),
+            components: vec!["storefront".into()],
+            description_md: description(t.key),
+            updated: now - t.age_hours.hours(),
+            url: format!("https://example.atlassian.net/browse/{}", t.key),
+            rank: rank as u32,
+            parent: None,
+            sprint: Some(if t.backlog {
+                backlog.clone()
+            } else {
+                sprint.clone()
+            }),
+        })
+        .collect();
+    let column = |name: &str, id: &str| ColumnDef {
+        name: name.into(),
+        status_ids: vec![id.into()],
+        status_names: vec![],
+    };
+    JiraSnapshot {
+        me: Me {
+            account_id: person(ME).account_id,
+            display_name: ME.into(),
+        },
+        layout: BoardLayout {
+            name: "Otter".into(),
+            columns: vec![
+                column("To Do", "10"),
+                column("In Progress", "11"),
+                column("In Review", "12"),
+                column("Done", "13"),
+            ],
+        },
+        issues,
+        sprints: vec![
+            sprint,
+            Sprint {
+                id: 43,
+                name: "Birch Sprint 17".into(),
+            },
+        ],
+        backlog: Some(backlog),
+        mr_links: HashMap::new(),
+    }
+}
+
+fn user(name: &str) -> GitlabUser {
+    GitlabUser {
+        username: name.split(' ').next().unwrap_or(name).to_lowercase(),
+        name: name.into(),
+    }
+}
+
+fn mr(iid: u64, branch: &str, title: &str, author: &str, now: Timestamp) -> MergeRequest {
+    MergeRequest {
+        id: MrId::new(PROJECT, iid),
+        project: PROJECT.into(),
+        iid,
+        title: title.into(),
+        source_branch: branch.into(),
+        state: MrState::Opened,
+        draft: false,
+        pipeline: Some(PipelineStatus::Success),
+        approved: false,
+        approvals_left: 1,
+        approved_by: vec![],
+        unresolved_threads: 0,
+        conflicts: false,
+        merge_status: "mergeable".into(),
+        author: user(author),
+        reviewers: vec![],
+        web_url: format!("https://gitlab.example.com/{PROJECT}/-/merge_requests/{iid}"),
+        pipeline_id: Some(format!("{}", 90_000 + iid)),
+        updated_at: now - (500 - iid as i64).minutes(),
+        merged_at: None,
+        mentions: vec![],
+        authored_by_me: author == ME,
+        review_requested: author != ME,
+        partial: false,
+    }
+}
+
+fn gitlab(now: Timestamp) -> GitlabSnapshot {
+    let mut export = mr(
+        482,
+        "SHOP-142-csv-export",
+        "Export invoices as CSV",
+        ME,
+        now,
+    );
+    export.approved_by = vec!["lars".into()];
+    export.approvals_left = 1;
+    export.unresolved_threads = 2;
+    export.reviewers = vec![user("Lars Smit"), user("Noor Bakker")];
+
+    let mut retry = mr(
+        491,
+        "SHOP-150-retry-failed-payments",
+        "Retry soft-declined card payments",
+        ME,
+        now,
+    );
+    retry.draft = true;
+    retry.pipeline = Some(PipelineStatus::Running);
+
+    let mut vat = mr(
+        476,
+        "SHOP-131-vat-rounding",
+        "Round VAT per invoice on credit notes",
+        ME,
+        now,
+    );
+    vat.pipeline = Some(PipelineStatus::Failed);
+    vat.unresolved_threads = 1;
+
+    let mut confirmation = mr(
+        470,
+        "SHOP-128-localized-confirmation",
+        "Localize the order confirmation email",
+        ME,
+        now,
+    );
+    confirmation.state = MrState::Merged;
+    confirmation.merged_at = Some(now - 26.hours());
+
+    let mut search = mr(
+        488,
+        "SHOP-147-search-filters",
+        "Brand and price filters on search",
+        "Lars Smit",
+        now,
+    );
+    search.approvals_left = 2;
+
+    let mut coupons = mr(
+        490,
+        "SHOP-149-coupon-case",
+        "Match coupon codes case-insensitively",
+        "Noor Bakker",
+        now,
+    );
+    coupons.pipeline = Some(PipelineStatus::Pending);
+    coupons.conflicts = true;
+
+    let mut sitemap = mr(
+        485,
+        "SHOP-145-sitemap",
+        "Sitemap for category pages",
+        "Lars Smit",
+        now,
+    );
+    sitemap.approved_by = vec!["robin".into()];
+    sitemap.approvals_left = 0;
+    sitemap.approved = true;
+
+    let mut lazy = mr(
+        489,
+        "SHOP-153-lazy-images",
+        "Lazy-load category page images",
+        "Mila Peters",
+        now,
+    );
+    lazy.review_requested = false;
+
+    GitlabSnapshot {
+        me: user(ME),
+        mrs: vec![
+            export,
+            retry,
+            vat,
+            confirmation,
+            search,
+            coupons,
+            sitemap,
+            lazy,
+        ],
+        warnings: vec![],
+    }
+}
+
+/// My merged merge requests, newest first.
+fn merged(now: Timestamp) -> Vec<MergeRequest> {
+    [
+        (
+            470,
+            "SHOP-128-localized-confirmation",
+            "Localize the order confirmation email",
+            26,
+        ),
+        (
+            466,
+            "SHOP-136-last-address",
+            "Remember the last used delivery address",
+            70,
+        ),
+        (
+            461,
+            "SHOP-122-accounting-export",
+            "Send orders to the accounting API",
+            120,
+        ),
+    ]
+    .into_iter()
+    .map(|(iid, branch, title, hours)| {
+        let mut mr = mr(iid, branch, title, ME, now);
+        mr.state = MrState::Merged;
+        mr.approved = true;
+        mr.approvals_left = 0;
+        mr.approved_by = vec!["lars".into()];
+        mr.merged_at = Some(now - hours.hours());
+        mr
+    })
+    .collect()
+}
+
+fn thread(id: &str, author: &str, location: Option<&str>, body: &str, hours: i64) -> ReviewThread {
+    ReviewThread {
+        id: id.into(),
+        author: author.into(),
+        location: location.map(Into::into),
+        body: body.into(),
+        created_at: Some(Timestamp::now() - hours.hours()),
+        replies: vec![],
+    }
+}
+
+fn mr_detail(id: &MrId) -> MrDetail {
+    match id.0.rsplit_once('!').map(|(_, iid)| iid) {
+        Some("482") => MrDetail {
+            description: "Adds an **Export** button to the invoice overview that streams the \
+                          filtered invoices as CSV.\n\nCloses SHOP-142."
+                .into(),
+            threads: vec![
+                ReviewThread {
+                    replies: vec![ThreadNote {
+                        author: ME.into(),
+                        body: "Good point, I'll switch to a lazy collection.".into(),
+                        created_at: Some(Timestamp::now() - 1.hours()),
+                    }],
+                    ..thread(
+                        "d1",
+                        "Lars Smit",
+                        Some("app/Invoices/CsvExport.php:41"),
+                        "This loads every invoice into memory; can we chunk the query?",
+                        3,
+                    )
+                },
+                thread(
+                    "d2",
+                    "Noor Bakker",
+                    None,
+                    "Could the filename include the date range?",
+                    2,
+                ),
+            ],
+            failed_jobs: vec![],
+        },
+        Some("476") => MrDetail {
+            description: "Credit notes now round VAT once per invoice, like invoices do.".into(),
+            threads: vec![thread(
+                "d3",
+                "Mila Peters",
+                Some("app/Billing/CreditNote.php:88"),
+                "Is this also used for the PDF totals?",
+                5,
+            )],
+            failed_jobs: vec![FailedJob {
+                id: None,
+                name: "phpunit".into(),
+                stage: "test".into(),
+                web_url: None,
+            }],
+        },
+        _ => MrDetail::default(),
+    }
+}

@@ -30,6 +30,8 @@ pub enum Command {
     /// Check everything Kanso depends on: config, Jira, GitLab, repos, git,
     /// claude, tmux, notifications and the cache
     Doctor,
+    /// Open the board on made-up tickets and merge requests, without Jira or GitLab
+    Demo,
 }
 
 #[derive(Debug, Subcommand)]
