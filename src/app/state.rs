@@ -53,6 +53,8 @@ pub enum MenuAction {
     OpenMr,
     AssignToMe,
     UnassignMe,
+    /// A backlog ticket: assign it to me and move it into the sprint.
+    TakeIntoSprint,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +196,14 @@ pub enum Direction {
 pub struct PendingAssign {
     pub from: Option<Person>,
     pub to: Option<Person>,
+    pub since: std::time::Instant,
+}
+
+/// A ticket moved into a sprint here, until Jira reports it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSprint {
+    pub from: Option<Sprint>,
+    pub to: Sprint,
     pub since: std::time::Instant,
 }
 
@@ -1003,6 +1013,7 @@ pub struct State {
     pub chats: HashMap<IssueKey, Chat>,
     pub pending_moves: HashMap<IssueKey, PendingMove>,
     pub pending_assigns: HashMap<IssueKey, PendingAssign>,
+    pub pending_sprints: HashMap<IssueKey, PendingSprint>,
     /// An `H` or `L` waiting for the transitions of its ticket to load.
     pub queued_step: Option<(IssueKey, Direction)>,
     /// Which syncs notify: the first live one of each only sets the baseline,
@@ -1049,6 +1060,7 @@ impl State {
             chats: HashMap::new(),
             pending_moves: HashMap::new(),
             pending_assigns: HashMap::new(),
+            pending_sprints: HashMap::new(),
             queued_step: None,
             armed: Armed::default(),
             settings: Loadable::Loading,
@@ -1143,6 +1155,32 @@ impl State {
             .map(|s| s.id)
             .collect();
         (!ids.is_empty()).then_some(ids)
+    }
+
+    /// The active sprint a backlog ticket is taken into: the team's, or the
+    /// board's without a team; the newest one when there are several.
+    pub fn current_sprint(&self) -> Option<&Sprint> {
+        let team: Vec<&Sprint> = match self.team.as_deref() {
+            Some(team) => self.sprints.iter().filter(|s| s.belongs_to(team)).collect(),
+            None => vec![],
+        };
+        let candidates = if team.is_empty() {
+            self.sprints.iter().collect()
+        } else {
+            team
+        };
+        candidates.into_iter().max_by_key(|s| s.id)
+    }
+
+    pub fn in_backlog(&self, key: &IssueKey) -> bool {
+        let backlog = self.backlog.as_ref().map(|s| s.id);
+        backlog.is_some()
+            && self
+                .issues
+                .get(key)
+                .and_then(|issue| issue.sprint.as_ref())
+                .map(|s| s.id)
+                == backlog
     }
 
     /// What the status bar says about sprints, and whether it is a warning.

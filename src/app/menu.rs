@@ -8,7 +8,7 @@ use super::cmd::Cmd;
 use super::launch;
 use super::state::{
     ActionMenu, Direction, Loadable, MenuAction, MenuItem, Modal, MoveTarget, Notice,
-    PendingAssign, PendingMove, State, Submenu,
+    PendingAssign, PendingMove, PendingSprint, State, Submenu,
 };
 use crate::claude::Intent;
 use crate::domain::{IssueKey, Person, Status, Transition};
@@ -39,6 +39,17 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
         } else {
             item("Assign to me", Some('a'), MenuAction::AssignToMe, false)
         });
+    }
+    if state.me.is_some()
+        && state.in_backlog(&key)
+        && let Some(sprint) = state.current_sprint()
+    {
+        items.push(item(
+            &format!("Take into {}", sprint.name),
+            Some('s'),
+            MenuAction::TakeIntoSprint,
+            false,
+        ));
     }
     let claude = if state.sessions.contains_key(&key) {
         "Resume Claude"
@@ -222,6 +233,7 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             assign(state, &key, me)
         }
         MenuAction::UnassignMe => assign(state, &key, None),
+        MenuAction::TakeIntoSprint => take_into_sprint(state, &key),
         MenuAction::MoveTo => vec![],
     }
 }
@@ -251,6 +263,94 @@ fn assign(state: &mut State, key: &IssueKey, to: Option<Person>) -> Vec<Cmd> {
         key: key.clone(),
         account_id,
     }]
+}
+
+/// Puts the card in the sprint and on me right away, like `assign` and
+/// `move_to`; `taken` undoes what Jira refused.
+fn take_into_sprint(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
+    let (Some(sprint), Some(me)) = (state.current_sprint().cloned(), state.me.clone()) else {
+        return vec![];
+    };
+    let Some(issue) = state.issues.get_mut(key) else {
+        return vec![];
+    };
+    let from = issue.sprint.replace(sprint.clone());
+    state.pending_sprints.insert(
+        key.clone(),
+        PendingSprint {
+            from,
+            to: sprint.clone(),
+            since: Instant::now(),
+        },
+    );
+    let mine = issue
+        .assignee
+        .as_ref()
+        .is_some_and(|a| a.account_id == me.account_id);
+    let account_id = (!mine).then(|| {
+        let to = Person {
+            account_id: me.account_id.clone(),
+            display_name: me.display_name.clone(),
+        };
+        let from = issue.assignee.replace(to.clone());
+        state.pending_assigns.insert(
+            key.clone(),
+            PendingAssign {
+                from,
+                to: Some(to),
+                since: Instant::now(),
+            },
+        );
+        me.account_id.clone()
+    });
+    state.notice = Some(Notice::info(format!("Taking {key} into {}…", sprint.name)));
+    state.rebuild_board();
+    vec![Cmd::TakeIntoSprint {
+        key: key.clone(),
+        sprint,
+        account_id,
+    }]
+}
+
+pub fn taken(
+    state: &mut State,
+    key: IssueKey,
+    sprint: String,
+    moved: Result<(), String>,
+    assigned: Option<Result<(), String>>,
+) {
+    let undo_assign = |state: &mut State| {
+        if let Some(pending) = state.pending_assigns.remove(&key)
+            && let Some(issue) = state.issues.get_mut(&key)
+        {
+            issue.assignee = pending.from;
+        }
+    };
+    match (moved, assigned) {
+        (Err(error), _) => {
+            if let Some(pending) = state.pending_sprints.remove(&key)
+                && let Some(issue) = state.issues.get_mut(&key)
+            {
+                issue.sprint = pending.from;
+            }
+            undo_assign(state);
+            state.notice = Some(Notice::error(format!(
+                "Could not move {key} into {sprint}: {error}"
+            )));
+        }
+        (Ok(()), Some(Err(error))) => {
+            undo_assign(state);
+            state.notice = Some(Notice::error(format!(
+                "Moved {key} into {sprint}, but could not assign it to you: {error}"
+            )));
+        }
+        (Ok(()), _) => {
+            state.notice = Some(Notice::info(format!(
+                "{key} is in {sprint} and assigned to you"
+            )));
+        }
+    }
+    state.rebuild_board();
 }
 
 pub fn assigned(state: &mut State, key: IssueKey, result: Result<(), String>) {
@@ -395,6 +495,22 @@ pub fn keep_pending_moves(state: &mut State) {
         }
         issue.assignee = assign.to.clone();
         state.pending_assigns.insert(key, assign);
+    }
+
+    let pending = std::mem::take(&mut state.pending_sprints);
+    for (key, taken) in pending {
+        let Some(issue) = state.issues.get_mut(&key) else {
+            continue;
+        };
+        if issue.sprint.as_ref().map(|s| s.id) == Some(taken.to.id) {
+            continue;
+        }
+        if taken.since.elapsed() >= PENDING_MOVE_TTL {
+            tracing::info!(%key, sprint = %taken.to.name, "Jira still reports the old sprint after the move; showing Jira's");
+            continue;
+        }
+        issue.sprint = Some(taken.to.clone());
+        state.pending_sprints.insert(key, taken);
     }
 }
 
@@ -854,6 +970,138 @@ mod tests {
             }]
         ));
         assert_eq!(assignee(&state, "KAN-1"), None);
+    }
+
+    fn sprint_board() -> State {
+        use crate::domain::Sprint;
+
+        let sprint = |id: u64, name: &str| Sprint {
+            id,
+            name: name.into(),
+        };
+        let in_sprint = |key: &str, rank, sprint: Sprint| {
+            let mut issue = issue(key, "1", rank);
+            issue.sprint = Some(sprint);
+            issue.assignee = None;
+            issue
+        };
+        let mut state = State::new(Scope::All);
+        state.team = Some("otter".into());
+        state.backlog_name = Some("Otter Backlog".into());
+        let issues = vec![
+            in_sprint("KAN-1", 0, sprint(9, "Otter Backlog")),
+            in_sprint("KAN-2", 1, sprint(176, "Otter 176")),
+        ];
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(JiraSnapshot {
+                    me: Me {
+                        account_id: "me".into(),
+                        display_name: "Me".into(),
+                    },
+                    layout: layout(),
+                    issues,
+                    sprints: vec![sprint(176, "Otter 176"), sprint(180, "Coral 180")],
+                    backlog: Some(sprint(9, "Otter Backlog")),
+                    mr_links: Default::default(),
+                }),
+                at: Timestamp::UNIX_EPOCH,
+            }),
+        );
+        state
+    }
+
+    fn sprint_of(state: &State, key: &str) -> Option<u64> {
+        state.issues[&IssueKey::from(key)]
+            .sprint
+            .as_ref()
+            .map(|s| s.id)
+    }
+
+    #[test]
+    fn a_backlog_ticket_is_taken_into_the_teams_sprint_and_assigned() {
+        let mut state = sprint_board();
+        assert!(state.select(&"KAN-2".into()));
+        press(&mut state, KeyCode::Enter);
+        assert!(
+            !menu_labels(&state)
+                .iter()
+                .any(|l| l.starts_with("Take into")),
+            "only for the backlog"
+        );
+        press(&mut state, KeyCode::Esc);
+
+        assert!(state.select(&"KAN-1".into()));
+        press(&mut state, KeyCode::Enter);
+        assert!(menu_labels(&state).contains(&"Take into Otter 176".to_owned()));
+        let cmds = press(&mut state, KeyCode::Char('s'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::TakeIntoSprint { sprint, account_id: Some(me), .. }]
+                if sprint.id == 176 && me == "me"
+        ));
+        assert_eq!(sprint_of(&state, "KAN-1"), Some(176));
+        assert_eq!(assignee(&state, "KAN-1").as_deref(), Some("me"));
+        assert!(!state.in_backlog(&"KAN-1".into()));
+
+        // Jira's search lags behind; the move holds until it catches up.
+        let stale = sprint_board();
+        let stale_issues: Vec<_> = stale.issues.values().cloned().collect();
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(JiraSnapshot {
+                    me: Me {
+                        account_id: "me".into(),
+                        display_name: "Me".into(),
+                    },
+                    layout: layout(),
+                    issues: stale_issues,
+                    sprints: stale.sprints.clone(),
+                    backlog: stale.backlog.clone(),
+                    mr_links: Default::default(),
+                }),
+                at: Timestamp::UNIX_EPOCH,
+            }),
+        );
+        assert_eq!(sprint_of(&state, "KAN-1"), Some(176));
+        assert_eq!(assignee(&state, "KAN-1").as_deref(), Some("me"));
+
+        update(
+            &mut state,
+            Msg::TakenIntoSprint {
+                key: "KAN-1".into(),
+                sprint: "Otter 176".into(),
+                moved: Ok(()),
+                assigned: Some(Ok(())),
+            },
+        );
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.text.as_str()),
+            Some("KAN-1 is in Otter 176 and assigned to you")
+        );
+    }
+
+    #[test]
+    fn a_refused_move_into_the_sprint_puts_the_ticket_back() {
+        let mut state = sprint_board();
+        assert!(state.select(&"KAN-1".into()));
+        press(&mut state, KeyCode::Enter);
+        press(&mut state, KeyCode::Char('s'));
+        update(
+            &mut state,
+            Msg::TakenIntoSprint {
+                key: "KAN-1".into(),
+                sprint: "Otter 176".into(),
+                moved: Err("Jira refused: sprint is closed".into()),
+                assigned: None,
+            },
+        );
+        assert_eq!(sprint_of(&state, "KAN-1"), Some(9));
+        assert_eq!(assignee(&state, "KAN-1"), None);
+        assert!(state.in_backlog(&"KAN-1".into()));
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
     }
 
     #[test]

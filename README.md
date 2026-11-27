@@ -98,6 +98,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `H` / `L` | move the ticket to the previous / next board column, when Jira has a transition into it |
 | `/` | filter the board as you type: fuzzy, on key, summary, labels, components and assignee; `Enter` keeps the filter, `Esc` clears it |
 | `Enter` then `a` | assign the ticket to yourself (also when someone else has it), or unassign yourself |
+| `Enter` then `s` | on a backlog ticket: assign it to yourself and move it into your team's active sprint |
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |
 | `S` | toggle your team's sprint / all active sprints |

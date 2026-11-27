@@ -215,6 +215,15 @@ impl JiraClient {
         .await
     }
 
+    pub async fn move_to_sprint(&self, sprint_id: u64, key: &str) -> Result<(), JiraError> {
+        self.send(
+            reqwest::Method::POST,
+            &format!("/rest/agile/1.0/sprint/{sprint_id}/issue"),
+            &serde_json::json!({ "issues": [key] }),
+        )
+        .await
+    }
+
     pub async fn myself(&self) -> Result<dto::User, JiraError> {
         self.get("/rest/api/3/myself", &[]).await
     }
@@ -536,5 +545,25 @@ mod tests {
         let client = client(&server).await;
         client.assign("A-1", Some("me-123")).await.unwrap();
         client.assign("A-1", None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn moves_an_issue_into_a_sprint() {
+        use wiremock::matchers::body_json;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/agile/1.0/sprint/176/issue"))
+            .and(body_json(json!({"issues": ["A-1"]})))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        client(&server)
+            .await
+            .move_to_sprint(176, "A-1")
+            .await
+            .unwrap();
     }
 }

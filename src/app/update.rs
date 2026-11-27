@@ -279,6 +279,16 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             vec![]
         }
+        Msg::TakenIntoSprint {
+            key,
+            sprint,
+            moved,
+            assigned,
+        } => {
+            menu::taken(state, key, sprint, moved, assigned);
+            state.dirty = true;
+            vec![]
+        }
         Msg::Launch(event) => {
             state.dirty = true;
             launch::event(state, event)
@@ -1191,6 +1201,7 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
                 .pending_moves
                 .keys()
                 .chain(state.pending_assigns.keys())
+                .chain(state.pending_sprints.keys())
                 .cloned()
                 .collect();
             state.apply_snapshot((*snapshot).clone());

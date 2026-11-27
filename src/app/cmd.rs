@@ -95,6 +95,13 @@ pub enum Cmd {
         key: IssueKey,
         account_id: Option<String>,
     },
+    /// Moves a ticket into a sprint, then assigns it to this account when
+    /// `account_id` is given.
+    TakeIntoSprint {
+        key: IssueKey,
+        sprint: crate::domain::Sprint,
+        account_id: Option<String>,
+    },
     Transition {
         key: IssueKey,
         transition_id: String,
@@ -529,6 +536,30 @@ impl Executor {
                         key,
                         status,
                         result,
+                    });
+                });
+            }
+            Cmd::TakeIntoSprint {
+                key,
+                sprint,
+                account_id,
+            } => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::write(format!("move {key} into {}", sprint.name));
+                    let moved = request.finish(jira.move_to_sprint(sprint.id, &key.0).await);
+                    let assigned = match (&moved, account_id) {
+                        (Ok(()), Some(account_id)) => {
+                            let request = Request::write(format!("assign {key} to me"));
+                            Some(request.finish(jira.assign(&key.0, Some(&account_id)).await))
+                        }
+                        _ => None,
+                    };
+                    let _ = tx.send(Msg::TakenIntoSprint {
+                        key,
+                        sprint: sprint.name,
+                        moved,
+                        assigned,
                     });
                 });
             }

@@ -60,6 +60,13 @@ pub enum Msg {
         key: IssueKey,
         result: Result<(), String>,
     },
+    /// The move into `sprint`, then the assignment when one was asked for.
+    TakenIntoSprint {
+        key: IssueKey,
+        sprint: String,
+        moved: Result<(), String>,
+        assigned: Option<Result<(), String>>,
+    },
     /// My merged merge requests, as many as `limit` asked for, and whether
     /// GitLab has more.
     Merged {
