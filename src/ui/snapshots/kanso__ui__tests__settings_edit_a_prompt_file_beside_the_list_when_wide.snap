@@ -1,0 +1,18 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 14)"
+---
+" kanso   1 Board   2 Merge requests   3 Settings                                                           Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"    Moved by someone       on               ╭ prompts/mr-review.md ──────────────────────────────────────────╮"
+"                                            │ Review {mr}.                                                   │"
+"  Interface                                 │                                                                │"
+"    Board shows            mine-unassigned  │ Be kind.                                                       │"
+"    Colors                 auto             │                                                                │"
+"    ASCII only             off              │                                                                │"
+"                                            │                                                                │"
+"  Prompts                                   │                                                                │"
+"    Ticket                 prompts/ticket.m │                                                                │"
+"  ▸ Review                 prompts/mr-revie │                                                                │"
+"    My merge request       prompts/mr-feedb ╰───────────────── ctrl-s save · ctrl-r Kanso's own · esc cancel ╯"
+" edit the prompt  ctrl-s save  ctrl-r Kanso's own  esc cancel                             synced 14 Nov 22:13 "

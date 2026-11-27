@@ -13,6 +13,9 @@ use crate::doctor::{Check, Verdict};
 /// Width of the label column, cursor marker included.
 const LABEL: usize = 26;
 
+/// From this width on, the list has a panel beside it rather than below.
+const SIDE_BY_SIDE: u16 = 100;
+
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let settings = match &state.settings {
         Loadable::Ready(settings) => settings,
@@ -21,21 +24,33 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             return message(frame, area, &format!("Could not read the config: {error}"));
         }
     };
-    let [list, side] = if area.width >= 100 {
-        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area)
-    } else {
-        Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
-    };
+    let wide = area.width >= SIDE_BY_SIDE;
     if let SettingsPane::Prompt { kind, editor } = &settings.pane {
+        // Beside the list when it fits, with more room than the side panel
+        // since a prompt is long text; over the whole screen otherwise.
+        let editor_area = if wide {
+            let [list, side] =
+                Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
+                    .areas(area);
+            render_list(frame, list, settings);
+            side
+        } else {
+            area
+        };
         super::modal::render_editor(
             frame,
-            area,
+            editor_area,
             &format!("prompts/{}", kind.file_name()),
             "ctrl-s save · ctrl-r Kanso's own · esc cancel",
             editor,
         );
         return;
     }
+    let [list, side] = if wide {
+        Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)]).areas(area)
+    } else {
+        Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
+    };
     render_list(frame, list, settings);
     match (&settings.pane, settings.row()) {
         (SettingsPane::Boards { boards, cursor }, _) => {

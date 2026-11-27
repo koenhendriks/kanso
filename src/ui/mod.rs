@@ -264,6 +264,24 @@ mod tests {
     }
 
     #[test]
+    fn settings_edit_a_prompt_file_beside_the_list_when_wide() {
+        use crate::app::state::{Loadable, SettingsPane, SettingsRow};
+        use crate::app::textarea::TextArea;
+        use crate::claude::prompt::PromptKind;
+        let mut state = settings_state();
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.cursor = (0..SettingsRow::COUNT)
+                .find(|i| SettingsRow::at(*i) == SettingsRow::Prompt(PromptKind::Review))
+                .unwrap();
+            settings.pane = SettingsPane::Prompt {
+                kind: PromptKind::Review,
+                editor: TextArea::new("Review {mr}.\n\nBe kind."),
+            };
+        }
+        assert_snapshot!(render(&state, 110, 14));
+    }
+
+    #[test]
     fn settings_edit_a_value_in_place() {
         use crate::app::state::{Loadable, SettingsPane, TextField};
         let mut state = settings_state();
