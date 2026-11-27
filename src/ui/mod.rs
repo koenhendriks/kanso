@@ -337,6 +337,10 @@ mod tests {
         state.dashboard.row = 1;
         assert_snapshot!(render(&state, 100, 16));
 
+        state.gitlab.by_project = true;
+        assert_snapshot!("dashboard_grouped_by_project", render(&state, 100, 18));
+        state.gitlab.by_project = false;
+
         // ⏎ on the merge request: its panel beside the list.
         update(
             &mut state,

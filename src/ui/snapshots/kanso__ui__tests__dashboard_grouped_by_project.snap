@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 18)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                   Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"  Your merge requests 2                                                                             "
+"   ▍api  group/ 2                                                                                   "
+"    !2                                   Export invoices                                            "
+"               pipeline failed                                                                      "
+"               1 open thread                                                                        "
+"               has conflicts                                                                        "
+"                                                                                                    "
+"  ▸ !3         approved, ready to merge  Fix rounding                                               "
+"                                                                                                    "
+"  Reviews 1                                                                                         "
+"   ▍api  group/ 1                                                                                   "
+"    !6         waiting for your review   Add logging  by Bob                                        "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+" j/k move  ⏎ open  c/C claude  o browser  p by project  [/] views  r refresh  q synced 14 Nov 22:13 "

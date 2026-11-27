@@ -344,6 +344,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::PageUp => Some(HalfPageUp),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('?') => Some(Help),

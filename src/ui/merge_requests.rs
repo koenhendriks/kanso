@@ -606,7 +606,7 @@ fn job_line(job: &FailedJob, selected: bool) -> Line<'static> {
 
 /// `▍ riverfront  acmecorp/ 3`: the project name in its own color, the
 /// group dimmed.
-fn project_header(project: &str, count: usize, color: Color) -> Line<'static> {
+pub(super) fn project_header(project: &str, count: usize, color: Color) -> Line<'static> {
     let (group, name) = match project.rsplit_once('/') {
         Some((group, name)) => (format!("{group}/"), name),
         None => (String::new(), project),
@@ -622,7 +622,7 @@ fn project_header(project: &str, count: usize, color: Color) -> Line<'static> {
 /// The theme's distinct colors for project headers. Themes often reuse a
 /// color (matte-black's blue is its accent), so duplicates are dropped. Red
 /// is left out: it means "failed" elsewhere.
-fn project_palette() -> Vec<Color> {
+pub(super) fn project_palette() -> Vec<Color> {
     let current = theme::current();
     let mut palette = Vec::new();
     for color in [

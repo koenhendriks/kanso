@@ -347,7 +347,31 @@ pub fn entries(state: &State) -> Vec<Entry> {
             }),
         }
     }
+    // Grouped (`p`): each section's merge requests by project, keeping
+    // their order within one. The project with the most pressing one comes
+    // first, as the list already has it. Tickets have no project and stay.
+    if state.gitlab.by_project {
+        let mut order: Vec<(Section, Option<String>)> = Vec::new();
+        for entry in &entries {
+            let key = (entry.section, project(state, entry));
+            if !order.contains(&key) {
+                order.push(key);
+            }
+        }
+        entries.sort_by_key(|entry| {
+            let key = (entry.section, project(state, entry));
+            order.iter().position(|k| *k == key)
+        });
+    }
     entries
+}
+
+/// The project of an entry's merge request.
+pub fn project(state: &State, entry: &Entry) -> Option<String> {
+    match &entry.subject {
+        Subject::Mr(id) => state.gitlab.get(id).map(|mr| mr.project.clone()),
+        Subject::Ticket(_) => None,
+    }
 }
 
 /// The row of the selected entry: the one with the remembered id, or the
@@ -397,6 +421,9 @@ pub fn fetch_details(state: &mut State) -> Vec<Cmd> {
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     let items = entries(state);
+    if action == Action::GroupByProject {
+        return super::update::group_by_project(state);
+    }
     let Some(row) = cursor(state, &items) else {
         return match action {
             Action::Quit => {

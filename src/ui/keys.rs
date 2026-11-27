@@ -30,6 +30,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("⏎", "open"),
             ("c/C", "claude"),
             ("o", "browser"),
+            ("p", "by project"),
             ("[/]", "views"),
             ("r", "refresh"),
             ("q", "quit"),

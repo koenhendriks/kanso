@@ -644,15 +644,19 @@ fn fetch_mr_details(state: &mut State) -> Vec<Cmd> {
         .collect()
 }
 
+/// `p`, in the Merge requests view and on the dashboard alike: merge
+/// requests grouped by project, or not, in both.
+pub(super) fn group_by_project(state: &mut State) -> Vec<Cmd> {
+    let before = state.gitlab.selection();
+    state.gitlab.by_project = !state.gitlab.by_project;
+    state.gitlab.reselect(before);
+    state.lane_prefs.mrs_by_project = state.gitlab.by_project;
+    vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())]
+}
+
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
-        Action::GroupByProject => {
-            let before = state.gitlab.selection();
-            state.gitlab.by_project = !state.gitlab.by_project;
-            state.gitlab.reselect(before);
-            state.lane_prefs.mrs_by_project = state.gitlab.by_project;
-            return vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())];
-        }
+        Action::GroupByProject => return group_by_project(state),
         Action::Refresh => {
             let limit = state.gitlab.merged_limit.max(MERGED_PAGE);
             let mut cmds = vec![Cmd::Refresh];
@@ -2259,6 +2263,47 @@ mod tests {
                 .map(|e| e.id())
                 .as_deref(),
             Some("MyMrs:group/api!1")
+        );
+    }
+
+    #[test]
+    fn p_groups_the_dashboard_by_project_like_the_merge_requests_view() {
+        use crate::app::dashboard::{Section, entries, project};
+
+        let mut state = dashboard_state();
+        let mut mrs: Vec<_> = state.gitlab.mrs.values().cloned().collect();
+        let red = mrs.iter_mut().find(|mr| mr.iid == 2).unwrap();
+        red.project = "group/web".into();
+        red.id = MrId::new("group/web", 2);
+        update(&mut state, gitlab_snapshot(mrs));
+        update(&mut state, alt('1'));
+
+        let mine = |state: &State| -> Vec<(String, String)> {
+            entries(state)
+                .iter()
+                .filter(|e| e.section == Section::MyMrs)
+                .map(|e| (project(state, e).unwrap(), e.id()))
+                .collect()
+        };
+        assert_eq!(
+            mine(&state)[0].1,
+            "MyMrs:group/web!2",
+            "ungrouped: the failed pipeline first"
+        );
+
+        let cmds = update(&mut state, key('p'));
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveLanePrefs(p)] if p.mrs_by_project));
+        assert!(
+            state.gitlab.by_project,
+            "the same setting as the Merge requests view"
+        );
+        let projects: Vec<String> = mine(&state).into_iter().map(|(p, _)| p).collect();
+        let mut runs = projects.clone();
+        runs.dedup();
+        assert_eq!(
+            runs,
+            ["group/web", "group/api"],
+            "together, the most pressing first"
         );
     }
 
