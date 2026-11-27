@@ -2014,6 +2014,7 @@ dependencies = [
  "tracing-subscriber",
  "tui-input",
  "tui-markdown",
+ "unicode-width",
  "uuid",
  "wiremock",
 ]

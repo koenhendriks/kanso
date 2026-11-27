@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{SPINNER, images, mr, theme, thread};
+use super::{SPINNER, images, mr, sections, theme, thread};
 use crate::app::state::{
     DetailState, ImageData, ItemView, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
 };
@@ -59,8 +59,14 @@ pub fn render_panel(frame: &mut Frame, area: Rect, state: &State) {
 
 fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let gitlab = &state.gitlab;
-    let mut lines: Vec<Line> = Vec::new();
-    let mut selected_line = 0;
+    // A column between the boxes and the side panel next to them.
+    let area = Rect {
+        width: area.width.saturating_sub(1),
+        ..area
+    };
+    let mut boxes: Vec<sections::Section> = Vec::new();
+    // The section holding the cursor, and its line there.
+    let mut selected: Option<(usize, usize)> = None;
     let mut index = 0;
     // Every project in the view, sorted: its position picks its color, so a
     // project has one color across sections and neighbouring groups differ.
@@ -69,13 +75,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     projects.dedup();
     let palette = project_palette();
     for (title, list) in gitlab.sections() {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {title} "), theme::bold().fg(theme::accent())),
-            Span::styled(list.len().to_string(), theme::muted()),
-        ]));
+        let mut lines = Vec::new();
         let merged_section = title == "Recently merged";
         if list.is_empty() {
             let text = if merged_section && gitlab.merged_loading {
@@ -94,42 +94,52 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
                 let color = palette[position % palette.len()];
                 lines.push(project_header(&mr.project, count, color));
             }
-            let selected = index == gitlab.cursor;
-            if selected {
-                selected_line = lines.len();
+            let is_selected = index == gitlab.cursor;
+            if is_selected {
+                selected = Some((boxes.len(), lines.len()));
             }
-            lines.push(row(state, mr, selected));
+            lines.push(row(state, mr, is_selected));
             index += 1;
         }
-    }
-
-    // The row after the merged ones; the cursor can land on it.
-    if gitlab.merged_more {
-        let selected = gitlab.on_load_more();
-        if selected {
-            selected_line = lines.len();
+        // The row after the merged ones; the cursor can land on it.
+        if merged_section && gitlab.merged_more {
+            let is_selected = gitlab.on_load_more();
+            if is_selected {
+                selected = Some((boxes.len(), lines.len()));
+            }
+            let text = if gitlab.merged_loading {
+                format!(
+                    "   {} loading more…",
+                    SPINNER[state.spinner % SPINNER.len()]
+                )
+            } else {
+                format!(
+                    "{}↓ load {MERGED_PAGE} more",
+                    if is_selected { " ▸ " } else { "   " }
+                )
+            };
+            let style = if is_selected {
+                theme::bold().fg(theme::accent())
+            } else {
+                theme::muted()
+            };
+            lines.push(Line::styled(text, style));
         }
-        let text = if gitlab.merged_loading {
-            format!(
-                "   {} loading more…",
-                SPINNER[state.spinner % SPINNER.len()]
-            )
-        } else {
-            format!(
-                "{}↓ load {MERGED_PAGE} more",
-                if selected { " ▸ " } else { "   " }
-            )
-        };
-        let style = if selected {
-            theme::bold().fg(theme::accent())
-        } else {
-            theme::muted()
-        };
-        lines.push(Line::styled(text, style));
+        boxes.push(sections::Section {
+            title,
+            count: Some(list.len()),
+            lines,
+            active: false,
+        });
     }
-
+    if let Some((at, _)) = selected {
+        boxes[at].active = true;
+    }
+    let (lines, starts) = sections::boxed(boxes, area.width);
+    let selected_line = selected.map_or(0, |(at, line)| starts[at] + line);
     let height = usize::from(area.height);
-    let offset = selected_line.saturating_sub(height.saturating_sub(2));
+    // Keep the box's bottom edge in view under the selected row.
+    let offset = (selected_line + 2).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
 }
 

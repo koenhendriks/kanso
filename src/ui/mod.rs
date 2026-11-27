@@ -9,6 +9,7 @@ mod keys;
 mod merge_requests;
 mod modal;
 mod mr;
+mod sections;
 mod settings;
 pub mod statusbar;
 pub mod theme;
@@ -580,8 +581,8 @@ mod tests {
         terminal.draw(|frame| view(frame, &state)).unwrap();
         let buffer = terminal.backend().buffer();
         let header_colors: Vec<_> = (0..20)
-            .filter(|&y| buffer[(2, y)].symbol() == "▍")
-            .map(|y| buffer[(2, y)].fg)
+            .filter(|&y| buffer[(3, y)].symbol() == "▍")
+            .map(|y| buffer[(3, y)].fg)
             .take(2)
             .collect();
         assert_eq!(header_colors.len(), 2);

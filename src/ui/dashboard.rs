@@ -4,7 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::{theme, thread};
+use super::{sections, theme, thread};
 use crate::app::dashboard::{self, Entry, Reason, Section, Subject};
 use crate::app::state::{MrPane, State};
 
@@ -49,9 +49,6 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         .max()
         .unwrap_or(0);
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
-    let mut lines: Vec<Line> = Vec::new();
-    let mut selected_line = 0;
-    let mut section: Option<Section> = None;
     // Grouped by project: a project keeps one color across sections, and
     // neighbouring groups differ, as in the Merge requests view.
     let grouped = state.gitlab.by_project;
@@ -62,26 +59,31 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     projects.sort();
     projects.dedup();
     let palette = super::merge_requests::project_palette();
+
+    let mut boxes: Vec<sections::Section> = Vec::new();
+    // The section holding the cursor, and its line there.
+    let mut selected: Option<(usize, usize)> = None;
     let mut group: Option<String> = None;
     for (index, entry) in entries.iter().enumerate() {
-        if section != Some(entry.section) {
+        if boxes
+            .last()
+            .is_none_or(|b| b.title != entry.section.title())
+        {
             group = None;
-            section = Some(entry.section);
-            if !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            let count = entries
-                .iter()
-                .filter(|e| e.section == entry.section)
-                .count();
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!(" {} ", entry.section.title()),
-                    theme::bold().fg(theme::accent()),
+            boxes.push(sections::Section {
+                title: entry.section.title().to_owned(),
+                count: Some(
+                    entries
+                        .iter()
+                        .filter(|e| e.section == entry.section)
+                        .count(),
                 ),
-                Span::styled(count.to_string(), theme::muted()),
-            ]));
+                lines: Vec::new(),
+                active: false,
+            });
         }
+        let at = boxes.len() - 1;
+        let lines = &mut boxes[at].lines;
         let project = dashboard::project(state, entry);
         if grouped && project.is_some() && project != group {
             let name = project.clone().unwrap_or_default();
@@ -100,13 +102,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             ));
             group = project;
         }
-        let selected = cursor == Some(index);
-        if selected {
-            selected_line = lines.len();
+        if cursor == Some(index) {
+            selected = Some((at, lines.len()));
         }
-        lines.extend(rows(state, entry, selected, width));
-        // Space after one with several reasons, so they read as its own; a
-        // new section brings its own blank line.
+        lines.extend(rows(state, entry, cursor == Some(index), width));
+        // Space after one with several reasons, so they read as its own;
+        // the end of the box already shows where the last one stops.
         let next_in_section = entries
             .get(index + 1)
             .is_some_and(|next| next.section == entry.section);
@@ -114,8 +115,14 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             lines.push(Line::default());
         }
     }
+    if let Some((at, _)) = selected {
+        boxes[at].active = true;
+    }
+    let (lines, starts) = sections::boxed(boxes, area.width);
+    let selected_line = selected.map_or(0, |(at, line)| starts[at] + line);
     let height = usize::from(area.height);
-    let offset = selected_line.saturating_sub(height.saturating_sub(2));
+    // Keep the box's bottom edge in view under the selected row.
+    let offset = (selected_line + 2).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
 }
 

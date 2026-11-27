@@ -4,7 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{SPINNER, input, theme};
+use super::{SPINNER, input, sections, theme};
 use crate::app::state::{Loadable, SettingsPane, SettingsRow, SettingsView, State};
 use crate::claude::prompt::PromptKind;
 use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind};
@@ -63,23 +63,23 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
 
 fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
-    let mut lines: Vec<Line> = Vec::new();
-    let mut selected_line = 0;
-    let mut section = "";
+    let mut boxes: Vec<sections::Section> = Vec::new();
+    // The section holding the cursor, and its line there.
+    let mut cursor_at: Option<(usize, usize)> = None;
     for (index, field) in FIELDS.iter().enumerate() {
-        if field.section != section {
-            section = field.section;
-            if !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            lines.push(Line::styled(
-                format!(" {section}"),
-                theme::bold().fg(theme::accent()),
-            ));
+        if boxes.last().is_none_or(|b| b.title != field.section) {
+            boxes.push(sections::Section {
+                title: field.section.to_owned(),
+                count: None,
+                lines: Vec::new(),
+                active: false,
+            });
         }
+        let at = boxes.len() - 1;
+        let lines = &mut boxes[at].lines;
         let selected = index == settings.cursor;
         if selected {
-            selected_line = lines.len();
+            cursor_at = Some((at, lines.len()));
         }
         let changed = settings.changes.contains_key(&index);
         let marker = if selected { " ▸ " } else { "   " };
@@ -101,19 +101,18 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
         }
         lines.push(Line::from(spans));
     }
-    lines.push(Line::default());
-    lines.push(Line::styled(" Prompts", theme::bold().fg(theme::accent())));
+    let mut prompts = Vec::new();
     for (offset, kind) in PromptKind::ALL.into_iter().enumerate() {
         let selected = FIELDS.len() + offset == settings.cursor;
         if selected {
-            selected_line = lines.len();
+            cursor_at = Some((boxes.len(), prompts.len()));
         }
         let (marker, label_style) = if selected {
             (" ▸ ", theme::bold().fg(theme::accent()))
         } else {
             ("   ", Style::new())
         };
-        lines.push(Line::from(vec![
+        prompts.push(Line::from(vec![
             Span::styled(marker, theme::bold().fg(theme::accent())),
             Span::styled(
                 format!("{:<width$}", kind.title(), width = LABEL - 3),
@@ -122,16 +121,29 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
             Span::styled(format!("prompts/{}", kind.file_name()), theme::muted()),
         ]));
     }
+    boxes.push(sections::Section {
+        title: "Prompts".to_owned(),
+        count: None,
+        lines: prompts,
+        active: false,
+    });
+    if let Some((at, _)) = cursor_at {
+        boxes[at].active = true;
+    }
+    let (lines, starts) = sections::boxed(boxes, area.width);
+    let selected_line = cursor_at.map_or(0, |(at, line)| starts[at] + line);
 
     let height = usize::from(area.height);
-    let offset = selected_line.saturating_sub(height.saturating_sub(2));
+    // Keep the box's bottom edge in view under the selected row.
+    let offset = (selected_line + 2).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
 
     if let SettingsPane::Editing(field) = &settings.pane {
         let row = (selected_line - offset) as u16;
-        let x = LABEL as u16;
-        if row < area.height && x < area.width {
-            let at = Rect::new(area.x + x, area.y + row, area.width - x, 1);
+        // Inside the box: past its left edge, short of its right one.
+        let x = LABEL as u16 + 1;
+        if row < area.height && x + 1 < area.width {
+            let at = Rect::new(area.x + x, area.y + row, area.width - x - 1, 1);
             frame.render_widget(ratatui::widgets::Clear, at);
             let text = field.0.value();
             let masked = FIELDS[settings.cursor].kind == Kind::Secret
