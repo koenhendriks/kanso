@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::ops::Range;
 
 use ratatui::Frame;
@@ -9,7 +8,8 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{mr, theme, thread};
 use crate::app::state::{
-    DetailState, ItemView, Loadable, ReviewItem, TicketFolds, TicketPane, TicketRow, TicketSection,
+    DetailState, GitlabState, ItemView, Loadable, ReviewItem, TicketFolds, TicketPane, TicketRow,
+    TicketSection,
 };
 use crate::domain::{Comments, Issue, MergeRequest, MrState};
 
@@ -33,7 +33,7 @@ pub fn render(
     ticket: Ticket,
     (scroll, pane): (u16, TicketPane),
     focused: bool,
-    job_logs: (&HashMap<u64, Loadable<Vec<String>>>, usize),
+    (gitlab, spinner): (&GitlabState, usize),
 ) {
     let Ticket {
         issue,
@@ -52,7 +52,12 @@ pub fn render(
                     mr.reference(),
                     index + 1
                 );
-                thread::render(frame, area, title, open, scroll);
+                thread::render(
+                    frame,
+                    area,
+                    (title, open, scroll),
+                    (&gitlab.images, spinner),
+                );
                 return;
             }
         }
@@ -65,8 +70,8 @@ pub fn render(
                     job.name,
                     job.stage
                 );
-                let log = job.id.and_then(|id| job_logs.0.get(&id));
-                thread::render_job(frame, area, title, log, (from_bottom, job_logs.1));
+                let log = job.id.and_then(|id| gitlab.job_logs.get(&id));
+                thread::render_job(frame, area, title, log, (from_bottom, spinner));
                 return;
             }
         }
@@ -373,7 +378,10 @@ fn merge_request_lines(
                         ("    ✎ ", theme::bold())
                     };
                     let first_line = thread.body.lines().next().unwrap_or_default();
-                    let excerpt: String = first_line.chars().take(120).collect();
+                    let excerpt: String = crate::domain::markdown::name_images(first_line)
+                        .chars()
+                        .take(120)
+                        .collect();
                     let mut spans = vec![
                         Span::styled(marker, Style::new().fg(current.accent)),
                         Span::styled(thread.author.clone(), author_style),

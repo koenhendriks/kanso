@@ -223,7 +223,12 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                         index + 1,
                         detail.threads.len()
                     );
-                    thread::render(frame, area, title, open, scroll);
+                    thread::render(
+                        frame,
+                        area,
+                        (title, open, scroll),
+                        (&state.gitlab.images, state.spinner),
+                    );
                     return;
                 }
                 // Jobs come after the threads in the list of items.
@@ -323,7 +328,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                                 .body
                                 .lines()
                                 .take(6)
-                                .map(|l| Line::raw(l.to_owned()))
+                                .map(|l| Line::raw(crate::domain::markdown::name_images(l)))
                                 .collect();
                             let body = thread::wrap_indented(body, inner_width, "    ");
                             // Selecting only restyles the head, so it wraps the same.

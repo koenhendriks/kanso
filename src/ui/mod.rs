@@ -122,7 +122,7 @@ fn board_view(
                 },
                 (open.scroll, open.pane),
                 true,
-                (&state.gitlab.job_logs, state.spinner),
+                (&state.gitlab, state.spinner),
             );
             anchor
         }
@@ -145,7 +145,7 @@ fn board_view(
                         },
                         (0, crate::app::state::TicketPane::Ticket),
                         false,
-                        (&state.gitlab.job_logs, state.spinner),
+                        (&state.gitlab, state.spinner),
                     )
                 }
                 None => detail::render_empty(frame, preview_area),
@@ -618,6 +618,36 @@ mod tests {
             scroll: 0,
         });
         assert_snapshot!(render(&state, 130, 16));
+    }
+
+    #[test]
+    fn a_thread_names_its_image_in_the_panel_and_shows_it_when_opened() {
+        use crate::app::state::{DetailState, ItemView, MrPane};
+
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        for (_, detail) in state.gitlab.details.values_mut() {
+            if let DetailState::Ready(detail) = detail {
+                detail.threads[0].body = "Now some variables are `mixed`.\n\nSee:\n![Screenshot_2026-09-22](/uploads/861a/Screenshot.png){width=900 height=362}".into();
+            }
+        }
+        state
+            .gitlab
+            .folds
+            .set(crate::app::state::PanelSection::Threads, false);
+        state.gitlab.pane = MrPane::Panel {
+            cursor: 0,
+            scroll: 0,
+        };
+        assert_snapshot!("thread_preview_names_the_image", render(&state, 130, 30));
+        state.gitlab.pane = MrPane::Item(ItemView::Thread {
+            index: 0,
+            scroll: 0,
+        });
+        assert_snapshot!(
+            "opened_thread_shows_where_its_image_goes",
+            render(&state, 130, 18)
+        );
     }
 
     #[test]

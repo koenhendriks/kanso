@@ -36,6 +36,26 @@ static IMAGE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid regex")
 });
 
+/// `![alt](src)` anywhere in a line, with GitLab's optional `{width=..}`.
+static INLINE_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)(?:\{[^}]*\})?"#)
+        .expect("valid regex")
+});
+
+/// A line of Markdown with its images named instead of spelled out, for
+/// previews that show the text as it is.
+pub fn name_images(line: &str) -> String {
+    INLINE_IMAGE
+        .replace_all(line, |found: &regex::Captures| {
+            let image = ImageRef {
+                alt: found[1].to_owned(),
+                src: found[2].to_owned(),
+            };
+            format!("▣ {}", image.label())
+        })
+        .into_owned()
+}
+
 /// Splits Markdown into prose, fenced code blocks (``` or ~~~, at least
 /// three, closed by the same character run) and images on a line of their
 /// own. An unclosed fence runs to the end.
@@ -108,6 +128,20 @@ fn fence_of(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_name_images_instead_of_spelling_them_out() {
+        assert_eq!(
+            name_images(
+                "![Screenshot_2026-09-22](/uploads/861a/Screenshot.png){width=900 height=362}"
+            ),
+            "▣ Screenshot_2026-09-22"
+        );
+        assert_eq!(
+            name_images("See ![image](/uploads/a/shot.png) and [a link](/x)"),
+            "See ▣ shot.png and [a link](/x)"
+        );
+    }
 
     #[test]
     fn finds_images_on_their_own_line_but_not_in_code_or_prose() {

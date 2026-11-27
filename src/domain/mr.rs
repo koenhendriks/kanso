@@ -209,6 +209,17 @@ pub struct ReviewThread {
     pub replies: Vec<ThreadNote>,
 }
 
+impl ReviewThread {
+    /// The images on lines of their own, in the opening comment and the
+    /// replies, in order.
+    pub fn images(&self) -> Vec<super::markdown::ImageRef> {
+        std::iter::once(&self.body)
+            .chain(self.replies.iter().map(|reply| &reply.body))
+            .flat_map(|body| super::markdown::images_in(body))
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadNote {
     pub author: String,

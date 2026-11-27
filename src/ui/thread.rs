@@ -4,22 +4,35 @@
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use std::collections::HashMap;
+
+use ratatui::layout::{Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
-use crate::app::state::Loadable;
+use crate::app::state::{ImageData, Loadable};
 use crate::domain::markdown::{Chunk, ImageRef, split};
 use crate::domain::mr::ReviewThread;
 
+/// Rows an image in a thread takes at most.
+const IMAGE_ROWS: u16 = 16;
+
 /// One thread with all its replies, scrollable, messages separated by a
-/// thin rule.
-pub fn render(frame: &mut Frame, area: Rect, title: String, thread: &ReviewThread, scroll: u16) {
+/// thin rule. Images are drawn where they are once fetched (see
+/// `GitlabState::images`), like the description's.
+pub fn render(
+    frame: &mut Frame,
+    area: Rect,
+    (title, thread, scroll): (String, &ReviewThread, u16),
+    (images, spinner): (&HashMap<String, Loadable<ImageData>>, usize),
+) {
     let current = theme::current();
     let inner_width = area.width.saturating_sub(2);
     let mut lines = Vec::new();
+    // Each image goes over the blank lines from `line` on, once drawn.
+    let mut placed: Vec<(usize, String, ImageData, Size)> = Vec::new();
     if let Some(location) = &thread.location {
         lines.push(Line::styled(location.clone(), theme::muted()));
         lines.push(Line::default());
@@ -51,11 +64,27 @@ pub fn render(frame: &mut Frame, area: Rect, title: String, thread: &ReviewThrea
             ));
         }
         lines.push(Line::from(head));
-        // Indented under the author.
-        for line in markdown(body, inner_width.saturating_sub(2)) {
-            let mut indented = Line::from(Span::raw("  ")).style(line.style);
-            indented.spans.extend(line.spans);
-            lines.push(indented);
+        // Indented under the author, and wrapped here so a line is a row,
+        // which is what placing the images needs.
+        let width = inner_width.saturating_sub(2);
+        for part in markdown_parts(body, width) {
+            match part {
+                Part::Lines(text) => lines.extend(wrap_indented(text, inner_width, "  ")),
+                Part::Image(image) => {
+                    let loaded = images.get(&image.src);
+                    lines.push(image_caption(&image, loaded, spinner));
+                    let size = match loaded {
+                        Some(Loadable::Ready(data)) => {
+                            super::images::inline_size(&data.0, Size::new(width, IMAGE_ROWS))
+                        }
+                        _ => None,
+                    };
+                    if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
+                        placed.push((lines.len(), image.src.clone(), data.clone(), size));
+                        lines.extend((0..=size.height).map(|_| Line::default()));
+                    }
+                }
+            }
         }
         lines.push(Line::default());
     }
@@ -65,6 +94,11 @@ pub fn render(frame: &mut Frame, area: Rect, title: String, thread: &ReviewThrea
         .border_style(Style::new().fg(current.accent))
         .title(Line::styled(title, theme::bold()))
         .title_bottom(Line::styled(" j/k scroll · h back ", theme::muted()).right_aligned());
+    let inner = block.inner(area);
+    let rows_above: Vec<u16> = placed
+        .iter()
+        .map(|(line, ..)| wrapped_rows(&lines[..*line], inner.width))
+        .collect();
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -72,6 +106,42 @@ pub fn render(frame: &mut Frame, area: Rect, title: String, thread: &ReviewThrea
             .block(block),
         area,
     );
+    for ((_, key, image, size), above) in placed.iter().zip(rows_above) {
+        let top = i32::from(above) - i32::from(scroll);
+        super::images::render_inline(
+            frame,
+            inner,
+            key,
+            &image.0,
+            *size,
+            (2, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
+        );
+    }
+}
+
+/// The line above an image in a thread: its name, or how fetching it went.
+fn image_caption(
+    image: &ImageRef,
+    loaded: Option<&Loadable<ImageData>>,
+    spinner: usize,
+) -> Line<'static> {
+    let current = theme::current();
+    let mut spans = vec![
+        Span::styled("  ▣ ", Style::new().fg(current.accent)),
+        Span::styled(image.label(), theme::muted()),
+    ];
+    match loaded {
+        None | Some(Loadable::Loading) => spans.push(Span::styled(
+            format!("  {} loading", SPINNER[spinner % SPINNER.len()]),
+            theme::muted(),
+        )),
+        Some(Loadable::Failed(error)) => spans.push(Span::styled(
+            format!("  could not load: {error}"),
+            Style::new().fg(current.red),
+        )),
+        Some(Loadable::Ready(_)) => {}
+    }
+    Line::from(spans)
 }
 
 /// The end of a failed job's log, in its own colors. `from_bottom` counts

@@ -36,9 +36,14 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         msg,
         Msg::Sync(_) | Msg::Gitlab(_) | Msg::MrDetail { .. } | Msg::ClaudeActivity(_)
     );
+    // What can open a thread, or bring its details.
+    let may_open_thread = matches!(msg, Msg::Key(_) | Msg::MrDetail { .. });
     let mut cmds = handle(state, msg);
     if changes_dashboard {
         cmds.extend(dashboard::notify(state));
+    }
+    if may_open_thread {
+        cmds.extend(fetch_thread_images(state));
     }
     // Notices vanish on the next key; the log keeps every error shown.
     if let Some(notice) = &state.notice
@@ -724,6 +729,38 @@ fn fetch_images(state: &mut State) -> Vec<Cmd> {
     cmds
 }
 
+/// The images of the review thread open in the Merge requests view or the
+/// ticket detail, fetched once like the description's.
+fn fetch_thread_images(state: &mut State) -> Vec<Cmd> {
+    let wanted: Vec<(String, String)> = {
+        let open = match state.focus() {
+            Focus::Mr(MrPane::Item(ItemView::Thread { index, .. })) => {
+                state.gitlab.selected_items().get(index).copied()
+            }
+            Focus::Ticket(TicketPane::Item(ItemView::Thread { index, .. })) => state
+                .selected_key()
+                .and_then(|key| state.ticket_items(key).get(index).copied()),
+            _ => None,
+        };
+        match open {
+            Some(ReviewItem::Thread(mr, thread)) => thread
+                .images()
+                .into_iter()
+                .filter(|image| !state.gitlab.images.contains_key(&image.src))
+                .map(|image| (mr.project.clone(), image.src))
+                .collect(),
+            _ => vec![],
+        }
+    };
+    wanted
+        .into_iter()
+        .map(|(project, src)| {
+            state.gitlab.images.insert(src.clone(), Loadable::Loading);
+            Cmd::FetchImage { project, src }
+        })
+        .collect()
+}
+
 /// The panel focused with the cursor on `row`, or on its first row when
 /// that row is not shown.
 fn panel_at(state: &State, row: PanelRow) -> MrPane {
@@ -1023,6 +1060,7 @@ fn thread_step(thread: &ReviewThread, index: usize, scroll: u16, action: Action)
         .chain(thread.replies.iter().map(|r| r.body.as_str()))
         .map(|body| body.lines().count() * 2 + body.len() / 40 + 4)
         .sum::<usize>()
+        + thread.images().len() * 18
         + 2;
     let max = u16::try_from(lines).unwrap_or(u16::MAX);
     let scroll = match action {
@@ -2706,6 +2744,52 @@ mod tests {
         update(&mut state, alt('3'));
         update(&mut state, key('G'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
+    }
+
+    #[test]
+    fn an_opened_thread_fetches_its_images_once() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::{MrDetail, ReviewThread};
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        update(&mut state, alt('3'));
+        let id = MrId::new("group/api", 4);
+        let updated = state.gitlab.mrs[&id].updated_at;
+        state.gitlab.details.insert(
+            id,
+            (
+                updated,
+                DetailState::Ready(MrDetail {
+                    description: String::new(),
+                    threads: vec![ReviewThread {
+                        author: "Ada".into(),
+                        location: None,
+                        body: "See:\n![shot](/uploads/abc/shot.png){width=900 height=362}".into(),
+                        created_at: None,
+                        replies: vec![],
+                    }],
+                    failed_jobs: vec![],
+                }),
+            ),
+        );
+        state.gitlab.pane = MrPane::Item(ItemView::Thread {
+            index: 0,
+            scroll: 0,
+        });
+        let cmds = update(&mut state, key('j'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::FetchImage { project, src }]
+                if project == "group/api" && src == "/uploads/abc/shot.png"
+        ));
+        assert!(
+            update(&mut state, key('j')).is_empty(),
+            "not fetched again while it loads"
+        );
     }
 
     #[test]
