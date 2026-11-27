@@ -75,6 +75,14 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             selected_line = lines.len();
         }
         lines.extend(rows(state, entry, selected, width));
+        // Space after one with several reasons, so they read as its own; a
+        // new section brings its own blank line.
+        let next_in_section = entries
+            .get(index + 1)
+            .is_some_and(|next| next.section == entry.section);
+        if entry.reasons.len() > 1 && next_in_section {
+            lines.push(Line::default());
+        }
     }
     let height = usize::from(area.height);
     let offset = selected_line.saturating_sub(height.saturating_sub(2));
