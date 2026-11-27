@@ -11,7 +11,8 @@ pub mod session;
 pub use board::{BoardLayout, ColumnDef};
 pub use filter::Scope;
 pub use issue::{
-    Comment, Comments, Issue, IssueKey, Me, Person, Sprint, Status, StatusCategory, Transition,
+    Comment, Comments, Issue, IssueKey, Me, Parent, Person, Sprint, Status, StatusCategory,
+    Transition,
 };
 pub use mr::{GitlabUser, JiraMrRef, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
 pub use session::ClaudeSession;

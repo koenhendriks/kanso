@@ -1,6 +1,7 @@
 mod app;
 mod claude;
 mod cli;
+mod clipboard;
 mod config;
 mod doctor;
 mod domain;

@@ -84,6 +84,10 @@ pub enum Msg {
         text: String,
     },
     Settings(SettingsEvent),
+    Copied {
+        what: String,
+        result: Result<(), String>,
+    },
     TmuxLive(HashSet<String>),
     /// What each Claude session in tmux is doing, from its transcript.
     ClaudeActivity(std::collections::HashMap<IssueKey, crate::claude::transcript::Activity>),

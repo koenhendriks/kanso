@@ -64,6 +64,13 @@ impl Sprint {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parent {
+    pub key: IssueKey,
+    pub summary: String,
+    pub url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Issue {
     pub key: IssueKey,
@@ -83,6 +90,9 @@ pub struct Issue {
     /// The active sprint the issue is in, when the board is filtered on sprints.
     #[serde(default)]
     pub sprint: Option<Sprint>,
+    /// The epic or story it is a part of.
+    #[serde(default)]
+    pub parent: Option<Parent>,
 }
 
 /// The latest comments on a ticket, oldest first, and how many it has.

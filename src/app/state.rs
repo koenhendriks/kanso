@@ -55,6 +55,8 @@ pub enum MenuAction {
     UnassignMe,
     /// A backlog ticket: assign it to me and move it into the sprint.
     TakeIntoSprint,
+    CopyLink,
+    CopyParentLink,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

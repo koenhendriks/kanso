@@ -108,6 +108,19 @@ pub struct IssueFields {
     pub components: Vec<Named>,
     pub updated: String,
     pub description: Option<serde_json::Value>,
+    pub parent: Option<ParentRef>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ParentRef {
+    pub key: String,
+    pub fields: Option<ParentFields>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ParentFields {
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -228,5 +241,4 @@ pub struct TransitionField {
     pub has_default_value: bool,
 }
 
-pub const ISSUE_FIELDS: &str =
-    "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description";
+pub const ISSUE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description,parent";

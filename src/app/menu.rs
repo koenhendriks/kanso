@@ -59,6 +59,15 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
     items.push(item(claude, Some('c'), MenuAction::Claude, false));
     items.push(item("Worktree", Some('w'), MenuAction::Worktree, false));
     items.push(item("Open in Jira", Some('o'), MenuAction::OpenJira, false));
+    items.push(item("Copy link", Some('y'), MenuAction::CopyLink, false));
+    if let Some(parent) = &issue.parent {
+        items.push(item(
+            &format!("Copy parent link ({})", parent.key),
+            Some('Y'),
+            MenuAction::CopyParentLink,
+            false,
+        ));
+    }
     match mrs.as_slice() {
         [] => {}
         [only] => items.push(item(
@@ -234,6 +243,20 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
         }
         MenuAction::UnassignMe => assign(state, &key, None),
         MenuAction::TakeIntoSprint => take_into_sprint(state, &key),
+        MenuAction::CopyLink => match state.issue(&key) {
+            Some(issue) => vec![Cmd::Copy {
+                text: issue.url.clone(),
+                what: format!("the link to {key}"),
+            }],
+            None => vec![],
+        },
+        MenuAction::CopyParentLink => match state.issue(&key).and_then(|i| i.parent.as_ref()) {
+            Some(parent) => vec![Cmd::Copy {
+                text: parent.url.clone(),
+                what: format!("the link to {}", parent.key),
+            }],
+            None => vec![],
+        },
         MenuAction::MoveTo => vec![],
     }
 }
@@ -753,7 +776,8 @@ mod tests {
                 "Unassign me",
                 "Start Claude",
                 "Worktree",
-                "Open in Jira"
+                "Open in Jira",
+                "Copy link"
             ]
         );
 
@@ -1102,6 +1126,55 @@ mod tests {
         assert_eq!(assignee(&state, "KAN-1"), None);
         assert!(state.in_backlog(&"KAN-1".into()));
         assert!(state.notice.as_ref().is_some_and(|n| n.error));
+    }
+
+    #[test]
+    fn the_menu_copies_the_link_and_the_parents_link() {
+        let mut state = board();
+        press(&mut state, KeyCode::Enter);
+        assert!(menu_labels(&state).contains(&"Copy link".to_owned()));
+        assert!(
+            !menu_labels(&state)
+                .iter()
+                .any(|l| l.starts_with("Copy parent")),
+            "only when there is a parent"
+        );
+        let cmds = press(&mut state, KeyCode::Char('y'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Copy { text, what }]
+                if text == "https://example.atlassian.net/browse/KAN-1" && what == "the link to KAN-1"
+        ));
+        assert!(state.modal.is_none());
+
+        state
+            .issues
+            .get_mut(&IssueKey::from("KAN-1"))
+            .unwrap()
+            .parent = Some(crate::domain::Parent {
+            key: "KAN-9".into(),
+            summary: "Invoices".into(),
+            url: "https://example.atlassian.net/browse/KAN-9".into(),
+        });
+        press(&mut state, KeyCode::Enter);
+        assert!(menu_labels(&state).contains(&"Copy parent link (KAN-9)".to_owned()));
+        let cmds = press(&mut state, KeyCode::Char('Y'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Copy { text, .. }] if text == "https://example.atlassian.net/browse/KAN-9"
+        ));
+
+        update(
+            &mut state,
+            Msg::Copied {
+                what: "the link to KAN-9".into(),
+                result: Ok(()),
+            },
+        );
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.text.as_str()),
+            Some("Copied the link to KAN-9")
+        );
     }
 
     #[test]

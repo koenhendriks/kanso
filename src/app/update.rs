@@ -311,6 +311,14 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             launch::prompt_loaded(state, task, text)
         }
+        Msg::Copied { what, result } => {
+            state.notice = Some(match result {
+                Ok(()) => Notice::info(format!("Copied {what}")),
+                Err(error) => Notice::error(format!("Could not copy {what}: {error}")),
+            });
+            state.dirty = true;
+            vec![]
+        }
         Msg::Settings(event) => {
             state.dirty = true;
             settings::event(state, event)

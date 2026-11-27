@@ -4,7 +4,7 @@ use super::{adf, dto};
 use crate::config::JiraConfig;
 use crate::domain::{
     BoardLayout, ColumnDef, Comment, Comments, Issue, IssueKey, JiraMrRef, Me, MrId, MrState,
-    Person, Status, StatusCategory, Transition,
+    Parent, Person, Status, StatusCategory, Transition,
 };
 
 pub fn me(user: dto::User) -> Me {
@@ -62,7 +62,13 @@ pub fn layout(board: &dto::BoardConfiguration, config: &JiraConfig) -> BoardLayo
 
 pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
     let fields = raw.fields;
-    let url = format!("{}/browse/{}", host.trim_end_matches('/'), raw.key);
+    let browse = |key: &str| format!("{}/browse/{key}", host.trim_end_matches('/'));
+    let url = browse(&raw.key);
+    let parent = fields.parent.map(|parent| Parent {
+        url: browse(&parent.key),
+        summary: parent.fields.map(|f| f.summary).unwrap_or_default(),
+        key: IssueKey(parent.key),
+    });
 
     Issue {
         key: IssueKey(raw.key),
@@ -83,6 +89,7 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         url,
         rank,
         sprint: None,
+        parent,
     }
 }
 
@@ -192,6 +199,30 @@ mod tests {
             .map(|c| (c.author.as_str(), c.body_md.trim()))
             .collect();
         assert_eq!(read, [("Someone", "First"), ("Grace", "Second")]);
+    }
+
+    #[test]
+    fn an_issue_knows_its_parent_and_where_both_live() {
+        let raw: dto::Issue = serde_json::from_value(serde_json::json!({
+            "key": "KAN-7",
+            "fields": {
+                "summary": "Export",
+                "status": {"id": "1", "name": "To Do", "statusCategory": {"key": "new"}},
+                "updated": "2026-11-27T10:00:00.000+0100",
+                "parent": {"id": "100", "key": "KAN-1", "fields": {"summary": "Invoices"}}
+            }
+        }))
+        .unwrap();
+        let issue = issue(raw, 0, "https://example.atlassian.net/");
+        assert_eq!(issue.url, "https://example.atlassian.net/browse/KAN-7");
+        assert_eq!(
+            issue.parent,
+            Some(Parent {
+                key: "KAN-1".into(),
+                summary: "Invoices".into(),
+                url: "https://example.atlassian.net/browse/KAN-1".into(),
+            })
+        );
     }
 
     #[test]

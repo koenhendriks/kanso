@@ -72,6 +72,7 @@ pub(crate) mod tests {
             url: format!("https://example.atlassian.net/browse/{key}"),
             rank,
             sprint: None,
+            parent: None,
         }
     }
 

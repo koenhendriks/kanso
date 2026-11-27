@@ -111,6 +111,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `/` | filter the board as you type: fuzzy, on key, summary, labels, components and assignee; `Enter` keeps the filter, `Esc` clears it |
 | `Enter` then `a` | assign the ticket to yourself (also when someone else has it), or unassign yourself |
 | `Enter` then `s` | on a backlog ticket: assign it to yourself and move it into your team's active sprint |
+| `Enter` then `y` / `Y` | copy the link to the ticket / to its parent (when it has one); `wl-copy`, `xclip`, `xsel` or `pbcopy` do the copying, otherwise the terminal (OSC 52) |
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |
 | `P` | All, with a lane per person (you first, then by name, then Unassigned); `P` again shows one lane. Folded lanes are remembered |

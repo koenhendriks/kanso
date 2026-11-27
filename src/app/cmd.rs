@@ -121,6 +121,11 @@ pub enum Cmd {
     TestSettings(Vec<(usize, Option<String>)>),
     /// The Jira boards the account these changes make can see.
     FetchBoards(Vec<(usize, Option<String>)>),
+    /// Puts `text` on the clipboard; `what` names it in the notice.
+    Copy {
+        text: String,
+        what: String,
+    },
     /// A prompt file, to edit on the settings screen.
     ReadPrompt(PromptKind),
     SavePrompt {
@@ -711,6 +716,20 @@ impl Executor {
                         Err(err) => Err(err),
                     };
                     let _ = tx.send(Msg::Settings(SettingsEvent::Boards(result)));
+                });
+            }
+            Cmd::Copy { text, what } => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = crate::clipboard::copy(&text);
+                    match &result {
+                        Ok(how) => tracing::debug!(%what, how, "copied"),
+                        Err(err) => tracing::warn!(%what, %err, "could not copy"),
+                    }
+                    let _ = tx.send(Msg::Copied {
+                        what,
+                        result: result.map(|_| ()),
+                    });
                 });
             }
             Cmd::ReadPrompt(kind) => {
