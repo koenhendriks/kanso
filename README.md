@@ -64,7 +64,7 @@ Kanso opens on the Dashboard (Alt+1): what needs you now, in sections.
 - **Reviews**: merge requests waiting for your review, and teammates' merge requests short of approvals, that you have not approved.
 - **Your tickets**: tickets of yours in progress without a merge request yet.
 
-`Enter` opens the item where it lives: a merge request in the Merge requests view, a ticket in its detail on the board, and a finished Claude session in its tmux window. `c` starts Claude for it, `o` opens it in the browser. The cursor stays on its item when the list changes.
+`Enter` on a merge request opens its side panel next to the list, the same panel as in the Merge requests view with the same keys (`h` or `Esc` closes it). A ticket opens in its detail on the board, and a finished Claude session in its tmux window. `c` starts Claude for it, `o` opens it in the browser. The cursor stays on its item when the list changes.
 
 ## Merge requests
 

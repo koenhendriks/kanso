@@ -336,6 +336,18 @@ mod tests {
         state.view = View::Dashboard;
         state.dashboard.row = 1;
         assert_snapshot!(render(&state, 100, 16));
+
+        // ⏎ on the merge request: its panel beside the list.
+        update(
+            &mut state,
+            Msg::Key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Enter,
+            )),
+        );
+        assert_snapshot!(
+            "dashboard_with_a_merge_request_panel",
+            render(&state, 130, 16)
+        );
     }
 
     #[test]

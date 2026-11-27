@@ -91,7 +91,14 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             ) {
                 return chat::key(state, key);
             }
-            match state.keymap.action(state.view, state.mode(), key) {
+            // The merge request panel on the dashboard has the keys it has
+            // in the Merge requests view.
+            let view = if state.dashboard_panel_open() {
+                View::MergeRequests
+            } else {
+                state.view
+            };
+            match state.keymap.action(view, state.mode(), key) {
                 Some(action) => act(state, action),
                 None => vec![],
             }
@@ -396,7 +403,17 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if state.view == View::Settings {
         return settings::act(state, action);
     }
+    if state.view == View::Dashboard && state.dashboard_panel_open() {
+        let cmds = mr_view(state, action);
+        // Back out of the panel: the dashboard's list again.
+        if !state.dashboard_panel_open() {
+            state.dashboard.panel = None;
+            state.gitlab.pane = MrPane::List;
+        }
+        return cmds;
+    }
     if state.view == View::Dashboard {
+        state.dashboard.panel = None;
         return dashboard::act(state, action);
     }
     if state.view == View::MergeRequests {
@@ -684,7 +701,8 @@ fn image_step(state: &mut State, index: usize, action: Action) {
 /// The images of the selected merge request's description, once that is
 /// unfolded: until then nobody looks at them, so they are not fetched.
 fn fetch_images(state: &mut State) -> Vec<Cmd> {
-    if state.view != View::MergeRequests || state.gitlab.folds.folded(PanelSection::Description) {
+    let shown = state.view == View::MergeRequests || state.dashboard_panel_open();
+    if !shown || state.gitlab.folds.folded(PanelSection::Description) {
         return vec![];
     }
     let Some(project) = state.gitlab.selected().map(|mr| mr.project.clone()) else {
@@ -1087,6 +1105,24 @@ fn shown(state: &mut State) -> Vec<Cmd> {
     }
 }
 
+/// The merge request panel beside the dashboard's list, on `id`. One the
+/// Merge requests view does not list opens in that view instead.
+pub(super) fn open_mr_beside(state: &mut State, id: &MrId) -> Vec<Cmd> {
+    state.gitlab.reselect(Some(Selection::Mr(id.clone())));
+    if state.gitlab.selected().is_none_or(|mr| mr.id != *id) {
+        tracing::debug!(%id, "not in the merge request list; opening the view");
+        return open_mr(state, id);
+    }
+    state.gitlab.pane = MrPane::Panel {
+        cursor: 0,
+        scroll: 0,
+    };
+    state.dashboard.panel = Some(id.clone());
+    let mut cmds = fetch_selected_mr_detail(state);
+    cmds.extend(fetch_images(state));
+    cmds
+}
+
 /// The Merge requests view with `id` selected.
 pub(super) fn open_mr(state: &mut State, id: &MrId) -> Vec<Cmd> {
     state.view = View::MergeRequests;
@@ -1151,7 +1187,7 @@ pub(super) fn show_mr(state: &mut State, ticket: &IssueKey, id: MrId) -> Vec<Cmd
 /// requests that changed, and the cursor can land on a new one. The side
 /// panel would otherwise say "loading" until the cursor moves.
 fn fetch_shown_mr_detail(state: &mut State) -> Vec<Cmd> {
-    if state.view != View::MergeRequests {
+    if state.view != View::MergeRequests && !state.dashboard_panel_open() {
         return vec![];
     }
     let mut cmds = fetch_selected_mr_detail(state);
@@ -2089,11 +2125,24 @@ mod tests {
             PromptKind::Feedback,
             "my own merge request"
         );
-        update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
-        assert_eq!(state.view, View::MergeRequests);
+        // The merge request opens in its panel beside the list, in place.
+        let cmds = update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(state.view, View::Dashboard);
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(2));
+        assert!(matches!(state.focus(), Focus::Mr(MrPane::Panel { .. })));
+        assert!(matches!(cmds.as_slice(), [Cmd::FetchMrDetail(mr)] if mr.iid == 2));
+        assert_eq!(
+            claude_for(&state).0,
+            PromptKind::Feedback,
+            "c in the panel is about its merge request"
+        );
+        update(&mut state, key('h'));
+        assert_eq!(state.focus(), Focus::Dashboard, "h goes back to the list");
+        assert_eq!(state.dashboard.panel, None);
+        update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        update(&mut state, press_key(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Dashboard, "and so does esc");
 
-        update(&mut state, alt('1'));
         while crate::app::dashboard::selected(&state).map(|i| i.id())
             != Some("Reviews:group/api!6".into())
         {

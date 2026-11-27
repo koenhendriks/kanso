@@ -41,12 +41,18 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area)
     };
     render_list(frame, list_area, state);
+    render_panel(frame, detail_area, state);
+}
+
+/// The side panel of the selected merge request, or its chat.
+pub fn render_panel(frame: &mut Frame, area: Rect, state: &State) {
+    let gitlab = &state.gitlab;
     match gitlab.selected() {
         Some(mr) if gitlab.pane == MrPane::Chat => {
             let key = crate::domain::IssueKey(mr.id.0.clone());
-            super::chat::render(frame, detail_area, state.chats.get(&key), state.spinner);
+            super::chat::render(frame, area, state.chats.get(&key), state.spinner);
         }
-        Some(mr) => render_detail(frame, detail_area, state, mr),
+        Some(mr) => render_detail(frame, area, state, mr),
         None => {}
     }
 }
@@ -412,7 +418,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
 }
 
 /// One of the description's images over the whole view.
-fn render_image(frame: &mut Frame, area: Rect, state: &State, index: usize) {
+pub fn render_image(frame: &mut Frame, area: Rect, state: &State, index: usize) {
     let images_list = state.gitlab.selected_images();
     let Some(image) = images_list.get(index) else {
         return;

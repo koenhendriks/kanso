@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 130, 16)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                                                 Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"  Your merge requests 2                                          ╭ group/api !3 ─────────────────────────────────────────────────╮"
+"    !2                                   Export invoices  group/ │Fix rounding                                                   │"
+"               pipeline failed                                   │!3 ✓                                                           │"
+"               1 open thread                                     │                                                               │"
+"               has conflicts                                     │Branch     fix                                                 │"
+"  ▸ !3         approved, ready to merge  Fix rounding  group/api │Author     Me                                                  │"
+"                                                                 │Pipeline   passed                                              │"
+"  Reviews 1                                                      │Status     mergeable                                           │"
+"    !6         waiting for your review   Add logging  group/api  │https://gitlab.example.com/group/api/-/merge_requests/3        │"
+"                                                                 │                                                               │"
+"                                                                 │Loading the description and review threads…                    │"
+"                                                                 │                                                               │"
+"                                                                 ╰───────── ⏎ fold/open · d desc · t threads · \ ticket · h back ╯"
+" j/k move  ⏎ fold/open  a chat  c/C claude  d desc  t threads  \ ticket  o browser  h back  ? help            synced 14 Nov 22:13 "

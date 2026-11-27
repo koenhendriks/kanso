@@ -352,6 +352,10 @@ pub struct DashboardView {
     pub seen: Option<HashSet<String>>,
     /// The Claude sessions have been looked at once.
     pub claude_checked: bool,
+    /// The merge request whose panel is open beside the list (`⏎`). The
+    /// panel is the Merge requests view's own, so it is open while that
+    /// view's selection is this merge request and its pane is not the list.
+    pub panel: Option<MrId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1278,6 +1282,7 @@ impl State {
 
     pub fn focus(&self) -> Focus {
         match (self.view, &self.detail) {
+            (View::Dashboard, _) if self.dashboard_panel_open() => Focus::Mr(self.gitlab.pane),
             (View::Dashboard, _) => Focus::Dashboard,
             (View::Settings, _) => Focus::Settings(match &self.settings {
                 Loadable::Ready(settings) => settings.pane.focus(),
@@ -1288,6 +1293,14 @@ impl State {
             (View::Board, None) if matches!(self.filter, BoardFilter::Typing(_)) => Focus::Filter,
             (View::Board, None) => Focus::Board,
         }
+    }
+
+    /// See `DashboardView::panel`.
+    pub fn dashboard_panel_open(&self) -> bool {
+        self.dashboard.panel.as_ref().is_some_and(|id| {
+            self.gitlab.pane != MrPane::List
+                && self.gitlab.selected().is_some_and(|mr| mr.id == *id)
+        })
     }
 
     pub fn mode(&self) -> Mode {

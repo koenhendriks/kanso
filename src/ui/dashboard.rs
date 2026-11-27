@@ -6,7 +6,7 @@ use ratatui::widgets::Paragraph;
 
 use super::{theme, thread};
 use crate::app::dashboard::{self, Entry, Reason, Section, Subject};
-use crate::app::state::State;
+use crate::app::state::{MrPane, State};
 
 /// Width of the ticket key or merge request reference column.
 const LABEL: usize = 11;
@@ -15,6 +15,22 @@ const MARKER: usize = 3;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let entries = dashboard::entries(state);
+    let area = if state.dashboard_panel_open() {
+        if let MrPane::Image { index } = state.gitlab.pane {
+            return super::merge_requests::render_image(frame, area, state, index);
+        }
+        // Like the Merge requests view: beside the list, or under it.
+        let [list, panel] = if area.width >= 120 {
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(area)
+        } else {
+            Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(area)
+        };
+        super::merge_requests::render_panel(frame, panel, state);
+        list
+    } else {
+        area
+    };
+    // An open panel stays when its merge request no longer needs me.
     if entries.is_empty() {
         let waiting = !state.armed.jira && state.sync.last_ok.is_none();
         let text = if waiting {

@@ -434,8 +434,8 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     vec![]
 }
 
-/// `⏎`: a merge request in the Merge requests view, a ticket in its detail
-/// on the board, and a finished Claude session in its tmux window.
+/// `⏎`: a merge request in its panel beside the list, a ticket in its
+/// detail on the board, and a finished Claude session in its tmux window.
 fn open(state: &mut State, entry: &Entry) -> Vec<Cmd> {
     match (entry.section, &entry.subject) {
         (Section::Claude, Subject::Ticket(key)) => match claude_task::ticket(state, key) {
@@ -445,7 +445,7 @@ fn open(state: &mut State, entry: &Entry) -> Vec<Cmd> {
                 vec![]
             }
         },
-        (_, Subject::Mr(id)) => super::update::open_mr(state, id),
+        (_, Subject::Mr(id)) => super::update::open_mr_beside(state, id),
         (_, Subject::Ticket(key)) => super::update::open_ticket(state, key),
     }
 }
