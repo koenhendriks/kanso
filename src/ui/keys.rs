@@ -35,6 +35,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("o", "browser"),
             ("p", "preview"),
             ("m", "scope"),
+            ("P", "per person"),
             ("S", "team/all"),
             ("u/b", "fold"),
             ("r", "refresh"),

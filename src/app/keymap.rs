@@ -43,6 +43,8 @@ pub enum Action {
     /// `Ctrl-z`: back to the shell until `fg`.
     Suspend,
     GroupByProject,
+    /// `P`: the All scope with a lane per assignee.
+    ByPerson,
     GoToTicket,
     JumpDescription,
     JumpThreads,
@@ -92,6 +94,7 @@ impl Action {
         ("help", Action::Help),
         ("suspend", Action::Suspend),
         ("group_by_project", Action::GroupByProject),
+        ("by_person", Action::ByPerson),
         ("ticket", Action::GoToTicket),
         ("description", Action::JumpDescription),
         ("threads", Action::JumpThreads),
@@ -373,6 +376,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(TogglePreview),
             KeyCode::Char('m') => Some(ToggleScope),
+            KeyCode::Char('P') => Some(ByPerson),
             KeyCode::Char('S') => Some(ToggleTeam),
             KeyCode::Char('u') => Some(ToggleUnassigned),
             KeyCode::Char('b') => Some(ToggleBacklog),

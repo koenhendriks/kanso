@@ -340,6 +340,21 @@ mod tests {
     }
 
     #[test]
+    fn a_lane_per_person_with_a_folded_lane_title_selected() {
+        let mut state = state();
+        let ada = crate::domain::Person {
+            account_id: "ada".into(),
+            display_name: "Ada Lovelace".into(),
+        };
+        state.issues.get_mut(&"KAN-2".into()).unwrap().assignee = Some(ada.clone());
+        state.lane_prefs.by_person = true;
+        state.lane_prefs.collapsed_people = vec!["ada".into()];
+        state.rebuild_board();
+        state.board.cursor = crate::app::state::BoardCursor::Lane("person:ada".into());
+        assert_snapshot!(render(&state, 90, 20));
+    }
+
+    #[test]
     fn backlog_lane_and_a_collapsed_unassigned_lane() {
         let mut state = state();
         state.scope = Scope::MineAndUnassigned;

@@ -263,13 +263,17 @@ impl Store {
 }
 
 /// View preferences that should survive a restart.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LanePrefs {
     pub unassigned_collapsed: bool,
     pub backlog_collapsed: bool,
     /// The Merge requests view groups each section by project.
     pub mrs_by_project: bool,
+    /// The All scope shows a lane per assignee (`P`).
+    pub by_person: bool,
+    /// Account ids of the people whose lanes are folded.
+    pub collapsed_people: Vec<String>,
 }
 
 impl Store {

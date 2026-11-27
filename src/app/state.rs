@@ -939,7 +939,11 @@ impl ColumnView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneKind {
+    /// The first lane, without a title of its own: it sits right under
+    /// the column names and cannot be folded.
     Main,
+    /// One assignee's tickets, in the All scope per person.
+    Person,
     Unassigned,
     Backlog,
 }
@@ -949,6 +953,8 @@ pub enum LaneKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lane {
     pub kind: LaneKind,
+    /// Stays the same across syncs, for keeping the cursor on its title.
+    pub id: String,
     pub title: String,
     pub collapsed: bool,
     /// Tickets in the lane across all columns, also when collapsed.
@@ -957,17 +963,101 @@ pub struct Lane {
     pub warning: Option<String>,
 }
 
+impl Lane {
+    /// Every lane but the main one has a title line, which the cursor can
+    /// be on and `Enter` folds.
+    pub fn titled(&self) -> bool {
+        self.kind != LaneKind::Main
+    }
+}
+
+/// Where the board's cursor is: on a card (the column's `row`), or on the
+/// title line of a lane, by its id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum BoardCursor {
+    #[default]
+    Card,
+    Lane(String),
+}
+
+/// A place the cursor can go to in a column, top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardStop {
+    /// The title line of lane `n`.
+    Lane(usize),
+    /// The card at this row of the column.
+    Card(usize),
+}
+
 #[derive(Debug, Default)]
 pub struct BoardView {
     pub columns: Vec<ColumnView>,
     pub col: usize,
     pub lanes: Vec<Lane>,
+    pub cursor: BoardCursor,
 }
 
 impl BoardView {
     pub fn selected_key(&self) -> Option<&IssueKey> {
+        if self.cursor != BoardCursor::Card {
+            return None;
+        }
         let column = self.columns.get(self.col)?;
         column.keys.get(column.row)
+    }
+
+    /// The lane whose title the cursor is on.
+    pub fn selected_lane(&self) -> Option<&Lane> {
+        match &self.cursor {
+            BoardCursor::Lane(id) => self.lanes.iter().find(|lane| lane.id == *id),
+            BoardCursor::Card => None,
+        }
+    }
+
+    /// The current column's stops: each lane's title, then its cards.
+    pub fn stops(&self) -> Vec<BoardStop> {
+        let Some(column) = self.columns.get(self.col) else {
+            return vec![];
+        };
+        let mut stops = Vec::new();
+        for (index, lane) in self.lanes.iter().enumerate() {
+            if lane.titled() {
+                stops.push(BoardStop::Lane(index));
+            }
+            stops.extend(column.lane_range(index).map(BoardStop::Card));
+        }
+        stops
+    }
+
+    /// Where the cursor is among `stops`; `None` in a column without cards.
+    pub fn stop(&self) -> Option<usize> {
+        let stops = self.stops();
+        match &self.cursor {
+            BoardCursor::Lane(id) => {
+                let lane = self.lanes.iter().position(|lane| lane.id == *id)?;
+                stops.iter().position(|s| *s == BoardStop::Lane(lane))
+            }
+            BoardCursor::Card => {
+                let row = self.columns.get(self.col)?.row;
+                stops.iter().position(|s| *s == BoardStop::Card(row))
+            }
+        }
+    }
+
+    pub fn go(&mut self, stop: BoardStop) {
+        match stop {
+            BoardStop::Lane(index) => {
+                if let Some(lane) = self.lanes.get(index) {
+                    self.cursor = BoardCursor::Lane(lane.id.clone());
+                }
+            }
+            BoardStop::Card(row) => {
+                if let Some(column) = self.columns.get_mut(self.col) {
+                    column.row = row;
+                }
+                self.cursor = BoardCursor::Card;
+            }
+        }
     }
 }
 
@@ -1078,6 +1168,7 @@ impl State {
             if let Some(row) = column.keys.iter().position(|k| k == key) {
                 column.row = row;
                 self.board.col = index;
+                self.board.cursor = BoardCursor::Card;
                 return true;
             }
         }
@@ -1469,30 +1560,52 @@ impl State {
                     keep(i) && matching.as_ref().is_none_or(|keys| keys.contains(&i.key))
                 }))
             };
-        let lane = |kind, title: &str, collapsed| Lane {
+        let lane = |kind, id: &str, title: &str, collapsed| Lane {
             kind,
+            id: id.to_owned(),
             title: title.to_owned(),
             collapsed,
             total: 0,
             warning: None,
         };
+        let unassigned = || {
+            lane(
+                LaneKind::Unassigned,
+                "unassigned",
+                "Unassigned",
+                self.lane_prefs.unassigned_collapsed,
+            )
+        };
 
         let mut lanes: Vec<(Lane, Vec<Vec<IssueKey>>)> = Vec::new();
         if scope == Scope::MineAndUnassigned {
             lanes.push((
-                lane(LaneKind::Main, "Mine", false),
+                lane(LaneKind::Main, "main", "Mine", false),
                 group(&|i| visible(i) && is_mine(i, me)),
             ));
-            lanes.push((
-                lane(
-                    LaneKind::Unassigned,
-                    "Unassigned",
-                    self.lane_prefs.unassigned_collapsed,
-                ),
-                group(&|i| visible(i) && i.assignee.is_none()),
-            ));
+            lanes.push((unassigned(), group(&|i| visible(i) && i.assignee.is_none())));
+        } else if scope == Scope::All && self.lane_prefs.by_person {
+            for person in self.people(&visible) {
+                let id = person.account_id.clone();
+                let collapsed = self.lane_prefs.collapsed_people.contains(&id);
+                lanes.push((
+                    lane(
+                        LaneKind::Person,
+                        &format!("person:{id}"),
+                        &person.display_name,
+                        collapsed,
+                    ),
+                    group(&|i| {
+                        visible(i) && i.assignee.as_ref().is_some_and(|a| a.account_id == id)
+                    }),
+                ));
+            }
+            lanes.push((unassigned(), group(&|i| visible(i) && i.assignee.is_none())));
         } else {
-            lanes.push((lane(LaneKind::Main, scope.label(), false), group(&visible)));
+            lanes.push((
+                lane(LaneKind::Main, "main", scope.label(), false),
+                group(&visible),
+            ));
         }
         // Not on boards without sprints, where a backlog sprint cannot exist.
         if let Some(name) = &self.backlog_name
@@ -1502,7 +1615,12 @@ impl State {
                 .backlog
                 .as_ref()
                 .map_or(name.as_str(), |s| s.name.as_str());
-            let mut backlog = lane(LaneKind::Backlog, title, self.lane_prefs.backlog_collapsed);
+            let mut backlog = lane(
+                LaneKind::Backlog,
+                "backlog",
+                title,
+                self.lane_prefs.backlog_collapsed,
+            );
             if self.backlog.is_none() {
                 backlog.warning = Some("no inactive sprint with this name".into());
             }
@@ -1560,10 +1678,64 @@ impl State {
             }
         }
 
+        // On a title, the cursor stays there while that lane is still shown.
+        let cursor = match std::mem::take(&mut self.board.cursor) {
+            BoardCursor::Lane(id) if lanes.iter().any(|l| l.id == id && l.titled()) => {
+                BoardCursor::Lane(id)
+            }
+            _ => BoardCursor::Card,
+        };
         self.board = BoardView {
             columns,
             col,
             lanes,
+            cursor,
         };
+    }
+
+    /// The assignees of the tickets `visible` keeps: me first, then the
+    /// others by name.
+    fn people(&self, visible: &dyn Fn(&Issue) -> bool) -> Vec<Person> {
+        let mut people: Vec<Person> = Vec::new();
+        for issue in self.issues.values().filter(|issue| visible(issue)) {
+            if let Some(person) = &issue.assignee
+                && !people.iter().any(|p| p.account_id == person.account_id)
+            {
+                people.push(person.clone());
+            }
+        }
+        let me = self.me.as_ref().map(|me| me.account_id.as_str());
+        people.sort_by_key(|p| {
+            (
+                Some(p.account_id.as_str()) != me,
+                p.display_name.to_lowercase(),
+            )
+        });
+        people
+    }
+
+    /// Folds or unfolds a titled lane, remembering it across restarts.
+    pub fn toggle_lane(&mut self, id: &str) -> Vec<super::cmd::Cmd> {
+        let Some(lane) = self.board.lanes.iter().find(|lane| lane.id == id) else {
+            tracing::debug!(lane = id, "fold asked for a lane no longer shown");
+            return vec![];
+        };
+        let prefs = &mut self.lane_prefs;
+        match lane.kind {
+            LaneKind::Main => return vec![],
+            LaneKind::Unassigned => prefs.unassigned_collapsed = !prefs.unassigned_collapsed,
+            LaneKind::Backlog => prefs.backlog_collapsed = !prefs.backlog_collapsed,
+            LaneKind::Person => {
+                let account = id.trim_start_matches("person:").to_owned();
+                match prefs.collapsed_people.iter().position(|a| *a == account) {
+                    Some(index) => {
+                        prefs.collapsed_people.remove(index);
+                    }
+                    None => prefs.collapsed_people.push(account),
+                }
+            }
+        }
+        self.rebuild_board();
+        vec![super::cmd::Cmd::SaveLanePrefs(self.lane_prefs.clone())]
     }
 }

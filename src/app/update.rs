@@ -397,16 +397,20 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.board.col =
                 (state.board.col + 1).min(state.board.columns.len().saturating_sub(1));
         }
-        (Mode::Board, Action::Up) => move_row(state, |row, _| row.saturating_sub(1)),
-        (Mode::Board, Action::Down) => move_row(state, |row, last| (row + 1).min(last)),
+        (Mode::Board, Action::Up) => move_row(state, |stop, _| stop.saturating_sub(1)),
+        (Mode::Board, Action::Down) => move_row(state, |stop, last| (stop + 1).min(last)),
         (Mode::Board, Action::HalfPageUp) => {
-            move_row(state, |row, _| row.saturating_sub(BOARD_PAGE))
+            move_row(state, |stop, _| stop.saturating_sub(BOARD_PAGE))
         }
         (Mode::Board, Action::HalfPageDown) => {
-            move_row(state, |row, last| (row + BOARD_PAGE).min(last))
+            move_row(state, |stop, last| (stop + BOARD_PAGE).min(last))
         }
         (Mode::Board, Action::Top) => move_row(state, |_, _| 0),
         (Mode::Board, Action::Bottom) => move_row(state, |_, last| last),
+        (Mode::Board, Action::Menu) if let Some(lane) = state.board.selected_lane() => {
+            let id = lane.id.clone();
+            return state.toggle_lane(&id);
+        }
         (Mode::Board, Action::Open) => {
             if state.selected_issue().is_some() {
                 state.open_detail(None);
@@ -433,15 +437,33 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.rebuild_board();
         }
         (Mode::Board, Action::ToggleUnassigned) => {
-            if state.scope != Scope::MineAndUnassigned {
+            if !state
+                .board
+                .lanes
+                .iter()
+                .any(|l| l.kind == LaneKind::Unassigned)
+            {
                 state.notice = Some(Notice::info(
-                    "The unassigned lane is part of the Mine + unassigned view (m)",
+                    "The unassigned lane is part of Mine + unassigned (m) and per person (P)",
                 ));
                 return vec![];
             }
-            state.lane_prefs.unassigned_collapsed = !state.lane_prefs.unassigned_collapsed;
+            return state.toggle_lane("unassigned");
+        }
+        (Mode::Board, Action::ByPerson) => {
+            if state.scope == Scope::All {
+                state.lane_prefs.by_person = !state.lane_prefs.by_person;
+            } else {
+                state.scope = Scope::All;
+                state.lane_prefs.by_person = true;
+            }
+            state.notice = Some(Notice::info(if state.lane_prefs.by_person {
+                "All tickets, a lane per person"
+            } else {
+                "All tickets in one lane"
+            }));
             state.rebuild_board();
-            return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
+            return vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())];
         }
         (Mode::Board, Action::ToggleBacklog) => {
             if !state
@@ -455,9 +477,7 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 ));
                 return vec![];
             }
-            state.lane_prefs.backlog_collapsed = !state.lane_prefs.backlog_collapsed;
-            state.rebuild_board();
-            return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
+            return state.toggle_lane("backlog");
         }
         (Mode::Board, Action::ToggleTeam) => match &state.team {
             Some(team) => {
@@ -549,7 +569,7 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
             state.gitlab.by_project = !state.gitlab.by_project;
             state.gitlab.reselect(before);
             state.lane_prefs.mrs_by_project = state.gitlab.by_project;
-            return vec![Cmd::SaveLanePrefs(state.lane_prefs)];
+            return vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())];
         }
         Action::Refresh => {
             let limit = state.gitlab.merged_limit.max(MERGED_PAGE);
@@ -1136,13 +1156,19 @@ fn filter_key(state: &mut State, key: KeyEvent) {
     state.rebuild_board();
 }
 
+/// Moves the cursor among the column's stops (lane titles and cards);
+/// `f` gets the current stop and the last one. In a column without cards
+/// the cursor starts from the top.
 fn move_row(state: &mut State, f: impl Fn(usize, usize) -> usize) {
-    let col = state.board.col;
-    if let Some(column) = state.board.columns.get_mut(col)
-        && !column.keys.is_empty()
-    {
-        column.row = f(column.row, column.keys.len() - 1);
-    }
+    let stops = state.board.stops();
+    let Some(last) = stops.len().checked_sub(1) else {
+        return;
+    };
+    let target = match state.board.stop() {
+        Some(current) => f(current, last),
+        None => 0,
+    };
+    state.board.go(stops[target]);
 }
 
 fn scroll_detail(state: &mut State, by: u16) {
@@ -1519,7 +1545,7 @@ mod tests {
     }
 
     #[test]
-    fn unassigned_lane_sits_below_my_tickets_and_j_crosses_into_it() {
+    fn unassigned_lane_sits_below_my_tickets_and_j_crosses_its_title() {
         let mut state = State::new(Scope::MineAndUnassigned);
         let mut unassigned = issue("U-1", "1", 0);
         unassigned.assignee = None;
@@ -1537,6 +1563,12 @@ mod tests {
         assert_eq!(column.lane_range(1), 1..2);
 
         assert_eq!(selected(&state), Some("M-1"));
+        update(&mut state, key('j'));
+        assert_eq!(selected(&state), None, "on the lane's title");
+        assert_eq!(
+            state.board.selected_lane().map(|l| l.id.as_str()),
+            Some("unassigned")
+        );
         update(&mut state, key('j'));
         assert_eq!(selected(&state), Some("U-1"));
 
@@ -1607,10 +1639,120 @@ mod tests {
             [IssueKey::from("M-1"), "U-1".into(), "B-1".into()]
         );
 
-        for _ in 0..3 {
+        // Each lane's title is a stop on the way down.
+        for _ in 0..4 {
             update(&mut state, key('j'));
         }
         assert_eq!(selected(&state), Some("B-1"));
+    }
+
+    fn press_key(code: KeyCode) -> Msg {
+        Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn enter_on_a_lane_title_folds_it_and_u_and_b_still_do() {
+        let mut state = board_with_backlog();
+        update(&mut state, key('G'));
+        assert_eq!(selected(&state), Some("B-1"));
+        update(&mut state, key('k'));
+        assert_eq!(
+            state.board.selected_lane().map(|l| l.id.as_str()),
+            Some("backlog")
+        );
+        let cmds = update(&mut state, press_key(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveLanePrefs(p)] if p.backlog_collapsed
+        ));
+        assert!(state.modal.is_none(), "no menu on a title");
+        assert_eq!(
+            state.board.selected_lane().map(|l| l.id.as_str()),
+            Some("backlog"),
+            "the cursor stays on the folded lane"
+        );
+        assert_eq!(
+            state.board.stops().last(),
+            Some(&crate::app::state::BoardStop::Lane(2)),
+            "a folded lane has no cards to go to"
+        );
+        update(&mut state, key('b'));
+        assert!(!state.board.lanes[2].collapsed);
+
+        update(&mut state, key('k'));
+        update(&mut state, key('k'));
+        assert_eq!(
+            state.board.selected_lane().map(|l| l.id.as_str()),
+            Some("unassigned")
+        );
+        update(&mut state, press_key(KeyCode::Enter));
+        assert!(state.board.lanes[1].collapsed);
+        update(&mut state, key('u'));
+        assert!(!state.board.lanes[1].collapsed);
+    }
+
+    #[test]
+    fn p_shows_a_lane_per_person_with_mine_first() {
+        let mut state = State::new(Scope::MineAndUnassigned);
+        update(
+            &mut state,
+            snapshot(vec![
+                assigned_to(issue("A-1", "1", 0), "Zoe"),
+                assigned_to(issue("A-2", "1", 1), "me"),
+                assigned_to(issue("A-3", "1", 2), "Bram"),
+                assigned_to(issue("A-4", "1", 3), "Zoe"),
+                {
+                    let mut free = issue("A-5", "1", 4);
+                    free.assignee = None;
+                    free
+                },
+            ]),
+        );
+        let cmds = update(&mut state, key('P'));
+        assert_eq!(state.scope, Scope::All, "P switches to All");
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveLanePrefs(p)] if p.by_person));
+        let lanes: Vec<(&str, usize)> = state
+            .board
+            .lanes
+            .iter()
+            .map(|l| (l.title.as_str(), l.total))
+            .collect();
+        assert_eq!(
+            lanes,
+            [("me", 1), ("Bram", 1), ("Zoe", 2), ("Unassigned", 1)]
+        );
+        assert_eq!(lane_kinds(&state)[0], LaneKind::Person);
+
+        // The first person's title is the first stop.
+        update(&mut state, key('g'));
+        assert_eq!(
+            state.board.selected_lane().map(|l| l.id.as_str()),
+            Some("person:me")
+        );
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        assert_eq!(selected(&state), Some("A-3"));
+        update(&mut state, key('j'));
+        let cmds = update(&mut state, press_key(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveLanePrefs(p)] if p.collapsed_people == ["Zoe"]
+        ));
+        assert!(state.board.lanes[2].collapsed);
+
+        // A sync keeps the cursor on the title and the lane folded.
+        let again = snapshot(state.issues.values().cloned().collect());
+        update(&mut state, again);
+        assert_eq!(
+            state.board.selected_lane().map(|l| l.id.as_str()),
+            Some("person:Zoe")
+        );
+        assert!(state.board.lanes[2].collapsed);
+
+        update(&mut state, key('P'));
+        assert_eq!(lane_kinds(&state), [LaneKind::Main]);
+        assert_eq!(selected(&state).is_some(), true, "back on a card");
     }
 
     #[test]

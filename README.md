@@ -91,7 +91,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | Key | Action |
 |---|---|
 | `Alt+1` / `Alt+2` / `Alt+3` | switch view: Board / Merge requests / Settings (shown as tabs in the title bar) |
-| `h j k l` / arrows | move between columns and cards |
+| `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
 | `t` | the action menu with "Move to" open; pick a status with `j`/`k` and `Enter`, or its number |
@@ -101,6 +101,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `Enter` then `s` | on a backlog ticket: assign it to yourself and move it into your team's active sprint |
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |
+| `P` | All, with a lane per person (you first, then by name, then Unassigned); `P` again shows one lane. Folded lanes are remembered |
 | `S` | toggle your team's sprint / all active sprints |
 | `u` / `b` | fold or unfold the Unassigned / Backlog lane |
 | `r` | refresh now |

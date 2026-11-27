@@ -89,7 +89,14 @@ pub fn board_summary(state: &State) -> Vec<Span<'static>> {
         spans.push(Span::styled(" · ", theme::muted()));
     }
     spans.extend([
-        Span::styled(state.scope.label(), theme::bold()),
+        Span::styled(
+            if state.scope == crate::domain::Scope::All && state.lane_prefs.by_person {
+                format!("{} per person", state.scope.label())
+            } else {
+                state.scope.label().to_owned()
+            },
+            theme::bold(),
+        ),
         Span::styled(
             match state.visible_issue_count() {
                 1 => " · 1 issue".to_owned(),

@@ -47,23 +47,28 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) -> Option<Rect> {
         );
     }
 
-    // Lane 0 starts right under the column headers; each later lane has a
-    // divider line above it.
-    let mut y = area.y + 1 + heights.first().copied().unwrap_or(0);
-    for (lane, height) in lanes.iter().zip(&heights).skip(1) {
+    // Under the column names; every lane but the main one starts with its
+    // title line.
+    let selected = state.board.selected_lane().map(|lane| lane.id.as_str());
+    let mut y = area.y + 1;
+    for (lane, height) in lanes.iter().zip(&heights) {
         if y >= area.bottom() {
             break;
         }
-        render_divider(
-            frame,
-            Rect {
-                y,
-                height: 1,
-                ..area
-            },
-            lane,
-        );
-        y += 1 + height;
+        if lane.titled() {
+            render_divider(
+                frame,
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+                lane,
+                selected == Some(lane.id.as_str()),
+            );
+            y += 1;
+        }
+        y += height;
     }
     focused
 }
@@ -82,7 +87,7 @@ fn window_start(cursor: usize, visible: usize, total: usize) -> usize {
 /// otherwise space is handed out a card at a time, round robin, so no
 /// expanded lane is pushed off screen by a long one above it.
 fn lane_heights(lanes: &[Lane], columns: &[ColumnView], height: u16) -> Vec<u16> {
-    let dividers = lanes.len().saturating_sub(1) as u16;
+    let dividers = lanes.iter().filter(|lane| lane.titled()).count() as u16;
     let available = height.saturating_sub(1 + dividers); // column header + dividers
     let needs: Vec<usize> = (0..lanes.len())
         .map(|lane| {
@@ -121,17 +126,24 @@ fn lane_heights(lanes: &[Lane], columns: &[ColumnView], height: u16) -> Vec<u16>
     cards.into_iter().map(rows).collect()
 }
 
-fn render_divider(frame: &mut Frame, area: Rect, lane: &Lane) {
-    let (marker, key) = match lane.kind {
-        LaneKind::Unassigned => (if lane.collapsed { "▸" } else { "▾" }, "u"),
-        LaneKind::Backlog => (if lane.collapsed { "▸" } else { "▾" }, "b"),
-        LaneKind::Main => ("", ""),
+fn render_divider(frame: &mut Frame, area: Rect, lane: &Lane, selected: bool) {
+    let marker = if lane.collapsed { "▸" } else { "▾" };
+    let key = match lane.kind {
+        LaneKind::Unassigned => "u",
+        LaneKind::Backlog => "b",
+        LaneKind::Main | LaneKind::Person => "",
+    };
+    let (line, title, muted) = if selected {
+        let accent = theme::bold().fg(theme::accent());
+        (accent, accent, Style::new().fg(theme::accent()))
+    } else {
+        (theme::border(), theme::bold(), theme::muted())
     };
     let mut spans = vec![
-        Span::styled("── ", theme::border()),
-        Span::styled(format!("{marker} "), theme::muted()),
-        Span::styled(lane.title.clone(), theme::bold()),
-        Span::styled(format!(" {} ", lane.total), theme::muted()),
+        Span::styled("── ", line),
+        Span::styled(format!("{marker} "), muted),
+        Span::styled(lane.title.clone(), title),
+        Span::styled(format!(" {} ", lane.total), muted),
     ];
     if let Some(warning) = &lane.warning {
         spans.push(Span::styled(
@@ -139,13 +151,17 @@ fn render_divider(frame: &mut Frame, area: Rect, lane: &Lane) {
             Style::new().fg(theme::error()),
         ));
     }
-    if !key.is_empty() {
-        spans.push(Span::styled(format!("({key}) "), theme::muted()));
-    }
+    let hint = match (selected, key) {
+        (true, _) if lane.collapsed => "⏎ unfold ".to_owned(),
+        (true, _) => "⏎ fold ".to_owned(),
+        (false, "") => String::new(),
+        (false, key) => format!("({key}) "),
+    };
+    spans.push(Span::styled(hint, muted));
     let used: usize = spans.iter().map(Span::width).sum();
     spans.push(Span::styled(
         "─".repeat(usize::from(area.width).saturating_sub(used)),
-        theme::border(),
+        line,
     ));
     frame.render_widget(Line::from(spans), area);
 }
@@ -166,8 +182,8 @@ fn render_column(
     let (mut hidden_above, mut hidden_below) = (false, false);
     let mut y = body.y;
     for (lane, height) in heights.iter().enumerate() {
-        if lane > 0 {
-            y += 1; // the divider
+        if state.board.lanes.get(lane).is_some_and(|l| l.titled()) {
+            y += 1; // its title line
         }
         let top = y.min(body.bottom());
         let rect = Rect {
@@ -175,12 +191,15 @@ fn render_column(
             height: (*height).min(body.bottom() - top),
             ..body
         };
+        // With the cursor on a lane title no card has focus; the column's
+        // row still shows where it goes back to.
+        let on_card = state.board.cursor == crate::app::state::BoardCursor::Card;
         let (above, below) = render_cards(
             frame,
             rect,
             state,
             (column, column.lane_range(lane)),
-            active,
+            active && on_card,
             focused,
         );
         hidden_above |= above;
@@ -382,6 +401,7 @@ mod tests {
     fn lane(kind: LaneKind) -> Lane {
         Lane {
             kind,
+            id: format!("{kind:?}"),
             title: format!("{kind:?}"),
             collapsed: false,
             total: 0,
