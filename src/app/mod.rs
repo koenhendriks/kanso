@@ -1,6 +1,7 @@
 mod chat;
 pub(crate) mod claude_task;
 pub mod cmd;
+pub mod dashboard;
 pub mod keymap;
 mod launch;
 mod menu;
@@ -60,6 +61,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         ScopeConfig::All => Scope::All,
     };
     let mut state = State::new(scope);
+    state.view = state::View::Dashboard;
     state.repos = config.repos.clone();
     // Checked with the rest of the config when it was loaded.
     state.keymap = keymap::Keymap::new(&config.keys).unwrap_or_default();

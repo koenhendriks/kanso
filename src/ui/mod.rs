@@ -1,5 +1,6 @@
 mod board;
 mod chat;
+mod dashboard;
 mod detail;
 pub mod glyphs;
 pub mod images;
@@ -35,6 +36,10 @@ pub fn view(frame: &mut Frame, state: &State) {
 
     titlebar::render(frame, title, state);
     let anchor = match state.view {
+        View::Dashboard => {
+            dashboard::render(frame, main, state);
+            None
+        }
         View::Board => board_view(frame, main, state),
         View::MergeRequests => {
             merge_requests::render(frame, main, state);
@@ -291,6 +296,44 @@ mod tests {
             settings.pane = SettingsPane::Editing(TextField(tui_input::Input::new("51".into())));
         }
         assert_snapshot!(render(&state, 80, 30));
+    }
+
+    #[test]
+    fn dashboard_lists_what_needs_me_by_section() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::{GitlabUser, PipelineStatus};
+
+        let mut state = state();
+        let mut red = mr(2, "KAN-1-export", "Export invoices");
+        red.pipeline = Some(PipelineStatus::Failed);
+        let mut green = mr(3, "fix", "Fix rounding");
+        green.approved = true;
+        green.approvals_left = 0;
+        green.pipeline = Some(PipelineStatus::Success);
+        let mut asked = mr(6, "other", "Add logging");
+        asked.authored_by_me = false;
+        asked.review_requested = true;
+        asked.author = GitlabUser {
+            username: "bob".into(),
+            name: "Bob".into(),
+        };
+        update(
+            &mut state,
+            Msg::Gitlab(crate::app::msg::GitlabEvent::Finished {
+                snapshot: Box::new(crate::gitlab::GitlabSnapshot {
+                    me: GitlabUser {
+                        username: "me".into(),
+                        name: "Me".into(),
+                    },
+                    mrs: vec![red, green, asked],
+                    warnings: vec![],
+                }),
+                at: Timestamp::from_second(1_700_000_000).unwrap(),
+            }),
+        );
+        state.view = View::Dashboard;
+        state.dashboard.row = 1;
+        assert_snapshot!(render(&state, 100, 14));
     }
 
     #[test]

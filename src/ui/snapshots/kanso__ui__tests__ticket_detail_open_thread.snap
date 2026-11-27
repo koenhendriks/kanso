@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 16)"
 ---
-" kanso   1 Board   2 Merge requests   3 Settings  │ Board · All · 4 issues             Me "
+" kanso   1 2 Board   3 4  │ Board · All · 4 issues                                     Me "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "╭ KAN-1 · !482 · thread 1 ───────────────────────────────────────────────────────────────╮"
 "│app/Export.php:41                                                                       │"

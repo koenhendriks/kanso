@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 20)"
 ---
-" kanso   1 Board   2 Merge requests   3 Settings  │ Board · All per person · 3 issues  Me "
+" kanso   1 2 Board   3 4  │ Board · All per person · 3 issues                          Me "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "To Do 1                       Doing 1                        Done 1                       "
 "── ▾ Me Myself 2 ─────────────────────────────────────────────────────────────────────────"

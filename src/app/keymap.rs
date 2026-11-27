@@ -50,6 +50,9 @@ pub enum Action {
     JumpThreads,
     /// Alt+number: the view at that position in `View::ALL`.
     SwitchView(usize),
+    /// `[` / `]`: the view left or right of this one.
+    PreviousView,
+    NextView,
     /// Settings: back to the default value.
     Reset,
     /// Settings: write the changes to the config file.
@@ -94,6 +97,8 @@ impl Action {
         ("help", Action::Help),
         ("suspend", Action::Suspend),
         ("group_by_project", Action::GroupByProject),
+        ("previous_view", Action::PreviousView),
+        ("next_view", Action::NextView),
         ("by_person", Action::ByPerson),
         ("ticket", Action::GoToTicket),
         ("description", Action::JumpDescription),
@@ -292,6 +297,31 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('z') => Some(Suspend),
             KeyCode::Char('d') => Some(HalfPageDown),
             KeyCode::Char('u') => Some(HalfPageUp),
+            _ => None,
+        };
+    }
+
+    match key.code {
+        KeyCode::Char('[') => return Some(PreviousView),
+        KeyCode::Char(']') => return Some(NextView),
+        _ => {}
+    }
+
+    if view == View::Dashboard {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('r') => Some(Refresh),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('?') => Some(Help),
             _ => None,
         };
     }

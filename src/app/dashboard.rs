@@ -1,0 +1,492 @@
+//! The Dashboard (Alt+1): what needs me now, worked out from the state
+//! Kanso already has. `items` is pure; the rest moves the cursor, opens
+//! what is selected and notifies about items that are new.
+
+use std::collections::HashSet;
+
+use jiff::Timestamp;
+
+use super::claude_task;
+use super::cmd::Cmd;
+use super::keymap::Action;
+use super::launch;
+use super::state::{DetailState, Notice, State};
+use crate::claude::Intent;
+use crate::claude::transcript::Activity;
+use crate::domain::filter::is_mine;
+use crate::domain::notify::{EventKind, Notification};
+use crate::domain::{IssueKey, MergeRequest, MrId, MrState, PipelineStatus, StatusCategory};
+
+/// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
+const PAGE: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Section {
+    Claude,
+    MyMrs,
+    Reviews,
+    Tickets,
+}
+
+impl Section {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude is done",
+            Self::MyMrs => "Your merge requests",
+            Self::Reviews => "Reviews",
+            Self::Tickets => "Your tickets",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// A Claude session in tmux finished its turn and waits for me.
+    ClaudeDone {
+        since: Option<Timestamp>,
+    },
+    /// Unresolved threads on my merge request whose last comment is not mine.
+    AwaitingReply {
+        threads: usize,
+    },
+    /// Unresolved threads on my merge request, before its details loaded.
+    OpenThreads {
+        threads: u32,
+    },
+    PipelineFailed,
+    Conflicts,
+    /// Approved, green and without open threads.
+    ReadyToMerge,
+    /// A draft with a green pipeline and no open threads.
+    DraftReady,
+    /// Someone asked me to review it and I have not approved it yet.
+    ReviewAsked,
+    /// A teammate's, out of draft and short of approvals.
+    TeamReview,
+    /// A ticket of mine in progress without a merge request.
+    NoMergeRequest,
+}
+
+impl Reason {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ClaudeDone { .. } => "claude_done",
+            Self::AwaitingReply { .. } => "awaiting_reply",
+            Self::OpenThreads { .. } => "open_threads",
+            Self::PipelineFailed => "pipeline_failed",
+            Self::Conflicts => "conflicts",
+            Self::ReadyToMerge => "ready_to_merge",
+            Self::DraftReady => "draft_ready",
+            Self::ReviewAsked => "review_asked",
+            Self::TeamReview => "team_review",
+            Self::NoMergeRequest => "no_merge_request",
+        }
+    }
+
+    pub fn section(&self) -> Section {
+        match self {
+            Self::ClaudeDone { .. } => Section::Claude,
+            Self::AwaitingReply { .. }
+            | Self::OpenThreads { .. }
+            | Self::PipelineFailed
+            | Self::Conflicts
+            | Self::ReadyToMerge
+            | Self::DraftReady => Section::MyMrs,
+            Self::ReviewAsked | Self::TeamReview => Section::Reviews,
+            Self::NoMergeRequest => Section::Tickets,
+        }
+    }
+
+    /// What the row says about it.
+    pub fn text(&self) -> String {
+        match self {
+            Self::ClaudeDone { .. } => "finished, waiting for you".to_owned(),
+            Self::AwaitingReply { threads: 1 } => "a thread waits for your reply".to_owned(),
+            Self::AwaitingReply { threads } => format!("{threads} threads wait for your reply"),
+            Self::OpenThreads { threads: 1 } => "1 open thread".to_owned(),
+            Self::OpenThreads { threads } => format!("{threads} open threads"),
+            Self::PipelineFailed => "pipeline failed".to_owned(),
+            Self::Conflicts => "has conflicts".to_owned(),
+            Self::ReadyToMerge => "approved, ready to merge".to_owned(),
+            Self::DraftReady => "draft with a green pipeline: ready?".to_owned(),
+            Self::ReviewAsked => "waiting for your review".to_owned(),
+            Self::TeamReview => "a teammate's, needs approval".to_owned(),
+            Self::NoMergeRequest => "in progress, no merge request yet".to_owned(),
+        }
+    }
+
+    /// The notification kind for it appearing; `None` where another
+    /// notification already covers it (failed pipelines, review requests,
+    /// new threads) or there is nothing new to say.
+    fn event(&self) -> Option<EventKind> {
+        match self {
+            Self::ClaudeDone { .. } => Some(EventKind::ClaudeDone),
+            Self::AwaitingReply { .. } => Some(EventKind::AwaitingReply),
+            Self::Conflicts => Some(EventKind::Conflicts),
+            Self::ReadyToMerge => Some(EventKind::ReadyToMerge),
+            Self::DraftReady => Some(EventKind::DraftReady),
+            Self::TeamReview => Some(EventKind::TeamReview),
+            Self::NoMergeRequest => Some(EventKind::NoMergeRequest),
+            Self::OpenThreads { .. } | Self::PipelineFailed | Self::ReviewAsked => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Subject {
+    Ticket(IssueKey),
+    Mr(MrId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub reason: Reason,
+    pub subject: Subject,
+    /// When it last changed, for ordering newest first.
+    pub at: Option<Timestamp>,
+}
+
+impl Item {
+    /// The same for as long as the item stays on the dashboard.
+    pub fn id(&self) -> String {
+        let subject = match &self.subject {
+            Subject::Ticket(key) => key.0.clone(),
+            Subject::Mr(id) => id.0.clone(),
+        };
+        format!("{}:{subject}", self.reason.name())
+    }
+}
+
+/// Everything that needs me, section after section.
+pub fn items(state: &State) -> Vec<Item> {
+    let mut items = Vec::new();
+    items.extend(claude_done(state));
+    items.extend(my_merge_requests(state));
+    items.extend(reviews(state));
+    items.extend(tickets(state));
+    items
+}
+
+fn claude_done(state: &State) -> Vec<Item> {
+    let mut done: Vec<Item> = state
+        .sessions
+        .iter()
+        .filter(|(key, _)| state.session_is_live(key))
+        .filter_map(|(key, _)| match state.claude.get(key) {
+            Some(Activity::Waiting { since }) => Some(Item {
+                reason: Reason::ClaudeDone { since: *since },
+                subject: Subject::Ticket(key.clone()),
+                at: *since,
+            }),
+            _ => None,
+        })
+        .collect();
+    done.sort_by_key(|item| std::cmp::Reverse(item.at));
+    done
+}
+
+fn my_merge_requests(state: &State) -> Vec<Item> {
+    let [authored, _, _] = state.gitlab.my_lists();
+    let my_name = state.gitlab.me.as_ref().map(|me| me.name.as_str());
+    let mut items = Vec::new();
+    for mr in authored.into_iter().filter(|mr| !mr.partial) {
+        let item = |reason| Item {
+            reason,
+            subject: Subject::Mr(mr.id.clone()),
+            at: Some(mr.updated_at),
+        };
+        if mr.unresolved_threads > 0 {
+            match state.gitlab.detail(&mr.id) {
+                Some(DetailState::Ready(detail)) => {
+                    // A thread I answered last waits on the reviewer, not on me.
+                    let waiting = detail
+                        .threads
+                        .iter()
+                        .filter(|thread| {
+                            let last = thread.replies.last().map_or(&thread.author, |r| &r.author);
+                            Some(last.as_str()) != my_name
+                        })
+                        .count();
+                    if waiting > 0 {
+                        items.push(item(Reason::AwaitingReply { threads: waiting }));
+                    }
+                }
+                _ => items.push(item(Reason::OpenThreads {
+                    threads: mr.unresolved_threads,
+                })),
+            }
+        }
+        // Drafts are work in progress: their red pipelines and conflicts
+        // are expected, and only a green one is worth a look.
+        let passed = mr.pipeline.is_none_or(|p| p == PipelineStatus::Success);
+        if mr.draft {
+            if mr.pipeline == Some(PipelineStatus::Success) && mr.unresolved_threads == 0 {
+                items.push(item(Reason::DraftReady));
+            }
+            continue;
+        }
+        if mr.pipeline == Some(PipelineStatus::Failed) {
+            items.push(item(Reason::PipelineFailed));
+        }
+        if mr.conflicts {
+            items.push(item(Reason::Conflicts));
+        }
+        if mr.approved && passed && mr.unresolved_threads == 0 && !mr.conflicts {
+            items.push(item(Reason::ReadyToMerge));
+        }
+    }
+    let order = |reason: &Reason| match reason {
+        Reason::AwaitingReply { .. } => 0,
+        Reason::PipelineFailed => 1,
+        Reason::Conflicts => 2,
+        Reason::OpenThreads { .. } => 3,
+        Reason::ReadyToMerge => 4,
+        _ => 5,
+    };
+    items.sort_by_key(|item| (order(&item.reason), std::cmp::Reverse(item.at)));
+    items
+}
+
+fn reviews(state: &State) -> Vec<Item> {
+    let gitlab = &state.gitlab;
+    let [authored, waiting, approved] = gitlab.my_lists();
+    let me = gitlab.me.as_ref().map(|me| me.username.as_str());
+    let approved_by_me =
+        |mr: &MergeRequest| me.is_some_and(|me| mr.approved_by.iter().any(|u| u == me));
+    let listed: Vec<&MergeRequest> = authored
+        .iter()
+        .chain(&waiting)
+        .chain(&approved)
+        .copied()
+        .collect();
+    let item = |reason, mr: &MergeRequest| Item {
+        reason,
+        subject: Subject::Mr(mr.id.clone()),
+        at: Some(mr.updated_at),
+    };
+    let mut items: Vec<Item> = waiting
+        .iter()
+        .filter(|mr| !mr.partial)
+        .map(|mr| item(Reason::ReviewAsked, mr))
+        .collect();
+    items.extend(
+        gitlab
+            .team_needing_approval(&listed)
+            .into_iter()
+            .filter(|mr| !approved_by_me(mr))
+            .map(|mr| item(Reason::TeamReview, mr)),
+    );
+    items
+}
+
+fn tickets(state: &State) -> Vec<Item> {
+    // Without knowing who I am every assigned ticket would count as mine.
+    let Some(me) = state.me.as_ref() else {
+        return vec![];
+    };
+    let mut keys: Vec<&IssueKey> = state
+        .issues
+        .values()
+        .filter(|issue| issue.status.category == StatusCategory::InProgress)
+        .filter(|issue| is_mine(issue, Some(me)))
+        .filter(|issue| {
+            state
+                .linked_mrs(&issue.key)
+                .iter()
+                .all(|mr| mr.state == MrState::Closed)
+        })
+        .map(|issue| &issue.key)
+        .collect();
+    keys.sort();
+    keys.into_iter()
+        .map(|key| Item {
+            reason: Reason::NoMergeRequest,
+            subject: Subject::Ticket(key.clone()),
+            at: state.issues.get(key).map(|issue| issue.updated),
+        })
+        .collect()
+}
+
+/// The row of the selected item: the one with the remembered id, or the
+/// remembered row when that item is gone.
+pub fn cursor(state: &State, items: &[Item]) -> Option<usize> {
+    if items.is_empty() {
+        return None;
+    }
+    let view = &state.dashboard;
+    view.selected
+        .as_ref()
+        .and_then(|id| items.iter().position(|item| item.id() == *id))
+        .or(Some(view.row.min(items.len() - 1)))
+}
+
+pub fn selected(state: &State) -> Option<Item> {
+    let items = items(state);
+    cursor(state, &items).map(|row| items[row].clone())
+}
+
+/// Shown: the details that tell which threads wait for me are fetched.
+pub fn shown(state: &mut State) -> Vec<Cmd> {
+    fetch_details(state)
+}
+
+/// Details of my open merge requests with unresolved threads, for telling
+/// the threads that wait for me from the ones that wait on the reviewer.
+pub fn fetch_details(state: &mut State) -> Vec<Cmd> {
+    let [authored, _, _] = state.gitlab.my_lists();
+    let wanted: Vec<MergeRequest> = authored
+        .into_iter()
+        .filter(|mr| !mr.partial && mr.unresolved_threads > 0)
+        .filter(|mr| !state.gitlab.details.contains_key(&mr.id))
+        .cloned()
+        .collect();
+    wanted
+        .into_iter()
+        .map(|mr| {
+            state
+                .gitlab
+                .details
+                .insert(mr.id.clone(), (mr.updated_at, DetailState::Loading));
+            Cmd::FetchMrDetail(Box::new(mr))
+        })
+        .collect()
+}
+
+pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
+    let items = items(state);
+    let Some(row) = cursor(state, &items) else {
+        return match action {
+            Action::Quit => {
+                state.quit = true;
+                vec![]
+            }
+            Action::Refresh => vec![Cmd::Refresh],
+            _ => vec![],
+        };
+    };
+    let last = items.len() - 1;
+    let go = |state: &mut State, row: usize| {
+        state.dashboard.row = row;
+        state.dashboard.selected = Some(items[row].id());
+    };
+    match action {
+        Action::Quit => state.quit = true,
+        Action::Refresh => return vec![Cmd::Refresh],
+        Action::Up => go(state, row.saturating_sub(1)),
+        Action::Down => go(state, (row + 1).min(last)),
+        Action::HalfPageUp => go(state, row.saturating_sub(PAGE)),
+        Action::HalfPageDown => go(state, (row + PAGE).min(last)),
+        Action::Top => go(state, 0),
+        Action::Bottom => go(state, last),
+        Action::Open => return open(state, &items[row]),
+        Action::OpenInBrowser => {
+            let url = match &items[row].subject {
+                Subject::Mr(id) => state.gitlab.get(id).map(|mr| mr.web_url.clone()),
+                Subject::Ticket(key) => state.issue(key).map(|issue| issue.url.clone()),
+            };
+            return url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default();
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+/// `⏎`: a merge request in the Merge requests view, a ticket in its detail
+/// on the board, and a finished Claude session in its tmux window.
+fn open(state: &mut State, item: &Item) -> Vec<Cmd> {
+    match (&item.reason, &item.subject) {
+        (Reason::ClaudeDone { .. }, Subject::Ticket(key)) => {
+            match claude_task::ticket(state, key) {
+                Ok(task) => launch::choose_repo(state, task, Intent::Claude { resume: true }),
+                Err(message) => {
+                    state.notice = Some(Notice::info(message));
+                    vec![]
+                }
+            }
+        }
+        (_, Subject::Mr(id)) => super::update::open_mr(state, id),
+        (_, Subject::Ticket(key)) => super::update::open_ticket(state, key),
+    }
+}
+
+/// Desktop notifications for items that were not on the dashboard before.
+/// Nothing is said until both syncs are live, so starting Kanso does not
+/// replay what already needed me; then everything there counts as seen.
+pub fn notify(state: &mut State) -> Vec<Cmd> {
+    let ready = state.armed.jira && (state.armed.gitlab || !state.gitlab.enabled);
+    if !ready {
+        return vec![];
+    }
+    let items = items(state);
+    let ids: HashSet<String> = items.iter().map(Item::id).collect();
+    let Some(seen) = state.dashboard.seen.replace(ids) else {
+        tracing::debug!(items = items.len(), "dashboard notifications armed");
+        return vec![];
+    };
+    let new: Vec<Notification> = items
+        .iter()
+        .filter(|item| !seen.contains(&item.id()))
+        .filter_map(|item| notification(state, item))
+        .collect();
+    if new.is_empty() {
+        vec![]
+    } else {
+        vec![Cmd::Notify(new)]
+    }
+}
+
+fn notification(state: &State, item: &Item) -> Option<Notification> {
+    let kind = item.reason.event()?;
+    let (name, about) = match &item.subject {
+        Subject::Ticket(key) => (
+            key.0.clone(),
+            state
+                .issue(key)
+                .map(|i| i.summary.clone())
+                .unwrap_or_default(),
+        ),
+        Subject::Mr(id) => {
+            let mr = state.gitlab.get(id)?;
+            let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
+            (
+                format!("{project}{}", mr.reference()),
+                format!("{} by {}", mr.title, mr.author.name),
+            )
+        }
+    };
+    let title = match &item.reason {
+        Reason::ClaudeDone { .. } => format!("Claude is done with {name}"),
+        Reason::AwaitingReply { .. } => format!("Threads wait for your reply: {name}"),
+        Reason::Conflicts => format!("Conflicts: {name}"),
+        Reason::ReadyToMerge => format!("Ready to merge: {name}"),
+        Reason::DraftReady => format!("Draft is green: {name}"),
+        Reason::TeamReview => format!("Team review: {name}"),
+        Reason::NoMergeRequest => format!("No merge request yet: {name}"),
+        _ => return None,
+    };
+    // Shown once per occurrence: a Claude turn that ended, a change to the
+    // merge request.
+    let version = item.at.map(|at| at.to_string()).unwrap_or_default();
+    Some(Notification {
+        id: format!("dashboard:{}:{version}", item.id()),
+        kind,
+        title,
+        body: about,
+        urgent: false,
+    })
+}
+
+/// Loads the claude states for the dashboard; `first` marks the sessions
+/// that were done already when Kanso started as seen, so only turns that
+/// end while it runs notify.
+pub fn claude_checked(state: &mut State, activity: std::collections::HashMap<IssueKey, Activity>) {
+    let first = !state.dashboard.claude_checked;
+    state.claude = activity;
+    state.dashboard.claude_checked = true;
+    if first {
+        let done: Vec<String> = claude_done(state).iter().map(Item::id).collect();
+        if let Some(seen) = &mut state.dashboard.seen {
+            seen.extend(done);
+        }
+    }
+}

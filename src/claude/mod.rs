@@ -4,6 +4,7 @@ pub mod launch;
 pub mod prompt;
 pub mod task;
 pub mod tmux;
+pub mod transcript;
 
 use std::path::{Path, PathBuf};
 

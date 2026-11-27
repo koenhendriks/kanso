@@ -4,6 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::chat;
 use super::cmd::Cmd;
+use super::dashboard;
 use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
@@ -30,7 +31,15 @@ const DETAIL_HEADER_LINES: usize = 6;
 
 pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     let before = state.notice.clone();
-    let cmds = handle(state, msg);
+    // What can change the dashboard's items.
+    let changes_dashboard = matches!(
+        msg,
+        Msg::Sync(_) | Msg::Gitlab(_) | Msg::MrDetail { .. } | Msg::ClaudeActivity(_)
+    );
+    let mut cmds = handle(state, msg);
+    if changes_dashboard {
+        cmds.extend(dashboard::notify(state));
+    }
     // Notices vanish on the next key; the log keeps every error shown.
     if let Some(notice) = &state.notice
         && notice.error
@@ -320,27 +329,46 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 state.tmux_live = live;
                 state.dirty = true;
             }
+            // Comes every few seconds, which is how often the Claude
+            // sessions are looked at too.
+            let running: Vec<_> = state
+                .sessions
+                .values()
+                .filter(|s| state.session_is_live(&s.key))
+                .cloned()
+                .collect();
+            if running.is_empty() {
+                if !state.claude.is_empty() {
+                    state.claude.clear();
+                    state.dirty = true;
+                }
+                state.dashboard.claude_checked = true;
+                return vec![];
+            }
+            vec![Cmd::CheckClaude(running)]
+        }
+        Msg::ClaudeActivity(activity) => {
+            if activity != state.claude || !state.dashboard.claude_checked {
+                dashboard::claude_checked(state, activity);
+                state.dirty = true;
+            }
             vec![]
         }
     }
 }
 
 fn act(state: &mut State, action: Action) -> Vec<Cmd> {
-    if let Action::SwitchView(number) = action {
-        if let Some(view) = View::from_number(number) {
+    let switch = match action {
+        Action::SwitchView(number) => Some(View::from_number(number)),
+        Action::PreviousView => Some(Some(state.view.step(-1))),
+        Action::NextView => Some(Some(state.view.step(1))),
+        _ => None,
+    };
+    if let Some(view) = switch {
+        if let Some(view) = view {
             state.view = view;
         }
-        if state.view == View::MergeRequests {
-            let mut cmds = fetch_selected_mr_detail(state);
-            if state.gitlab.merged_limit == 0 {
-                cmds.extend(fetch_merged(state, MERGED_PAGE));
-            }
-            return cmds;
-        }
-        if state.view == View::Settings {
-            return settings::shown(state);
-        }
-        return vec![];
+        return shown(state);
     }
     if action == Action::Quit && settings::stop_quit(state) {
         return vec![];
@@ -359,6 +387,9 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if state.view == View::Settings {
         return settings::act(state, action);
+    }
+    if state.view == View::Dashboard {
+        return dashboard::act(state, action);
     }
     if state.view == View::MergeRequests {
         return mr_view(state, action);
@@ -1032,6 +1063,30 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
 /// The selected merge request's ticket, opened on the board.
 /// Opens the merge request's ticket in the detail. One the board does not
 /// show is fetched from Jira now, the first time it is asked for.
+/// What a view needs once it comes into view.
+fn shown(state: &mut State) -> Vec<Cmd> {
+    match state.view {
+        View::MergeRequests => {
+            let mut cmds = fetch_selected_mr_detail(state);
+            if state.gitlab.merged_limit == 0 {
+                cmds.extend(fetch_merged(state, MERGED_PAGE));
+            }
+            cmds
+        }
+        View::Settings => settings::shown(state),
+        View::Dashboard => dashboard::shown(state),
+        View::Board => vec![],
+    }
+}
+
+/// The Merge requests view with `id` selected.
+pub(super) fn open_mr(state: &mut State, id: &MrId) -> Vec<Cmd> {
+    state.view = View::MergeRequests;
+    state.gitlab.pane = MrPane::List;
+    state.gitlab.reselect(Some(Selection::Mr(id.clone())));
+    shown(state)
+}
+
 fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
     let Some(mr) = state.gitlab.selected() else {
         return vec![];
@@ -1044,6 +1099,13 @@ fn go_to_ticket(state: &mut State) -> Vec<Cmd> {
         state.notice = Some(Notice::info("This merge request names no ticket"));
         return vec![];
     };
+    open_ticket(state, &key)
+}
+
+/// The board with `key`'s detail open; fetched first when it is not on
+/// the board.
+pub(super) fn open_ticket(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
+    let key = key.clone();
     state.view = View::Board;
     if state.select(&key) {
         state.open_detail(None);
@@ -1132,6 +1194,7 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
                 cmds.extend(fetch_mr_details(state));
             }
             cmds.extend(fetch_shown_mr_detail(state));
+            cmds.extend(dashboard::fetch_details(state));
             return cmds;
         }
     }
@@ -1812,10 +1875,302 @@ mod tests {
         Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
     }
 
+    /// A board and GitLab with one of each thing the dashboard lists.
+    fn dashboard_state() -> State {
+        use crate::domain::link::tests::mr;
+        use crate::domain::{GitlabUser, PipelineStatus, StatusCategory};
+
+        let in_progress = |key: &str, rank| {
+            let mut issue = issue(key, "2", rank);
+            issue.status.category = StatusCategory::InProgress;
+            issue
+        };
+        let mut state = State::new(Scope::All);
+        state.repos = vec![crate::config::RepoConfig {
+            name: "api".into(),
+            path: "/code/api".into(),
+            matches: Default::default(),
+            default: false,
+            strategy: None,
+            post_worktree: vec![],
+        }];
+        update(
+            &mut state,
+            snapshot(vec![
+                in_progress("KAN-1", 0),
+                in_progress("KAN-2", 1),
+                issue("KAN-3", "1", 2),
+            ]),
+        );
+        let theirs = |iid, author: &str| {
+            let mut mr = mr(iid, &format!("work-{iid}"), &format!("Theirs {iid}"));
+            mr.authored_by_me = false;
+            mr.author = GitlabUser {
+                username: author.to_lowercase(),
+                name: author.into(),
+            };
+            mr
+        };
+        let mut threads = mr(1, "KAN-2-work", "Threads");
+        threads.unresolved_threads = 2;
+        let mut red = mr(2, "red", "Red");
+        red.pipeline = Some(PipelineStatus::Failed);
+        let mut green = mr(3, "green", "Green");
+        green.approved = true;
+        green.approvals_left = 0;
+        green.pipeline = Some(PipelineStatus::Success);
+        let mut draft = mr(4, "draft", "Draft");
+        draft.draft = true;
+        draft.pipeline = Some(PipelineStatus::Success);
+        let mut old_draft = mr(5, "old", "Old draft");
+        old_draft.draft = true;
+        old_draft.pipeline = Some(PipelineStatus::Failed);
+        let mut asked = theirs(6, "Bob");
+        asked.review_requested = true;
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                threads,
+                red,
+                green,
+                draft,
+                old_draft,
+                asked,
+                theirs(7, "Ann"),
+            ]),
+        );
+        state
+            .gitlab
+            .team
+            .insert(crate::domain::MrId::new("group/api", 7));
+        // Set by hand after the sync: counted as seen, like the rest.
+        let _ = crate::app::dashboard::notify(&mut state);
+        state
+    }
+
+    fn dashboard_ids(state: &State) -> Vec<String> {
+        crate::app::dashboard::items(state)
+            .iter()
+            .map(|item| item.id())
+            .collect()
+    }
+
+    fn claude_waiting(state: &mut State, key: &str, since: i64) -> Vec<Cmd> {
+        use crate::claude::transcript::Activity;
+        update(
+            state,
+            Msg::ClaudeActivity(HashMap::from([(
+                IssueKey::from(key),
+                Activity::Waiting {
+                    since: Some(Timestamp::from_second(since).unwrap()),
+                },
+            )])),
+        )
+    }
+
+    fn with_claude_in_tmux(state: &mut State, key: &str) {
+        state.sessions.insert(
+            key.into(),
+            crate::domain::ClaudeSession {
+                key: key.into(),
+                repo: "api".into(),
+                cwd: format!("/code/api.worktrees/{key}").into(),
+                branch: None,
+                session_id: format!("session-{key}"),
+                tmux_target: Some("@1".into()),
+                created_at: Timestamp::UNIX_EPOCH,
+                last_used_at: Timestamp::UNIX_EPOCH,
+            },
+        );
+        let cmds = update(state, Msg::TmuxLive(HashSet::from(["@1".to_owned()])));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::CheckClaude(sessions)] if sessions.len() == 1),
+            "live sessions are looked at"
+        );
+    }
+
+    #[test]
+    fn the_dashboard_gathers_what_needs_me() {
+        use crate::domain::mr::{MrDetail, ReviewThread, ThreadNote};
+
+        let mut state = dashboard_state();
+        with_claude_in_tmux(&mut state, "KAN-3");
+        claude_waiting(&mut state, "KAN-3", 100);
+        assert_eq!(
+            dashboard_ids(&state),
+            [
+                "claude_done:KAN-3",
+                "pipeline_failed:group/api!2",
+                "open_threads:group/api!1",
+                "ready_to_merge:group/api!3",
+                "draft_ready:group/api!4",
+                "review_asked:group/api!6",
+                "team_review:group/api!7",
+                "no_merge_request:KAN-1",
+            ]
+        );
+
+        // Once the threads are loaded, only the one not answered by me counts.
+        let thread = |replied_by: Option<&str>| ReviewThread {
+            author: "Ada".into(),
+            location: None,
+            body: "Why?".into(),
+            created_at: None,
+            replies: replied_by
+                .map(|author| ThreadNote {
+                    author: author.into(),
+                    body: "Because".into(),
+                    created_at: None,
+                })
+                .into_iter()
+                .collect(),
+        };
+        let mr = state
+            .gitlab
+            .get(&crate::domain::MrId::new("group/api", 1))
+            .unwrap()
+            .clone();
+        update(
+            &mut state,
+            Msg::MrDetail {
+                id: mr.id.clone(),
+                updated_at: mr.updated_at,
+                result: Ok(MrDetail {
+                    description: String::new(),
+                    threads: vec![thread(None), thread(Some("Me"))],
+                    failed_jobs: vec![],
+                }),
+            },
+        );
+        let items = crate::app::dashboard::items(&state);
+        assert_eq!(items[1].id(), "awaiting_reply:group/api!1");
+        assert_eq!(items[1].reason.text(), "a thread waits for your reply");
+    }
+
+    #[test]
+    fn the_dashboard_opens_each_thing_where_it_lives_and_c_starts_the_right_claude() {
+        let mut state = dashboard_state();
+        with_claude_in_tmux(&mut state, "KAN-3");
+        claude_waiting(&mut state, "KAN-3", 100);
+        update(&mut state, alt('1'));
+        assert_eq!(state.view, View::Dashboard);
+        assert_eq!(state.focus(), Focus::Dashboard);
+
+        // A finished Claude session is resumed, which switches to its window.
+        let cmds = update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Launch {
+                intent: Intent::Claude { resume: true },
+                ..
+            }]
+        ));
+        state.modal = None;
+
+        update(&mut state, key('j'));
+        assert_eq!(
+            claude_for(&state).0,
+            PromptKind::Feedback,
+            "my own merge request"
+        );
+        update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(2));
+
+        update(&mut state, alt('1'));
+        while crate::app::dashboard::selected(&state).map(|i| i.id())
+            != Some("review_asked:group/api!6".into())
+        {
+            update(&mut state, key('j'));
+        }
+        assert_eq!(claude_for(&state).0, PromptKind::Review);
+
+        update(&mut state, key('G'));
+        assert_eq!(claude_for(&state).0, PromptKind::Ticket);
+        update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        assert_eq!(state.view, View::Board);
+        assert_eq!(state.mode(), Mode::Detail);
+        assert_eq!(selected(&state), Some("KAN-1"));
+    }
+
+    #[test]
+    fn the_dashboard_keeps_its_selection_when_items_come_and_go() {
+        let mut state = dashboard_state();
+        update(&mut state, alt('1'));
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        let before = crate::app::dashboard::selected(&state).map(|i| i.id());
+        assert_eq!(before.as_deref(), Some("ready_to_merge:group/api!3"));
+
+        with_claude_in_tmux(&mut state, "KAN-3");
+        claude_waiting(&mut state, "KAN-3", 100);
+        assert_eq!(
+            crate::app::dashboard::selected(&state).map(|i| i.id()),
+            before,
+            "a new item above does not move the cursor off it"
+        );
+    }
+
+    #[test]
+    fn new_dashboard_items_notify_once_the_syncs_are_live() {
+        use crate::domain::notify::EventKind;
+
+        let notified = |cmds: &[Cmd]| -> Vec<EventKind> {
+            cmds.iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::Notify(list) => Some(list.iter().map(|n| n.kind).collect::<Vec<_>>()),
+                    _ => None,
+                })
+                .flatten()
+                .collect()
+        };
+        // Both syncs are live by now; what is there already is not news.
+        let mut state = dashboard_state();
+        assert!(state.dashboard.seen.is_some());
+
+        with_claude_in_tmux(&mut state, "KAN-3");
+        let cmds = claude_waiting(&mut state, "KAN-3", 100);
+        assert!(
+            notified(&cmds).is_empty(),
+            "sessions done before Kanso looked are not news"
+        );
+        update(
+            &mut state,
+            Msg::ClaudeActivity(HashMap::from([(
+                IssueKey::from("KAN-3"),
+                crate::claude::transcript::Activity::Working,
+            )])),
+        );
+        let cmds = claude_waiting(&mut state, "KAN-3", 200);
+        assert_eq!(notified(&cmds), [EventKind::ClaudeDone]);
+
+        let mut mrs: Vec<_> = state.gitlab.mrs.values().cloned().collect();
+        let mut conflicts = crate::domain::link::tests::mr(8, "late", "Late");
+        conflicts.conflicts = true;
+        mrs.push(conflicts);
+        let cmds = update(&mut state, gitlab_snapshot(mrs));
+        assert!(notified(&cmds).contains(&EventKind::Conflicts));
+    }
+
+    #[test]
+    fn brackets_step_through_the_views_and_wrap_around() {
+        let mut state = board_state();
+        assert_eq!(state.view, View::Board);
+        update(&mut state, key(']'));
+        assert_eq!(state.view, View::MergeRequests);
+        update(&mut state, key('['));
+        update(&mut state, key('['));
+        assert_eq!(state.view, View::Dashboard);
+        update(&mut state, key('['));
+        assert_eq!(state.view, View::Settings, "from the first to the last");
+        update(&mut state, key(']'));
+        assert_eq!(state.view, View::Dashboard);
+    }
+
     #[test]
     fn alt_number_switches_views_and_board_keys_stay_on_the_board() {
         let mut state = board_state();
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         assert_eq!(state.view, View::MergeRequests);
 
         update(&mut state, key('j'));
@@ -1832,7 +2187,7 @@ mod tests {
             View::MergeRequests,
             "unknown view numbers are ignored"
         );
-        update(&mut state, alt('1'));
+        update(&mut state, alt('2'));
         assert_eq!(state.view, View::Board);
         update(&mut state, key('j'));
         assert_eq!(selected(&state), Some("A-2"));
@@ -1981,7 +2336,7 @@ mod tests {
         let mut review = mr(9, "chore/bump", "Bump");
         review.mentions = vec!["OPS-7".into()];
         update(&mut state, gitlab_snapshot(vec![review]));
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         assert!(
             state.outside.is_empty(),
             "nothing is fetched before it is asked for"
@@ -2019,7 +2374,7 @@ mod tests {
         assert_eq!(state.opened(), None);
         assert_eq!(selected(&state), Some("KAN-1"), "the board cursor stayed");
 
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         assert!(
             update(&mut state, key('\\')).is_empty(),
             "fetched once, then kept"
@@ -2039,7 +2394,7 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-2-export", "Export"), review]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         update(&mut state, key('j'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
 
@@ -2191,7 +2546,7 @@ mod tests {
         // 3 approved, 5 by someone not on the board, 6 already asks me, 7 mine.
         assert_eq!(team, [4, 1]);
 
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         while state.gitlab.selected().map(|mr| mr.iid) != Some(1) {
             update(&mut state, key('j'));
         }
@@ -2239,7 +2594,7 @@ mod tests {
             ]
         );
 
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         update(&mut state, key('G'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
     }
@@ -2254,7 +2609,7 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let thread = |author: &str, replies: usize| ReviewThread {
             author: author.into(),
             location: None,
@@ -2365,7 +2720,7 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let id = MrId::new("group/api", 4);
         let updated = state.gitlab.mrs[&id].updated_at;
 
@@ -2433,10 +2788,10 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let cmds = update(&mut state, alt('2'));
+        let cmds = update(&mut state, alt('3'));
         assert!(cmds.iter().any(|c| matches!(c, Cmd::FetchMerged(5))));
         assert!(
-            update(&mut state, alt('2'))
+            update(&mut state, alt('3'))
                 .iter()
                 .all(|c| !matches!(c, Cmd::FetchMerged(_))),
             "already loading"
@@ -2457,7 +2812,7 @@ mod tests {
             Some(("Recently merged", 5))
         );
         assert!(
-            update(&mut state, alt('2'))
+            update(&mut state, alt('3'))
                 .iter()
                 .all(|c| !matches!(c, Cmd::FetchMerged(_))),
             "fetched once on open, not on every visit"
@@ -2513,7 +2868,7 @@ mod tests {
                 in_project(4, "team/riverfront"),
             ]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let order =
             |state: &State| -> Vec<u64> { state.gitlab.rows().iter().map(|mr| mr.iid).collect() };
         assert_eq!(order(&state), [4, 3, 2, 1]);
@@ -2650,7 +3005,7 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let id = MrId::new("group/api", 4);
         let updated = state.gitlab.mrs[&id].updated_at;
         state.gitlab.details.insert(
@@ -2763,7 +3118,7 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let id = MrId::new("group/api", 4);
         let version = state.gitlab.get(&id).unwrap().updated_at;
         let description = "Before\n\n![image](/uploads/a1/before.png)\n\nAfter\n\n![After](/uploads/b2/after.png){width=400}";
@@ -2954,7 +3309,7 @@ mod tests {
             m
         };
         update(&mut state, gitlab_snapshot(vec![version(4, 10)]));
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let cmds = update(&mut state, gitlab_snapshot(vec![version(4, 20)]));
         assert!(
             cmds.iter()
@@ -3034,7 +3389,7 @@ mod tests {
         cliff.project = "acmecorp/cliff".into();
         cliff.id = MrId::new("acmecorp/cliff", 2069);
         cliff.state = MrState::Merged;
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         let cmds = update(
             &mut state,
             Msg::Merged {
@@ -3234,7 +3589,7 @@ mod tests {
             "without acting on the board"
         );
 
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         update(&mut state, key('?'));
         assert_eq!(
             state.modal,
@@ -3324,7 +3679,7 @@ mod tests {
             m
         };
         update(&mut state, gitlab_snapshot(vec![mine(4, 40), mine(2, 20)]));
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         update(&mut state, key('j'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(2));
         update(
@@ -3408,7 +3763,7 @@ mod tests {
             merged.iter().map(|mr| mr.iid).collect()
         };
         assert_eq!(order(&state), [2, 3, 1, 4], "newest merge first");
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         update(&mut state, key('p'));
         assert!(state.gitlab.by_project);
         assert_eq!(
@@ -3431,7 +3786,7 @@ mod tests {
         update(&mut state, gitlab_snapshot(vec![mine, theirs]));
         assert_eq!(claude_for(&state), (PromptKind::Ticket, "KAN-1".to_owned()));
 
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
         assert_eq!(
             claude_for(&state),
             (PromptKind::Feedback, "feedback api!4".to_owned()),
@@ -3489,12 +3844,17 @@ mod tests {
         assert_eq!(claude_for(&state).0, PromptKind::Ticket);
         update(&mut state, key('l'));
         assert_eq!(claude_for(&state).0, PromptKind::ThreadReview);
+
+        // On the dashboard, the selected item: here the review asked of me.
+        update(&mut state, key('h'));
+        update(&mut state, alt('1'));
+        assert_eq!(claude_for(&state).0, PromptKind::Review);
     }
 
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('3'));
+        update(&mut state, alt('4'));
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -3518,7 +3878,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('3'));
+        let cmds = update(&mut state, alt('4'));
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -3619,13 +3979,13 @@ mod tests {
         go_to(&mut state, "Board");
         update(&mut state, key('x'));
         assert_eq!(settings(&state).value(field("Board")), None, "x resets");
-        update(&mut state, alt('1'));
+        update(&mut state, alt('2'));
         update(&mut state, key('q'));
         assert!(!state.quit);
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('3')).is_empty(),
+            update(&mut state, alt('4')).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));
@@ -3752,7 +4112,7 @@ mod tests {
             &mut state,
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
-        update(&mut state, alt('2'));
+        update(&mut state, alt('3'));
 
         let cmds = update(&mut state, key('C'));
         let [Cmd::LoadPrompt(task)] = cmds.as_slice() else {

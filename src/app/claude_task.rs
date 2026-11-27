@@ -48,6 +48,20 @@ pub fn current(state: &State) -> Result<Task, String> {
                 None => ticket(state, key),
             }
         }
+        Focus::Dashboard => {
+            use super::dashboard::{Subject, selected};
+            match selected(state).map(|item| item.subject) {
+                Some(Subject::Mr(id)) => {
+                    let mr = state
+                        .gitlab
+                        .get(&id)
+                        .ok_or_else(|| format!("{id} is no longer listed"))?;
+                    Ok(merge_request(state, mr, None))
+                }
+                Some(Subject::Ticket(key)) => ticket(state, &key),
+                None => Err("Nothing needs you right now".to_owned()),
+            }
+        }
         // The settings are Kanso's own, nothing Claude works on.
         Focus::Settings(_) => Err("Claude works on tickets and merge requests".to_owned()),
         // Keys go to the query while typing, so `c` is typed, not pressed.

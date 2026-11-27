@@ -28,10 +28,24 @@ pub enum EventKind {
     AssignedToMe,
     /// Someone else moved one of my tickets.
     StatusChangedByOther,
+    /// A Claude session in tmux finished and waits for me.
+    ClaudeDone,
+    /// Threads on my merge request wait for my reply.
+    AwaitingReply,
+    /// My merge request has conflicts.
+    Conflicts,
+    /// My merge request is approved and green.
+    ReadyToMerge,
+    /// My draft merge request has a green pipeline.
+    DraftReady,
+    /// A teammate's merge request needs approval.
+    TeamReview,
+    /// A ticket of mine is in progress without a merge request.
+    NoMergeRequest,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 14] = [
         Self::PipelineFailed,
         Self::PipelinePassed,
         Self::MrApproved,
@@ -39,6 +53,13 @@ impl EventKind {
         Self::ReviewRequested,
         Self::AssignedToMe,
         Self::StatusChangedByOther,
+        Self::ClaudeDone,
+        Self::AwaitingReply,
+        Self::Conflicts,
+        Self::ReadyToMerge,
+        Self::DraftReady,
+        Self::TeamReview,
+        Self::NoMergeRequest,
     ];
 }
 

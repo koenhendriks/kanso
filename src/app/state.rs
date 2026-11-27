@@ -277,6 +277,7 @@ impl Notice {
 /// A top-level screen, picked with Alt+number from the tabs in the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
+    Dashboard,
     Board,
     MergeRequests,
     Settings,
@@ -285,10 +286,16 @@ pub enum View {
 impl View {
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 3] = [Self::Board, Self::MergeRequests, Self::Settings];
+    pub const ALL: [Self; 4] = [
+        Self::Dashboard,
+        Self::Board,
+        Self::MergeRequests,
+        Self::Settings,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
+            Self::Dashboard => "Dashboard",
             Self::Board => "Board",
             Self::MergeRequests => "Merge requests",
             Self::Settings => "Settings",
@@ -305,6 +312,13 @@ impl View {
     pub fn from_number(number: usize) -> Option<Self> {
         Self::ALL.get(number.checked_sub(1)?).copied()
     }
+
+    /// The tab `by` places further, wrapping around (`[` and `]`).
+    pub fn step(self, by: isize) -> Self {
+        let count = Self::ALL.len() as isize;
+        let at = Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as isize;
+        Self::ALL[(at + by).rem_euclid(count) as usize]
+    }
 }
 
 /// The screen keys go to when no modal is open, derived from the state.
@@ -314,12 +328,28 @@ impl View {
 /// compiler then asks for both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    Dashboard,
     Board,
     /// Typing the board's `/` filter: keys go to the query.
     Filter,
     Ticket(TicketPane),
     Mr(MrPane),
     Settings(SettingsFocus),
+}
+
+/// The Dashboard's cursor, kept on its item when the list changes, and
+/// what its notifications compare with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DashboardView {
+    /// The id (`dashboard::Item::id`) of the selected item.
+    pub selected: Option<String>,
+    /// Its row, for when that item is gone.
+    pub row: usize,
+    /// The items there were at the last notification check; `None` until
+    /// both syncs are live.
+    pub seen: Option<HashSet<String>>,
+    /// The Claude sessions have been looked at once.
+    pub claude_checked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1176,6 +1206,9 @@ pub struct State {
     pub settings: Loadable<SettingsView>,
     pub ticket_folds: TicketFolds,
     pub keymap: super::keymap::Keymap,
+    pub dashboard: DashboardView,
+    /// What the Claude sessions running in tmux are doing, by ticket.
+    pub claude: HashMap<IssueKey, crate::claude::transcript::Activity>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -1219,6 +1252,8 @@ impl State {
             settings: Loadable::Loading,
             ticket_folds: TicketFolds::default(),
             keymap: Default::default(),
+            dashboard: DashboardView::default(),
+            claude: HashMap::new(),
             spinner: 0,
             dirty: true,
             quit: false,
@@ -1241,6 +1276,7 @@ impl State {
 
     pub fn focus(&self) -> Focus {
         match (self.view, &self.detail) {
+            (View::Dashboard, _) => Focus::Dashboard,
             (View::Settings, _) => Focus::Settings(match &self.settings {
                 Loadable::Ready(settings) => settings.pane.focus(),
                 _ => SettingsFocus::List,

@@ -85,6 +85,8 @@ pub enum Msg {
     },
     Settings(SettingsEvent),
     TmuxLive(HashSet<String>),
+    /// What each Claude session in tmux is doing, from its transcript.
+    ClaudeActivity(std::collections::HashMap<IssueKey, crate::claude::transcript::Activity>),
     Theme(crate::ui::theme::Theme),
     Error(String),
 }

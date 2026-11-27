@@ -25,6 +25,16 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("ctrl-o", "continue in Claude Code"),
             ("esc", "leave"),
         ],
+        Focus::Dashboard => &[
+            ("j/k", "move"),
+            ("⏎", "open"),
+            ("c/C", "claude"),
+            ("o", "browser"),
+            ("[/]", "views"),
+            ("r", "refresh"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
         Focus::Board => &[
             ("⏎", "menu"),
             ("/", "filter"),
@@ -141,7 +151,11 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
-    ("alt+1/2/3", "board / merge requests / settings"),
+    (
+        "alt+1/2/3/4",
+        "dashboard / board / merge requests / settings",
+    ),
+    ("[/]", "previous / next view"),
     ("g/G", "first / last"),
     ("ctrl-d/u", "half a page down / up"),
     ("ctrl-z", "suspend, like a shell job"),
@@ -175,6 +189,7 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
         | Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards | SettingsFocus::Prompt) => {
             None
         }
+        Focus::Dashboard => Some((View::Dashboard, Mode::Board)),
         Focus::Board => Some((View::Board, Mode::Board)),
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
         Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),

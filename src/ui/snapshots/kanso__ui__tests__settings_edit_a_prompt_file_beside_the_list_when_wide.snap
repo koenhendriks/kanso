@@ -2,9 +2,9 @@
 source: src/ui/mod.rs
 expression: "render(&state, 110, 14)"
 ---
-" kanso   1 Board   2 Merge requests   3 Settings                                                           Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                             Me "
 "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
-"    Moved by someone       on               ╭ prompts/mr-review.md ──────────────────────────────────────────╮"
+"    No merge request       on               ╭ prompts/mr-review.md ──────────────────────────────────────────╮"
 "                                            │ Review {mr}.                                                   │"
 "  Interface                                 │                                                                │"
 "    Board shows            mine-unassigned  │ Be kind.                                                       │"

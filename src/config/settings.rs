@@ -310,6 +310,41 @@ pub const FIELDS: &[Field] = &[
         "Moved by someone",
         "Someone else moved one of your tickets",
     ),
+    event(
+        EventKind::ClaudeDone,
+        "Claude is done",
+        "A Claude session in tmux finished and waits for you",
+    ),
+    event(
+        EventKind::AwaitingReply,
+        "Reply wanted",
+        "Threads on your merge request wait for your reply",
+    ),
+    event(
+        EventKind::Conflicts,
+        "Conflicts",
+        "Your merge request has conflicts",
+    ),
+    event(
+        EventKind::ReadyToMerge,
+        "Ready to merge",
+        "Your merge request is approved and green",
+    ),
+    event(
+        EventKind::DraftReady,
+        "Draft is green",
+        "Your draft merge request has a green pipeline",
+    ),
+    event(
+        EventKind::TeamReview,
+        "Team review",
+        "A teammate's merge request needs approval",
+    ),
+    event(
+        EventKind::NoMergeRequest,
+        "No merge request",
+        "A ticket of yours is in progress without a merge request",
+    ),
     field(
         "Interface",
         ("ui", "default_scope"),
@@ -479,6 +514,13 @@ fn event_name(kind: EventKind) -> &'static str {
         EventKind::ReviewRequested => "review_requested",
         EventKind::AssignedToMe => "assigned_to_me",
         EventKind::StatusChangedByOther => "status_changed_by_other",
+        EventKind::ClaudeDone => "claude_done",
+        EventKind::AwaitingReply => "awaiting_reply",
+        EventKind::Conflicts => "conflicts",
+        EventKind::ReadyToMerge => "ready_to_merge",
+        EventKind::DraftReady => "draft_ready",
+        EventKind::TeamReview => "team_review",
+        EventKind::NoMergeRequest => "no_merge_request",
     }
 }
 

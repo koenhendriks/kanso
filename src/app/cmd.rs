@@ -110,6 +110,8 @@ pub enum Cmd {
     },
     /// Tells the GitLab sync which Jira-linked merge requests to fetch.
     WatchMrs(Vec<MrId>),
+    /// Reads the transcripts of these sessions for whether they are done.
+    CheckClaude(Vec<ClaudeSession>),
     LoadSettings,
     /// Writes the settings changes (field index, new text) to the config
     /// file; the ones that apply right away also take effect here.
@@ -240,6 +242,36 @@ fn show_notification(notification: &Notification) {
         Ok(_) => tracing::info!(id = %notification.id, "notified"),
         Err(err) => tracing::warn!(id = %notification.id, %err, "could not show a notification"),
     }
+}
+
+/// Each session's activity; one whose transcript is missing or unreadable
+/// is left out, as if it was still working.
+fn claude_activity(
+    sessions: &[ClaudeSession],
+) -> HashMap<IssueKey, crate::claude::transcript::Activity> {
+    use crate::claude::transcript;
+
+    let Some(projects) = transcript::projects_dir() else {
+        return HashMap::new();
+    };
+    let mut activity = HashMap::new();
+    for session in sessions {
+        let Some(path) = transcript::find(&projects, &session.cwd, &session.session_id) else {
+            tracing::debug!(key = %session.key, session = %session.session_id, "no Claude transcript found");
+            continue;
+        };
+        match transcript::read_tail(&path) {
+            Ok(tail) => {
+                if let Some(now) = transcript::activity(&tail) {
+                    activity.insert(session.key.clone(), now);
+                }
+            }
+            Err(err) => {
+                tracing::debug!(path = %path.display(), %err, "could not read the Claude transcript")
+            }
+        }
+    }
+    activity
 }
 
 /// The config the file would make with `changes`, which are not saved.
@@ -621,6 +653,12 @@ impl Executor {
                             )));
                         }
                     }
+                });
+            }
+            Cmd::CheckClaude(sessions) => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = tx.send(Msg::ClaudeActivity(claude_activity(&sessions)));
                 });
             }
             Cmd::LoadSettings => {

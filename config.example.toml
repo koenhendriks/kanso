@@ -106,5 +106,12 @@ events = [
   "new_thread",             # your merge request got new unresolved threads
   "review_requested",       # someone asked for your review
   "assigned_to_me",         # someone else assigned a ticket to you
-  "status_changed_by_other" # someone else moved one of your tickets
+  "status_changed_by_other", # someone else moved one of your tickets
+  "claude_done",            # a Claude session in tmux finished and waits for you
+  "awaiting_reply",         # threads on your merge request wait for your reply
+  "conflicts",              # your merge request has conflicts
+  "ready_to_merge",         # your merge request is approved and green
+  "draft_ready",            # your draft merge request has a green pipeline
+  "team_review",            # a teammate's merge request needs approval
+  "no_merge_request"        # a ticket of yours is in progress without a merge request
 ]

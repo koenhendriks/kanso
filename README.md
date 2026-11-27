@@ -55,6 +55,17 @@ Each team also keeps an inactive sprint as its backlog ("Otter Backlog"). Its ti
 
 The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers which ones you folded.
 
+## Dashboard
+
+Kanso opens on the Dashboard (Alt+1): what needs you now, in sections.
+
+- **Claude is done**: a Claude session running in tmux finished its turn and waits for you. Kanso reads the end of the session's transcript (`~/.claude/projects/…`) every few seconds. A session waiting on a permission prompt looks like one still working, so it is not listed.
+- **Your merge requests**: threads that wait for your reply (unresolved, and the last comment is not yours; before the threads are loaded it says how many are open), a failed pipeline, conflicts, approved and ready to merge, or a draft with a green pipeline that can probably be marked ready. Drafts are left out of the failed and conflict items.
+- **Reviews**: merge requests waiting for your review, and teammates' merge requests short of approvals, that you have not approved.
+- **Your tickets**: tickets of yours in progress without a merge request yet.
+
+`Enter` opens the item where it lives: a merge request in the Merge requests view, a ticket in its detail on the board, and a finished Claude session in its tmux window. `c` starts Claude for it, `o` opens it in the browser. The cursor stays on its item when the list changes.
+
 ## Merge requests
 
 With GitLab connected (the setup asks once; it prefills the host from your repo's remote and reuses `glab`'s token), every card shows its merge request on the bottom border, next to the assignee:
@@ -68,7 +79,7 @@ With GitLab connected (the setup asks once; it prefills the host from your repo'
 A ticket's merge requests come from two places: Jira's development panel (the GitLab for Jira integration), and branches or titles that mention the ticket key. Merge requests Jira links in projects Kanso does not watch are fetched as well.
 
 - The ticket detail lists each merge request with its open review threads (file and line) and failed jobs, then the description, and ends with the ticket's latest Jira comments. `l` moves onto these sections: `Enter` on a section title folds or unfolds it (for every ticket), on a thread or failed job opens it.
-- `O`, or "Open merge request" in the `Enter` menu, shows the merge request in the Merge requests view (Alt+2). A merge request that is not yours or waiting for your review is pinned on top of the list.
+- `O`, or "Open merge request" in the `Enter` menu, shows the merge request in the Merge requests view (Alt+3). A merge request that is not yours or waiting for your review is pinned on top of the list.
 - The Merge requests view lists your open merge requests, the ones waiting for your review, the ones you already approved (Approved by me), your teammates' merge requests that are out of draft but still short of approvals (Team, needs approval) and your last 5 merged ones (Recently merged; `⏎` on "load more" fetches 5 more). The side panel shows the selected one: pipeline, approvals and who gave them, reviewers, its description, open review threads and failed jobs. `\` goes to the ticket, `o` opens the merge request in the browser.
 - Teammates are the other assignees of tickets in your team's sprints (the whole board without a team). Their merge requests are the ones linked to their tickets, and the ones in watched projects written by someone with a teammate's name; `c` on one starts a review.
 - `⏎` (or `l`) focuses the side panel. Description, Open threads and Failed jobs are sections you fold and unfold with `⏎`; description and threads start folded. `d` jumps to the description and `t` to the open threads, unfolding them. `j`/`k` move between section headers and the threads and jobs of unfolded sections, `Ctrl-d`/`Ctrl-u` scroll a long description. `⏎` on a thread opens it with all its replies; on a failed job, the end of its log (fetched only then, in its own colors). `h` steps back one level at a time. The ticket view navigates its merge requests' threads and jobs the same way (`l`).
@@ -90,7 +101,8 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 | Key | Action |
 |---|---|
-| `Alt+1` / `Alt+2` / `Alt+3` | switch view: Board / Merge requests / Settings (shown as tabs in the title bar) |
+| `Alt+1` to `Alt+4` | switch view: Dashboard / Board / Merge requests / Settings (shown as tabs in the title bar) |
+| `[` / `]` | the previous / next view, wrapping around |
 | `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
@@ -136,6 +148,7 @@ Pressing `c` on a ticket:
 | a review thread on your merge request | `thread-feedback.md` | address that thread |
 | a review thread on someone else's | `thread-review.md` | help you answer it |
 | a failed job | `failed-job.md` | find out why it failed and fix it |
+| an item on the Dashboard | as for its ticket or merge request | as above; a finished session is resumed |
 
 Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one.
 
@@ -159,11 +172,11 @@ If Kanso is ever killed in a way that leaves your terminal in a strange state, r
 
 ## Notifications
 
-While Kanso runs, it shows a desktop notification when something happens to your work: a pipeline of your merge request fails (urgent) or passes, someone approves it or opens new threads on it, someone asks for your review, assigns you a ticket or moves one of yours. Changes you make from Kanso itself are not news. Each notification is shown once, also across restarts, and the first sync after Kanso starts only sets the baseline, so starting it does not replay the day. Turn them off, or leave kinds out, on the Settings screen or under `[notifications]` in the config (see `config.example.toml`).
+While Kanso runs, it shows a desktop notification when something happens to your work: a pipeline of your merge request fails (urgent) or passes, someone approves it or opens new threads on it, someone asks for your review, assigns you a ticket or moves one of yours. Everything new on the Dashboard notifies too: a Claude session that finished, threads waiting for your reply, conflicts, a merge request ready to merge, a green draft, a teammate's merge request that needs approval and a ticket in progress without a merge request. Changes you make from Kanso itself are not news. Each notification is shown once, also across restarts, and the first sync after Kanso starts only sets the baseline, so starting it does not replay the day. Turn them off, or leave kinds out, on the Settings screen or under `[notifications]` in the config (see `config.example.toml`).
 
 ## Settings
 
-Alt+3 shows the settings: Jira, GitLab, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+Alt+4 shows the settings: Jira, GitLab, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
 
 Under Prompts, at the bottom, are the files Claude's first message is made from (`~/.config/kanso/prompts/`). `Enter` edits one in Kanso, `Ctrl-s` saves it and `Esc` leaves it as it was; `x`, or `Ctrl-r` while editing, starts from Kanso's own prompt. A saved prompt is used from the next `c` on.
 
