@@ -1349,12 +1349,7 @@ pub(super) fn open_ticket(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
 pub(super) fn show_mr(state: &mut State, ticket: &IssueKey, id: MrId) -> Vec<Cmd> {
     state.gitlab.pinned = Some((id.clone(), ticket.clone()));
     state.gitlab.pane = MrPane::List;
-    state.gitlab.cursor = state
-        .gitlab
-        .rows()
-        .iter()
-        .position(|mr| mr.id == id)
-        .unwrap_or(0);
+    state.gitlab.select_mr(&id);
     state.view = View::MergeRequests;
     fetch_selected_mr_detail(state)
 }

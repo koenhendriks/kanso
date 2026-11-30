@@ -385,6 +385,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('O') => Some(OpenMr),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),

@@ -160,7 +160,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
-| `O` | show the ticket's merge request in the Merge requests view |
+| `O` | show the ticket's merge request in the Merge requests view; in the Claude view, the selected session's (or its ticket's first), as `\` goes to its ticket |
 | `i` | ignore the ticket (on the board), or the selected item on the Dashboard and in the Merge requests view: it no longer shows there or notifies; Settings lists what is ignored |
 | `Ctrl+K` | the [command palette](#command-palette): search everything, act on it, create Jira tickets |
 | `?` | every key of the screen you are on |

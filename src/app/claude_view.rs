@@ -566,6 +566,30 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 }
             };
         }
+        // The merge request the session works on, or its ticket's first.
+        Action::OpenMr => {
+            let key = match (&session, &other) {
+                (Some(session), _) => Some(session.key.clone()),
+                (None, Some(other)) => other.ticket.clone(),
+                (None, None) => None,
+            };
+            let found = key.and_then(|key| {
+                if key.0.contains('!') {
+                    let id = MrId(key.0.clone());
+                    let ticket = state.ticket_of(&id).cloned().unwrap_or(key);
+                    return Some((ticket, id));
+                }
+                let id = state.linked_mrs(&key).first()?.id.clone();
+                Some((key, id))
+            });
+            return match found {
+                Some((ticket, id)) => super::update::show_mr(state, &ticket, id),
+                None => {
+                    state.notice = Some(Notice::info("No merge request is linked to this session"));
+                    vec![]
+                }
+            };
+        }
         _ => {}
     }
     vec![]
@@ -707,6 +731,32 @@ mod tests {
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> Msg {
         Msg::Key(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn capital_o_goes_to_the_sessions_merge_request() {
+        let now = Timestamp::now();
+        let mut state = state(now);
+        let key = |c: char| press(KeyCode::Char(c), KeyModifiers::NONE);
+
+        // KAN-1 has no merge request Kanso knows.
+        state.claude_view.selected = Some("work".into());
+        update(&mut state, key('O'));
+        assert_eq!(state.view, View::Claude);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("No merge request"))
+        );
+
+        state.claude_view.selected = Some("job".into());
+        update(&mut state, key('O'));
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(
+            state.gitlab.pinned,
+            Some((MrId("api!4".into()), IssueKey("api!4".into())))
+        );
     }
 
     #[test]
