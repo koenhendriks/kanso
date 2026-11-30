@@ -95,6 +95,12 @@ pub enum Msg {
     },
     TmuxLive(HashSet<String>),
     Terminal(TermEvent),
+    /// What can be created in `project`, for the palette's create commands.
+    IssueTypes {
+        project: String,
+        result: Result<Vec<crate::domain::issue::IssueType>, String>,
+    },
+    IssueCreated(Result<Created, CreateFailure>),
     /// What the palette found in all of Jira and GitLab for `query`.
     PaletteFound {
         query: String,
@@ -170,6 +176,20 @@ pub enum LaunchEvent {
         key: IssueKey,
         session_id: String,
     },
+}
+
+#[derive(Debug)]
+pub struct Created {
+    pub key: String,
+    /// Created, but not put into the sprint asked for.
+    pub warning: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum CreateFailure {
+    /// Jira requires fields Kanso has no form for, by name.
+    NeedsJira(Vec<String>),
+    Failed(String),
 }
 
 /// The Claude session shown in the Claude view.

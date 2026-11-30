@@ -241,7 +241,6 @@ pub struct TransitionField {
     pub has_default_value: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMetaIssueTypes {
@@ -250,7 +249,6 @@ pub struct CreateMetaIssueTypes {
     pub total: Option<usize>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateIssueType {
@@ -263,7 +261,6 @@ pub struct CreateIssueType {
 
 /// Atlassian's schema lists the fields under both `fields` and `results`, and
 /// documents only `fields`; both are read so either one works.
-#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 pub struct CreateMetaFields {
     #[serde(default)]
@@ -273,7 +270,6 @@ pub struct CreateMetaFields {
     pub total: Option<usize>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateField {
@@ -285,7 +281,6 @@ pub struct CreateField {
     pub has_default_value: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 pub struct CreatedIssue {
     pub key: String,

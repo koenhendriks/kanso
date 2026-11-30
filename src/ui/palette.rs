@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
 use super::{input, sections, theme};
+use crate::app::create::{CreateForm, Field, Status};
 use crate::app::palette::{self, Entry, Palette, Stage};
 use crate::app::state::State;
 
@@ -26,6 +27,7 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
     let footer = match palette.stage {
         Stage::Results => " ⏎ open · tab actions · ↑/↓ move · esc close ",
         Stage::Actions { .. } => " ⏎ do · its key does it too · esc back ",
+        Stage::Create(_) => " ctrl-s create · tab next field · esc back ",
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -71,7 +73,137 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
         Stage::Actions { entry, cursor } => {
             render_actions(frame, list, state, entry, *cursor);
         }
+        Stage::Create(form) => render_form(frame, list, form),
     }
+}
+
+/// Width of the form's label column.
+const LABEL: u16 = 15;
+
+fn render_form(frame: &mut Frame, area: Rect, form: &CreateForm) {
+    let [
+        heading,
+        summary,
+        description,
+        labels,
+        assign,
+        sprint,
+        status,
+    ] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(2),
+        Constraint::Min(5),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(2),
+    ])
+    .areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            format!("New {} in {}", form.type_name.to_lowercase(), form.project),
+            theme::bold().fg(theme::accent()),
+        )),
+        heading,
+    );
+    let label = |frame: &mut Frame, area: Rect, text: &str, field: Field| {
+        let style = if form.field == field {
+            theme::bold().fg(theme::accent())
+        } else {
+            theme::muted()
+        };
+        let [label, value] =
+            Layout::horizontal([Constraint::Length(LABEL), Constraint::Min(1)]).areas(area);
+        frame.render_widget(Paragraph::new(Span::styled(text.to_owned(), style)), label);
+        Rect { height: 1, ..value }
+    };
+    let at = label(frame, summary, "Summary", Field::Summary);
+    input::render(
+        frame,
+        at,
+        &form.summary.0,
+        form.field == Field::Summary,
+        false,
+        "what the ticket is about",
+    );
+    let at = label(frame, labels, "Labels", Field::Labels);
+    input::render(
+        frame,
+        at,
+        &form.labels.0,
+        form.field == Field::Labels,
+        false,
+        "comma separated",
+    );
+
+    let [description_label, description_box] =
+        Layout::horizontal([Constraint::Length(LABEL), Constraint::Min(1)]).areas(description);
+    let style = if form.field == Field::Description {
+        theme::bold().fg(theme::accent())
+    } else {
+        theme::muted()
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled("Description", style)),
+        description_label,
+    );
+    let description_box = Rect {
+        height: description_box.height.saturating_sub(1),
+        ..description_box
+    };
+    if form.field == Field::Description {
+        super::modal::render_editor(frame, description_box, "Markdown", "", &form.description);
+    } else {
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(theme::border());
+        let inner = block.inner(description_box).inner(Margin::new(1, 0));
+        frame.render_widget(block, description_box);
+        let text = form.description.text();
+        let shown = if text.trim().is_empty() {
+            Line::styled("optional, Markdown", theme::muted())
+        } else {
+            Line::raw(text)
+        };
+        frame.render_widget(
+            Paragraph::new(shown).wrap(ratatui::widgets::Wrap { trim: false }),
+            inner,
+        );
+    }
+
+    let at = label(frame, assign, "Assign to me", Field::AssignMe);
+    let mark = if form.assign_me { "yes" } else { "no" };
+    frame.render_widget(Paragraph::new(Line::raw(mark)), at);
+    let at = label(frame, sprint, "Sprint", Field::Sprint);
+    let name = form
+        .sprints
+        .get(form.sprint)
+        .map_or("no sprint", |(name, _)| name.as_str());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("‹ ", theme::muted()),
+            Span::raw(name.to_owned()),
+            Span::styled(" ›", theme::muted()),
+        ])),
+        at,
+    );
+
+    let line = match &form.status {
+        Status::Editing => Line::default(),
+        Status::Sending => Line::styled("Creating the ticket in Jira…", theme::muted()),
+        Status::NeedsJira(fields) => Line::styled(
+            format!(
+                "Jira also needs {}, which Kanso has no form for: ctrl-o opens Jira's create screen",
+                fields.join(", ")
+            ),
+            Style::new().fg(theme::error()),
+        ),
+        Status::Failed(error) => Line::styled(error.clone(), Style::new().fg(theme::error())),
+    };
+    frame.render_widget(
+        Paragraph::new(line).wrap(ratatui::widgets::Wrap { trim: false }),
+        status,
+    );
 }
 
 fn render_results(frame: &mut Frame, area: Rect, entries: &[Entry], palette: &Palette) {

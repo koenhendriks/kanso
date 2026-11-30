@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use super::msg::{LaunchEvent, Msg, Saved, SettingsEvent, TermEvent};
+use super::msg::{CreateFailure, Created, LaunchEvent, Msg, Saved, SettingsEvent, TermEvent};
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::LaunchSpec;
 use crate::claude::prompt::PromptKind;
@@ -79,6 +79,9 @@ pub enum Cmd {
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     PaletteSearch(String),
+    /// What can be created in a project.
+    FetchIssueTypes(String),
+    CreateIssue(Box<super::create::CreateRequest>),
     /// Remembers an item set aside with `i`, or forgets it again.
     Ignore(Box<Ignored>),
     Unignore(Target),
@@ -294,6 +297,50 @@ fn show_notification(notification: &Notification) {
 
 /// Each session's activity; one whose transcript is missing or unreadable
 /// is left out, as if it was still working.
+/// Asks Jira which fields the type needs first: ones the form does not
+/// have make Jira refuse with less to go on. Then creates the ticket and
+/// moves it into the sprint asked for.
+async fn create_issue(
+    jira: &JiraClient,
+    create: &super::create::CreateRequest,
+) -> Result<Created, CreateFailure> {
+    let new = &create.new;
+    match jira
+        .create_fields(&new.project_key, &new.issue_type_id)
+        .await
+    {
+        Ok(fields) => {
+            let missing = jira::map::fields_to_fill(fields);
+            if !missing.is_empty() {
+                tracing::info!(project = %new.project_key, ?missing, "ticket left to Jira: fields Kanso cannot fill");
+                return Err(CreateFailure::NeedsJira(missing));
+            }
+        }
+        // Without the fields Jira's own answer to the create says what is wrong.
+        Err(err) => {
+            tracing::warn!(project = %new.project_key, %err, "creating without knowing the required fields")
+        }
+    }
+    let request = Request::write(format!(
+        "create a {} in {}",
+        create.type_name, new.project_key
+    ));
+    let key = request
+        .finish(jira.create_issue(new).await)
+        .map_err(CreateFailure::Failed)?;
+    let warning = match create.sprint {
+        Some(sprint) => match jira.move_to_sprint(sprint, &key).await {
+            Ok(()) => None,
+            Err(err) => {
+                tracing::warn!(%key, sprint, %err, "created, but not moved into the sprint");
+                Some(format!("it is not in the sprint: {err}"))
+            }
+        },
+        None => None,
+    };
+    Ok(Created { key, warning })
+}
+
 /// The context file a resumed session gets again: its own, or the one per
 /// item that sessions shared before each had its own. Claude needs the
 /// file to exist, so without either an empty one is written.
@@ -780,6 +827,23 @@ impl Executor {
                         mrs,
                     });
                 }));
+            }
+            Cmd::FetchIssueTypes(project) => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::start(format!("issue types of {project}"));
+                    let result = request
+                        .finish(jira.issue_types(&project).await)
+                        .map(|types| types.into_iter().map(jira::map::issue_type).collect());
+                    let _ = tx.send(Msg::IssueTypes { project, result });
+                });
+            }
+            Cmd::CreateIssue(create) => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let result = create_issue(&jira, &create).await;
+                    let _ = tx.send(Msg::IssueCreated(result));
+                });
             }
             Cmd::SaveRecents(recents) => {
                 let Some(store) = self.store.clone() else {

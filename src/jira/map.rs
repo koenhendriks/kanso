@@ -124,7 +124,6 @@ pub fn transition(raw: dto::Transition) -> Transition {
     }
 }
 
-#[allow(dead_code)]
 pub fn issue_type(raw: dto::CreateIssueType) -> IssueType {
     IssueType {
         hierarchy_level: raw
@@ -150,7 +149,6 @@ const FILLED_BY_KANSO: [&str; 8] = [
 
 /// Names of the fields Jira requires on create that have no default and that
 /// Kanso does not fill: a ticket of that type has to be finished in Jira.
-#[allow(dead_code)]
 pub fn fields_to_fill(fields: Vec<dto::CreateField>) -> Vec<String> {
     fields
         .into_iter()

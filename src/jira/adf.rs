@@ -234,7 +234,6 @@ fn apply_marks(text: &str, marks: Option<&Value>) -> String {
 /// Markdown to an ADF document, the reverse of [`to_markdown`]. A line break
 /// inside a paragraph becomes a hard break, which is how `to_markdown` writes
 /// them. Syntax ADF has no node for (tables, images) stays as text.
-#[allow(dead_code)]
 pub fn from_markdown(md: &str) -> Value {
     let lines: Vec<String> = md.lines().map(expand_tabs).collect();
     json!({"type": "doc", "version": 1, "content": md_blocks(&lines, false)})

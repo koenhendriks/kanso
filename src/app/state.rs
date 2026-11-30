@@ -1334,6 +1334,9 @@ pub struct State {
     pub ignored_tickets: BTreeMap<IssueKey, Ignored>,
     /// What the palette was last used on, the latest first.
     pub palette_recents: Vec<super::palette::Target>,
+    /// The board's project and the issue types it can create, for the
+    /// palette's create commands; fetched when the palette first opens.
+    pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -1383,6 +1386,7 @@ impl State {
             claude: HashMap::new(),
             ignored_tickets: BTreeMap::new(),
             palette_recents: Vec::new(),
+            create_types: None,
             spinner: 0,
             dirty: true,
             quit: false,

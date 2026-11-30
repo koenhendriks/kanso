@@ -2,6 +2,7 @@ mod chat;
 pub(crate) mod claude_task;
 pub mod claude_view;
 pub mod cmd;
+pub(crate) mod create;
 pub mod dashboard;
 mod ignore;
 pub mod keymap;

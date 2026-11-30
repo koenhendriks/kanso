@@ -139,7 +139,6 @@ impl JiraClient {
     }
 
     /// Like `send`, for writes whose answer Kanso needs.
-    #[allow(dead_code)]
     async fn send_for<T: DeserializeOwned>(
         &self,
         method: reqwest::Method,
@@ -170,7 +169,6 @@ impl JiraClient {
     /// Follows a list paged with `startAt` until its `total` is reached or a
     /// page comes back empty; `items` takes a page apart into its entries and
     /// that total.
-    #[allow(dead_code)]
     async fn offset_pages<P: DeserializeOwned, T>(
         &self,
         path: &str,
@@ -293,7 +291,6 @@ impl JiraClient {
         .await
     }
 
-    #[allow(dead_code)]
     pub async fn issue_types(
         &self,
         project_key: &str,
@@ -307,7 +304,6 @@ impl JiraClient {
 
     /// Every field the create screen of this issue type has; see
     /// `map::fields_to_fill` for the ones Kanso cannot fill.
-    #[allow(dead_code)]
     pub async fn create_fields(
         &self,
         project_key: &str,
@@ -328,7 +324,6 @@ impl JiraClient {
     }
 
     /// Creates the ticket and returns its key.
-    #[allow(dead_code)]
     pub async fn create_issue(&self, new: &NewIssue) -> Result<String, JiraError> {
         let mut fields = serde_json::json!({
             "project": { "key": new.project_key },

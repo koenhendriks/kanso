@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::chat;
 use super::claude_view;
 use super::cmd::Cmd;
+use super::create;
 use super::dashboard;
 use super::ignore;
 use super::keymap::{self, Action};
@@ -145,6 +146,15 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             claude_view::paste(state, &text)
         }
         Msg::Terminal(event) => claude_view::event(state, event),
+        Msg::IssueTypes { project, result } => {
+            create::types(state, project, result);
+            state.dirty = true;
+            vec![]
+        }
+        Msg::IssueCreated(result) => {
+            state.dirty = true;
+            create::created(state, result)
+        }
         Msg::PaletteFound {
             query,
             tickets,
@@ -460,8 +470,7 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         return vec![];
     }
     if action == Action::Palette {
-        palette::open(state);
-        return vec![];
+        return palette::open(state);
     }
     // In the Claude view, `c` opens the selected session.
     if state.view == View::Claude && !matches!(action, Action::Help | Action::Suspend) {

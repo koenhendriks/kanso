@@ -121,7 +121,6 @@ pub struct Transition {
 }
 
 /// An issue type a project can create.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueType {
     pub id: String,
@@ -135,7 +134,6 @@ pub struct IssueType {
 /// What Kanso fills in when it creates a ticket. Fields a project requires
 /// beyond these are reported by `JiraClient::create_fields` and
 /// `jira::map::fields_to_fill`.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NewIssue {
     pub project_key: String,

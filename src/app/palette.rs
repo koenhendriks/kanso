@@ -64,6 +64,11 @@ pub enum Target {
     Ignored {
         target: Ignorable,
     },
+    /// A new ticket of this issue type, in the board's project.
+    Create {
+        type_id: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -225,6 +230,8 @@ pub enum Stage {
     Results,
     /// What can be done with one result (`Tab`).
     Actions { entry: Box<Entry>, cursor: usize },
+    /// A new Jira ticket being written.
+    Create(Box<super::create::CreateForm>),
 }
 
 /// What can be done with a result. The first of `actions` is what `⏎`
@@ -325,6 +332,19 @@ pub fn results(state: &State, query: &str) -> Vec<Entry> {
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     scored.truncate(SHOWN);
+    // `bug Fix the export`: a new ticket of that type comes first, with
+    // the rest as its summary; word by word the summary would not match.
+    if kinds.is_none_or(|kinds| kinds.contains(&Kind::Command))
+        && let Some((kind, summary)) = super::create::typed(state, text)
+        && let Some((project, _)) = super::create::creatable(state)
+            .into_iter()
+            .find(|(_, t)| t.id == kind.id)
+    {
+        let mut entry = create_entry(project, kind);
+        entry.text = summary;
+        scored.retain(|(_, e)| e.target != entry.target);
+        scored.insert(0, (u32::MAX, entry));
+    }
     // What Jira and GitLab found that Kanso does not have, after what it
     // has; they matched it in more than Kanso sees, such as descriptions.
     for entry in remote(state, kinds, text) {
@@ -485,6 +505,19 @@ pub fn found(
     found.error = (!errors.is_empty()).then(|| errors.join("; "));
 }
 
+fn create_entry(project: &str, kind: &crate::domain::issue::IssueType) -> Entry {
+    Entry {
+        kind: Kind::Command,
+        target: Target::Create {
+            type_id: kind.id.clone(),
+            name: kind.name.clone(),
+        },
+        title: format!("Create {}", kind.name.to_lowercase()),
+        text: String::new(),
+        detail: format!("new ticket in {project}"),
+    }
+}
+
 fn ticket_entry(issue: &crate::domain::Issue) -> Entry {
     let assignee = issue
         .assignee
@@ -525,16 +558,17 @@ fn first_line(text: &str) -> String {
 
 /// Everything the palette can find, before the query narrows it.
 fn candidates(state: &State) -> Vec<Entry> {
-    let mut all: Vec<Entry> = Command::ALL
+    let mut all: Vec<Entry> = super::create::creatable(state)
         .into_iter()
-        .map(|command| Entry {
-            kind: Kind::Command,
-            target: Target::Command { command },
-            title: command.title().to_owned(),
-            text: String::new(),
-            detail: command.key().to_owned(),
-        })
+        .map(|(project, kind)| create_entry(project, kind))
         .collect();
+    all.extend(Command::ALL.into_iter().map(|command| Entry {
+        kind: Kind::Command,
+        target: Target::Command { command },
+        title: command.title().to_owned(),
+        text: String::new(),
+        detail: command.key().to_owned(),
+    }));
 
     let mut issues: Vec<_> = state
         .issues
@@ -761,11 +795,13 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
         Target::Other { .. } => vec![(Do::Open, "Where it runs", "⏎")],
         Target::Setting { .. } => vec![(Do::Open, "Open in Settings", "⏎")],
         Target::Ignored { .. } => vec![(Do::Unignore, "Bring back", "⏎")],
+        Target::Create { .. } => vec![(Do::Run, "Write the ticket", "⏎")],
     }
 }
 
-pub fn open(state: &mut State) {
+pub fn open(state: &mut State) -> Vec<Cmd> {
     state.modal = Some(Modal::Palette(Box::default()));
+    super::create::want_types(state)
 }
 
 fn palette(state: &mut State) -> Option<&mut Palette> {
@@ -779,6 +815,9 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let Some(Modal::Palette(current)) = &state.modal else {
         return vec![];
     };
+    if super::create::creating(current) {
+        return super::create::key(state, key);
+    }
     let (query, cursor, stage) = (
         current.query.0.value().to_owned(),
         current.cursor,
@@ -827,6 +866,8 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 return requery(state);
             }
         }
+        // The form takes its keys above.
+        Stage::Create(_) => {}
         Stage::Actions { entry, cursor: at } => {
             let list = actions(state, &entry.target);
             let last = list.len().saturating_sub(1);
@@ -874,6 +915,10 @@ pub fn paste(state: &mut State, text: &str) -> Vec<Cmd> {
             palette.cursor = 0;
             requery(state)
         }
+        Some(palette) if super::create::creating(palette) => {
+            super::create::paste(state, text);
+            vec![]
+        }
         _ => vec![],
     }
 }
@@ -900,6 +945,41 @@ fn select(state: &mut State, key: &IssueKey) -> bool {
     state.select(key)
 }
 
+fn remember(state: &mut State, target: &Target) -> Cmd {
+    state.palette_recents.retain(|t| t != target);
+    state.palette_recents.insert(0, target.clone());
+    state.palette_recents.truncate(RECENTS);
+    Cmd::SaveRecents(state.palette_recents.clone())
+}
+
+/// The form for a new ticket, in the palette, its summary taken from a
+/// query such as `bug Fix the export`.
+fn write_ticket(state: &mut State, target: &Target, type_id: &str) -> Vec<Cmd> {
+    let query = match &state.modal {
+        Some(Modal::Palette(palette)) => palette.query.0.value().to_owned(),
+        _ => String::new(),
+    };
+    let (_, text) = prefix(&query);
+    let summary = super::create::typed(state, text)
+        .filter(|(kind, _)| kind.id == type_id)
+        .map(|(_, summary)| summary)
+        .unwrap_or_default();
+    let Some((project, kind)) = super::create::creatable(state)
+        .into_iter()
+        .find(|(_, t)| t.id == type_id)
+    else {
+        state.modal = None;
+        state.notice = Some(Notice::info("That issue type is not known any more"));
+        return vec![];
+    };
+    let form = super::create::form(state, project, kind, &summary);
+    let cmd = remember(state, target);
+    if let Some(palette) = palette(state) {
+        palette.stage = Stage::Create(Box::new(form));
+    }
+    vec![cmd]
+}
+
 /// Does `what` to `target`, closing the palette and remembering the target.
 pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
     // One found in all of GitLab is kept, so it can be shown.
@@ -914,11 +994,11 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         let mr = mr.clone();
         state.gitlab.searched.insert(mr.id.clone(), mr);
     }
+    if let Target::Create { type_id, .. } = target {
+        return write_ticket(state, target, type_id);
+    }
     state.modal = None;
-    state.palette_recents.retain(|t| t != target);
-    state.palette_recents.insert(0, target.clone());
-    state.palette_recents.truncate(RECENTS);
-    let mut cmds = vec![Cmd::SaveRecents(state.palette_recents.clone())];
+    let mut cmds = vec![remember(state, target)];
     cmds.extend(match target {
         Target::Command { command } => command_run(state, *command),
         Target::Ticket { key } => ticket(state, key, what),
@@ -948,6 +1028,8 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
             cmds
         }
         Target::Ignored { target } => ignore::unignore(state, target.clone()),
+        // Opens its form above, without closing the palette.
+        Target::Create { .. } => vec![],
     });
     cmds
 }
