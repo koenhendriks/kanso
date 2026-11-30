@@ -203,6 +203,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         tmux_config,
         embedded: None,
         term_size: (80, 24),
+        palette_search: None,
     };
 
     let (mut terminal, _guard) = tui::init()?;

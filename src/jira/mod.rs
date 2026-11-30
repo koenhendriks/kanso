@@ -157,7 +157,6 @@ pub struct AnywhereJql {
     pub by_text: Option<String>,
 }
 
-#[allow(dead_code)]
 pub fn anywhere_jql(query: &str) -> AnywhereJql {
     let words: Vec<&str> = query.split_whitespace().collect();
     let by_key = match words.as_slice() {
@@ -225,7 +224,6 @@ fn jql_string(text: &str) -> String {
 
 /// Tickets anywhere in Jira matching `query`, the one with that exact key
 /// first, then the most recently updated.
-#[allow(dead_code)]
 pub async fn search_anywhere(
     client: &JiraClient,
     query: &str,

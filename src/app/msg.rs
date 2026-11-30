@@ -95,6 +95,12 @@ pub enum Msg {
     },
     TmuxLive(HashSet<String>),
     Terminal(TermEvent),
+    /// What the palette found in all of Jira and GitLab for `query`.
+    PaletteFound {
+        query: String,
+        tickets: Result<Vec<Issue>, String>,
+        mrs: Result<Vec<MergeRequest>, String>,
+    },
     /// Claude Code sessions running on this machine, Kanso's own included.
     ClaudeProcesses(Vec<crate::domain::OtherSession>),
     /// What each Claude session in tmux is doing, from its transcript.

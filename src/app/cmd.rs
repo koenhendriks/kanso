@@ -20,8 +20,8 @@ use crate::domain::ignored::{Ignored, Target};
 use crate::domain::notify::Notification;
 use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
-use crate::jira::JiraClient;
 use crate::jira::JiraSnapshot;
+use crate::jira::{self, JiraClient};
 use crate::store::{LanePrefs, Store};
 use crate::term::embed::Embedded;
 
@@ -76,6 +76,9 @@ pub enum Cmd {
     SaveLanePrefs(LanePrefs),
     /// What the palette was last used on.
     SaveRecents(Vec<super::palette::Target>),
+    /// All of Jira and GitLab, for what the palette's query finds, after a
+    /// pause in typing; a newer one replaces it.
+    PaletteSearch(String),
     /// Remembers an item set aside with `i`, or forgets it again.
     Ignore(Box<Ignored>),
     Unignore(Target),
@@ -182,7 +185,14 @@ pub struct Executor {
     pub embedded: Option<Embedded>,
     /// Columns and rows of the Claude view's terminal, kept by the app loop.
     pub term_size: (u16, u16),
+    /// The palette's search that waits for typing to pause, or runs.
+    pub palette_search: Option<JoinHandle<()>>,
 }
+
+/// How long typing in the palette pauses before Jira and GitLab are asked.
+const PALETTE_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
+/// Results the palette asks Jira and GitLab for, each.
+const PALETTE_FOUND: usize = 10;
 
 /// One request to Jira or GitLab, logged from start to end: what was asked
 /// and how long it took at debug, failures as warnings. A screen that
@@ -737,6 +747,39 @@ impl Executor {
                         changed
                     });
                 }
+            }
+            Cmd::PaletteSearch(query) => {
+                if let Some(task) = self.palette_search.take() {
+                    task.abort();
+                }
+                let (jira, gitlab, tx) = (self.jira.clone(), self.gitlab.clone(), self.tx.clone());
+                self.palette_search = Some(tokio::spawn(async move {
+                    tokio::time::sleep(PALETTE_PAUSE).await;
+                    let request = Request::start(format!("palette search for {query:?}"));
+                    let tickets = async {
+                        jira::search_anywhere(&jira, &query, PALETTE_FOUND)
+                            .await
+                            .map_err(|e| e.to_string())
+                    };
+                    let mrs = async {
+                        match &gitlab {
+                            Some(client) => {
+                                gitlab::search_merge_requests(client, &query, PALETTE_FOUND)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            }
+                            None => Ok(vec![]),
+                        }
+                    };
+                    let (tickets, mrs) = tokio::join!(tickets, mrs);
+                    let _ =
+                        request.finish(tickets.as_ref().map(|_| ()).and(mrs.as_ref().map(|_| ())));
+                    let _ = tx.send(Msg::PaletteFound {
+                        query,
+                        tickets,
+                        mrs,
+                    });
+                }));
             }
             Cmd::SaveRecents(recents) => {
                 let Some(store) = self.store.clone() else {

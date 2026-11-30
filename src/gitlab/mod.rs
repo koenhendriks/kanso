@@ -499,7 +499,6 @@ fn merge_request_reference(query: &str) -> Option<(&str, u64)> {
 /// Merge requests anywhere on GitLab matching `query`, most recently updated
 /// first; `group/project!123` fetches that one. Partial, as REST does not
 /// give approvals or threads.
-#[allow(dead_code)]
 pub async fn search_merge_requests(
     client: &GitlabClient,
     query: &str,

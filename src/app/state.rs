@@ -668,6 +668,9 @@ pub struct GitlabState {
     /// theirs, or written by someone with a teammate's name. Kept up to
     /// date with the links (`State::relink`).
     pub team: HashSet<MrId>,
+    /// Merge requests opened from the palette's search of all of GitLab,
+    /// which no sync brings: state and link, like the partial ones.
+    pub searched: HashMap<MrId, MergeRequest>,
     /// Set aside with `i`: left out of every list here and of the dashboard.
     pub ignored: BTreeMap<MrId, Ignored>,
 }
@@ -1094,6 +1097,7 @@ impl GitlabState {
             .get(id)
             .or_else(|| self.merged.iter().find(|mr| mr.id == *id))
             .or_else(|| self.partial.get(id))
+            .or_else(|| self.searched.get(id))
     }
 
     /// Ids Jira links that GitLab should fetch even when they are in a

@@ -145,6 +145,15 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             claude_view::paste(state, &text)
         }
         Msg::Terminal(event) => claude_view::event(state, event),
+        Msg::PaletteFound {
+            query,
+            tickets,
+            mrs,
+        } => {
+            palette::found(state, &query, tickets, mrs);
+            state.dirty = true;
+            vec![]
+        }
         Msg::ClaudeProcesses(found) => {
             claude_view::processes(state, found);
             vec![]
@@ -164,8 +173,8 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 state.dirty = true;
             }
             if matches!(state.modal, Some(Modal::Palette(_))) {
-                palette::paste(state, &text);
                 state.dirty = true;
+                return palette::paste(state, &text);
             }
             if state.modal.is_none() {
                 chat::paste(state, &text);

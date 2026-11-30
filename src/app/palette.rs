@@ -200,7 +200,24 @@ pub struct Palette {
     pub query: TextField,
     pub cursor: usize,
     pub stage: Stage,
+    /// What all of Jira and GitLab have for the query; `None` while the
+    /// query is too short or only searches what Kanso has.
+    pub found: Option<Found>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Found {
+    /// The query without its prefix, as it was sent.
+    pub query: String,
+    pub searching: bool,
+    pub tickets: Vec<Entry>,
+    /// Kept whole, so opening one can show it.
+    pub mrs: Vec<MergeRequest>,
+    pub error: Option<String>,
+}
+
+/// Characters typed before Jira and GitLab are asked.
+const REMOTE_FROM: usize = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Stage {
@@ -308,6 +325,13 @@ pub fn results(state: &State, query: &str) -> Vec<Entry> {
         .collect();
     scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     scored.truncate(SHOWN);
+    // What Jira and GitLab found that Kanso does not have, after what it
+    // has; they matched it in more than Kanso sees, such as descriptions.
+    for entry in remote(state, kinds, text) {
+        if !scored.iter().any(|(_, e)| e.target == entry.target) {
+            scored.push((0, entry));
+        }
+    }
 
     // Groups in the order of their best result, each keeping its order.
     let mut order: Vec<Kind> = Vec::new();
@@ -349,6 +373,151 @@ fn mr_detail(mr: &MergeRequest) -> String {
     parts.join(", ")
 }
 
+/// Whether Jira and GitLab are searched for a query with these kinds.
+fn searches_remote(kinds: Option<&[Kind]>) -> bool {
+    kinds.is_none_or(|kinds| kinds.contains(&Kind::Ticket) || kinds.contains(&Kind::MergeRequest))
+}
+
+fn remote(state: &State, kinds: Option<&[Kind]>, text: &str) -> Vec<Entry> {
+    let Some(Modal::Palette(palette)) = &state.modal else {
+        return vec![];
+    };
+    let Some(found) = palette.found.as_ref().filter(|f| f.query == text) else {
+        return vec![];
+    };
+    let wanted = |kind: Kind| kinds.is_none_or(|kinds| kinds.contains(&kind));
+    let mut entries: Vec<Entry> = found
+        .tickets
+        .iter()
+        .filter(|_| wanted(Kind::Ticket))
+        .cloned()
+        .collect();
+    entries.extend(
+        found
+            .mrs
+            .iter()
+            .filter(|mr| state.gitlab.get(&mr.id).is_none())
+            .map(|mr| {
+                let mut entry = mr_entry(state, mr);
+                entry.detail = join(&entry.detail, "in GitLab");
+                entry
+            })
+            .filter(|entry| wanted(entry.kind)),
+    );
+    entries
+}
+
+fn join(detail: &str, more: &str) -> String {
+    if detail.is_empty() {
+        more.to_owned()
+    } else {
+        format!("{detail}, {more}")
+    }
+}
+
+/// After the query changed: Jira and GitLab are asked, after a pause in
+/// typing, when it is long enough and not only about what Kanso has.
+fn requery(state: &mut State) -> Vec<Cmd> {
+    let Some(palette) = palette(state) else {
+        return vec![];
+    };
+    let query = palette.query.0.value().to_owned();
+    let (kinds, text) = prefix(&query);
+    if text.chars().count() < REMOTE_FROM || !searches_remote(kinds) {
+        palette.found = None;
+        return vec![];
+    }
+    if palette.found.as_ref().is_some_and(|f| f.query == text) {
+        return vec![];
+    }
+    palette.found = Some(Found {
+        query: text.to_owned(),
+        searching: true,
+        ..Found::default()
+    });
+    vec![Cmd::PaletteSearch(text.to_owned())]
+}
+
+/// Jira and GitLab answered. Only what Kanso does not have is kept; an
+/// answer for an earlier query is dropped.
+pub fn found(
+    state: &mut State,
+    query: &str,
+    tickets: Result<Vec<crate::domain::Issue>, String>,
+    mrs: Result<Vec<MergeRequest>, String>,
+) {
+    let known: Vec<IssueKey> = match &tickets {
+        Ok(list) => list
+            .iter()
+            .filter(|issue| state.issue(&issue.key).is_some())
+            .map(|issue| issue.key.clone())
+            .collect(),
+        Err(_) => vec![],
+    };
+    let Some(palette) = palette(state) else {
+        tracing::debug!(query, "palette search answered after it closed");
+        return;
+    };
+    let Some(found) = palette.found.as_mut().filter(|f| f.query == query) else {
+        tracing::debug!(query, "palette search answered for an earlier query");
+        return;
+    };
+    found.searching = false;
+    let mut errors = Vec::new();
+    match tickets {
+        Ok(list) => {
+            found.tickets = list
+                .iter()
+                .filter(|issue| !known.contains(&issue.key))
+                .map(|issue| {
+                    let mut entry = ticket_entry(issue);
+                    entry.detail = join(&entry.detail, "in Jira");
+                    entry
+                })
+                .collect();
+        }
+        Err(error) => errors.push(format!("Jira: {error}")),
+    }
+    match mrs {
+        Ok(list) => found.mrs = list,
+        Err(error) => errors.push(format!("GitLab: {error}")),
+    }
+    found.error = (!errors.is_empty()).then(|| errors.join("; "));
+}
+
+fn ticket_entry(issue: &crate::domain::Issue) -> Entry {
+    let assignee = issue
+        .assignee
+        .as_ref()
+        .map_or_else(|| "unassigned".to_owned(), |p| p.display_name.clone());
+    Entry {
+        kind: Kind::Ticket,
+        target: Target::Ticket {
+            key: issue.key.clone(),
+        },
+        title: issue.key.0.clone(),
+        text: issue.summary.clone(),
+        detail: format!("{}, {}, {assignee}", issue.issue_type, issue.status.name),
+    }
+}
+
+fn mr_entry(state: &State, mr: &MergeRequest) -> Entry {
+    let review = !mr.authored_by_me
+        && mr.state == MrState::Opened
+        && (mr.review_requested || state.gitlab.team.contains(&mr.id));
+    Entry {
+        kind: if review {
+            Kind::Review
+        } else {
+            Kind::MergeRequest
+        },
+        target: Target::Mr { id: mr.id.clone() },
+        title: mr_title(mr),
+        text: mr.title.clone(),
+        detail: mr_detail(mr),
+    }
+}
+
 fn first_line(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     line.trim().chars().take(100).collect()
@@ -377,21 +546,7 @@ fn candidates(state: &State) -> Vec<Entry> {
         .filter(|issue| !state.ignored_tickets.contains_key(&issue.key))
         .collect();
     issues.sort_by_key(|issue| std::cmp::Reverse(issue.updated));
-    all.extend(issues.into_iter().map(|issue| {
-        let assignee = issue
-            .assignee
-            .as_ref()
-            .map_or_else(|| "unassigned".to_owned(), |p| p.display_name.clone());
-        Entry {
-            kind: Kind::Ticket,
-            target: Target::Ticket {
-                key: issue.key.clone(),
-            },
-            title: issue.key.0.clone(),
-            text: issue.summary.clone(),
-            detail: format!("{}, {}, {assignee}", issue.issue_type, issue.status.name),
-        }
-    }));
+    all.extend(issues.into_iter().map(ticket_entry));
 
     let gitlab = &state.gitlab;
     let mut mrs: Vec<&MergeRequest> = gitlab
@@ -406,22 +561,7 @@ fn candidates(state: &State) -> Vec<Entry> {
         .filter(|mr| !gitlab.ignored.contains_key(&mr.id))
         .collect();
     mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
-    for mr in &mrs {
-        let review = !mr.authored_by_me
-            && mr.state == MrState::Opened
-            && (mr.review_requested || gitlab.team.contains(&mr.id));
-        all.push(Entry {
-            kind: if review {
-                Kind::Review
-            } else {
-                Kind::MergeRequest
-            },
-            target: Target::Mr { id: mr.id.clone() },
-            title: mr_title(mr),
-            text: mr.title.clone(),
-            detail: mr_detail(mr),
-        });
-    }
+    all.extend(mrs.iter().map(|mr| mr_entry(state, mr)));
 
     let mut sessions: Vec<_> = state.sessions.iter().collect();
     sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used_at));
@@ -684,6 +824,7 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             } else if let Some(request) = crate::ui::input::request(key) {
                 palette.query.0.handle(request);
                 palette.cursor = 0;
+                return requery(state);
             }
         }
         Stage::Actions { entry, cursor: at } => {
@@ -726,12 +867,14 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
-pub fn paste(state: &mut State, text: &str) {
-    if let Some(palette) = palette(state)
-        && palette.stage == Stage::Results
-    {
-        crate::ui::input::paste(&mut palette.query.0, text);
-        palette.cursor = 0;
+pub fn paste(state: &mut State, text: &str) -> Vec<Cmd> {
+    match palette(state) {
+        Some(palette) if palette.stage == Stage::Results => {
+            crate::ui::input::paste(&mut palette.query.0, text);
+            palette.cursor = 0;
+            requery(state)
+        }
+        _ => vec![],
     }
 }
 
@@ -759,6 +902,18 @@ fn select(state: &mut State, key: &IssueKey) -> bool {
 
 /// Does `what` to `target`, closing the palette and remembering the target.
 pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
+    // One found in all of GitLab is kept, so it can be shown.
+    if let Target::Mr { id } = target
+        && state.gitlab.get(id).is_none()
+        && let Some(Modal::Palette(palette)) = &state.modal
+        && let Some(mr) = palette
+            .found
+            .as_ref()
+            .and_then(|f| f.mrs.iter().find(|mr| mr.id == *id))
+    {
+        let mr = mr.clone();
+        state.gitlab.searched.insert(mr.id.clone(), mr);
+    }
     state.modal = None;
     state.palette_recents.retain(|t| t != target);
     state.palette_recents.insert(0, target.clone());
@@ -1153,6 +1308,61 @@ mod tests {
         let cmds = press(&mut state, KeyCode::Char('i'));
         assert!(cmds.iter().any(|c| matches!(c, Cmd::Ignore(_))), "{cmds:?}");
         assert!(!state.select(&"KAN-1".into()), "ignored, off the board");
+    }
+
+    #[test]
+    fn jira_and_gitlab_are_searched_for_what_kanso_does_not_have() {
+        let mut state = state();
+        ctrl(&mut state, 'k');
+        assert!(
+            update(
+                &mut state,
+                Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE))
+            )
+            .is_empty(),
+            "one letter is not searched for"
+        );
+        let cmds = press(&mut state, KeyCode::Char('s'));
+        assert!(matches!(cmds.as_slice(), [Cmd::PaletteSearch(q)] if q == "cs"));
+        let cmds = press(&mut state, KeyCode::Char('v'));
+        assert!(matches!(cmds.as_slice(), [Cmd::PaletteSearch(q)] if q == "csv"));
+
+        let mut far = issue("OPS-7", "1", 0);
+        far.summary = "Billing exports".into();
+        let mut theirs = mr(9, "ops-csv", "CSV for ops");
+        theirs.id = MrId::new("group/ops", 9);
+        theirs.project = "group/ops".into();
+        theirs.partial = true;
+        let answer = |query: &str| Msg::PaletteFound {
+            query: query.into(),
+            tickets: Ok(vec![far.clone(), issue("KAN-1", "1", 0)]),
+            mrs: Ok(vec![theirs.clone()]),
+        };
+        update(&mut state, answer("cs"));
+        assert!(
+            !titles(&results(&state, "csv")).contains(&"OPS-7".to_owned()),
+            "an answer for an earlier query is dropped"
+        );
+        update(&mut state, answer("csv"));
+        let list = results(&state, "csv");
+        assert_eq!(
+            titles(&list),
+            ["KAN-1", "OPS-7", "api!4", "ops!9"],
+            "found ones after Kanso's own, KAN-1 once"
+        );
+        assert!(list[1].detail.ends_with("in Jira"));
+
+        let at = list.iter().position(|e| e.title == "ops!9").unwrap();
+        for _ in 0..at {
+            press(&mut state, KeyCode::Down);
+        }
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(
+            state.gitlab.selected().map(|mr| mr.iid),
+            Some(9),
+            "a found merge request opens like a listed one"
+        );
     }
 
     #[test]

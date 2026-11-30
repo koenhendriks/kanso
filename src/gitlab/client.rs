@@ -138,7 +138,6 @@ impl GitlabClient {
             .map_err(GitlabError::Network)
     }
 
-    #[allow(dead_code)]
     pub async fn rest_json<T: DeserializeOwned>(
         &self,
         path: &str,

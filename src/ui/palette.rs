@@ -66,7 +66,7 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
     match &palette.stage {
         Stage::Results => {
             let entries = palette::results(state, palette.query.0.value());
-            render_results(frame, list, &entries, palette.cursor);
+            render_results(frame, list, &entries, palette);
         }
         Stage::Actions { entry, cursor } => {
             render_actions(frame, list, state, entry, *cursor);
@@ -74,12 +74,19 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
     }
 }
 
-fn render_results(frame: &mut Frame, area: Rect, entries: &[Entry], cursor: usize) {
+fn render_results(frame: &mut Frame, area: Rect, entries: &[Entry], palette: &Palette) {
+    let cursor = palette.cursor;
+    // How the search of all of Jira and GitLab is going, last.
+    let remote = palette.found.as_ref().and_then(|found| {
+        if found.searching {
+            Some("Searching all of Jira and GitLab…".to_owned())
+        } else {
+            found.error.as_ref().map(|e| format!("Not searched: {e}"))
+        }
+    });
     if entries.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::styled("Nothing matches.", theme::muted())),
-            area,
-        );
+        let text = remote.unwrap_or_else(|| "Nothing matches.".to_owned());
+        frame.render_widget(Paragraph::new(Line::styled(text, theme::muted())), area);
         return;
     }
     let width = usize::from(area.width);
@@ -99,6 +106,10 @@ fn render_results(frame: &mut Frame, area: Rect, entries: &[Entry], cursor: usiz
             selected_line = lines.len();
         }
         lines.push(row(entry, selected, width));
+    }
+    if let Some(remote) = remote {
+        lines.push(Line::default());
+        lines.push(sections::fit(Line::styled(remote, theme::muted()), width));
     }
     let height = usize::from(area.height);
     let offset = (selected_line + 2).saturating_sub(height);
