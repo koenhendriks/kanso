@@ -46,6 +46,10 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         return;
     }
     if gitlab.rows().is_empty() {
+        if let Some(message) = super::no_match(&gitlab.filter) {
+            render_message(frame, area, &message);
+            return;
+        }
         let message = if gitlab.sync.in_flight {
             "Loading merge requests…"
         } else {

@@ -15,7 +15,7 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::palette;
 use super::settings;
 use super::state::{
-    BoardFilter, ClaudeFocus, DetailState, Direction, Focus, ItemView, LaneKind, Loadable,
+    ClaudeFocus, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter, Loadable,
     MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection,
     SettingsFocus, State, TextField, TicketPane, TicketRow, View,
 };
@@ -90,9 +90,8 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                     .map(|action| launch::modal_key(state, action))
                     .unwrap_or_default();
             }
-            if state.focus() == Focus::Filter {
-                filter_key(state, key);
-                return vec![];
+            if matches!(state.focus(), Focus::Filter(_)) {
+                return filter_key(state, key);
             }
             if matches!(
                 state.focus(),
@@ -190,11 +189,12 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 chat::paste(state, &text);
                 settings::paste(state, &text);
             }
-            if state.modal.is_none()
-                && let BoardFilter::Typing(input) = &mut state.filter
-            {
-                crate::ui::input::paste(&mut input.0, &text);
-                state.rebuild_board();
+            if state.modal.is_none() && matches!(state.focus(), Focus::Filter(_)) {
+                change_filter(state, |filter| {
+                    if let ListFilter::Typing(input) = filter {
+                        crate::ui::input::paste(&mut input.0, &text);
+                    }
+                });
                 state.dirty = true;
             }
             vec![]
@@ -477,6 +477,14 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if action == Action::Palette {
         return palette::open(state);
     }
+    // Lists only: in a panel or a detail `/` does nothing.
+    if action == Action::Filter {
+        start_filter(state);
+        return vec![];
+    }
+    if action == Action::Back && drop_kept_filter(state) {
+        return vec![];
+    }
     // In the Claude view, `c` opens the selected session.
     if state.view == View::Claude && !matches!(action, Action::Help | Action::Suspend) {
         return claude_view::act(state, action);
@@ -582,15 +590,7 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (Mode::Board, Action::MoveMenu) => return menu::open(state, true),
         (Mode::Board, Action::StepLeft) => return menu::step(state, Direction::Previous),
         (Mode::Board, Action::StepRight) => return menu::step(state, Direction::Next),
-        (Mode::Board, Action::Filter) => {
-            let query = state.filter.query().to_owned();
-            state.filter = BoardFilter::Typing(TextField(tui_input::Input::new(query)));
-        }
-        // Esc first drops a kept filter, then the preview.
-        (Mode::Board, Action::Back) if state.filter != BoardFilter::Off => {
-            state.filter = BoardFilter::Off;
-            state.rebuild_board();
-        }
+        // Esc drops a kept filter first (see act), then the preview.
         (Mode::Board, Action::Back) => state.preview = false,
         (Mode::Board, Action::TogglePreview) => state.preview = !state.preview,
         (Mode::Board, Action::ToggleScope) => {
@@ -1284,7 +1284,7 @@ fn shown(state: &mut State) -> Vec<Cmd> {
 /// The merge request panel beside the dashboard's list, on `id`. One the
 /// Merge requests view does not list opens in that view instead.
 pub(super) fn open_mr_beside(state: &mut State, id: &MrId) -> Vec<Cmd> {
-    state.gitlab.reselect(Some(Selection::Mr(id.clone())));
+    state.gitlab.select_mr(id);
     if state.gitlab.selected().is_none_or(|mr| mr.id != *id) {
         tracing::debug!(%id, "not in the merge request list; opening the view");
         return open_mr(state, id);
@@ -1303,7 +1303,7 @@ pub(super) fn open_mr_beside(state: &mut State, id: &MrId) -> Vec<Cmd> {
 pub(super) fn open_mr(state: &mut State, id: &MrId) -> Vec<Cmd> {
     state.view = View::MergeRequests;
     state.gitlab.pane = MrPane::List;
-    state.gitlab.reselect(Some(Selection::Mr(id.clone())));
+    state.gitlab.select_mr(id);
     shown(state)
 }
 
@@ -1452,33 +1452,77 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
 /// Typing the `/` filter: the board follows every keystroke. Enter keeps
 /// the query (Esc on the board clears it later), Esc drops it now, and the
 /// arrow keys still move through the cards that match.
-fn filter_key(state: &mut State, key: KeyEvent) {
-    let BoardFilter::Typing(input) = &mut state.filter else {
-        return;
-    };
+fn filter_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
     match key.code {
-        KeyCode::Esc => state.filter = BoardFilter::Off,
-        _ if ctrl_c => state.filter = BoardFilter::Off,
-        KeyCode::Enter => {
-            let query = input.0.value().trim().to_owned();
-            state.filter = if query.is_empty() {
-                BoardFilter::Off
+        KeyCode::Esc => change_filter(state, |filter| *filter = ListFilter::Off),
+        _ if ctrl_c => change_filter(state, |filter| *filter = ListFilter::Off),
+        KeyCode::Enter => change_filter(state, |filter| {
+            let query = filter.query().trim().to_owned();
+            *filter = if query.is_empty() {
+                ListFilter::Off
             } else {
-                BoardFilter::Applied(query)
+                ListFilter::Applied(query)
             };
-            return;
-        }
-        KeyCode::Up => return move_row(state, |row, _| row.saturating_sub(1)),
-        KeyCode::Down => return move_row(state, |row, last| (row + 1).min(last)),
-        _ => match crate::ui::input::request(key) {
-            Some(request) => {
-                input.0.handle(request);
+        }),
+        KeyCode::Up | KeyCode::Down if state.view == View::Board => {
+            if key.code == KeyCode::Up {
+                move_row(state, |row, _| row.saturating_sub(1));
+            } else {
+                move_row(state, |row, last| (row + 1).min(last));
             }
-            None => return,
-        },
+        }
+        KeyCode::Up => return act(state, Action::Up),
+        KeyCode::Down => return act(state, Action::Down),
+        _ => {
+            if let Some(request) = crate::ui::input::request(key) {
+                change_filter(state, |filter| {
+                    if let ListFilter::Typing(input) = filter {
+                        input.0.handle(request);
+                    }
+                });
+            }
+        }
     }
-    state.rebuild_board();
+    vec![]
+}
+
+/// Changes the `/` filter of the list in view, then puts its cursor back
+/// on what it was on, where that is still listed. The dashboard and the
+/// Claude view keep theirs by id anyway, and find it again once it shows.
+fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
+    let before = state.gitlab.selection();
+    let Some(filter) = state.list_filter_mut() else {
+        return;
+    };
+    change(filter);
+    match state.view {
+        View::Board => state.rebuild_board(),
+        View::MergeRequests => state.gitlab.reselect(before),
+        View::Settings => {
+            if let Loadable::Ready(settings) = &mut state.settings {
+                settings.keep_cursor_shown();
+            }
+        }
+        View::Dashboard | View::Claude => {}
+    }
+}
+
+/// `/` on a list: its filter to type, starting from the one it keeps.
+fn start_filter(state: &mut State) {
+    change_filter(state, |filter| {
+        let query = filter.query().to_owned();
+        *filter = ListFilter::Typing(TextField(tui_input::Input::new(query)));
+    });
+}
+
+/// Esc on a list first drops the filter it keeps.
+fn drop_kept_filter(state: &mut State) -> bool {
+    if !matches!(state.list_filter(), Some(ListFilter::Applied(_))) {
+        return false;
+    }
+    change_filter(state, |filter| *filter = ListFilter::Off);
+    true
 }
 
 /// Moves the cursor among the column's stops (lane titles and cards);
@@ -4179,7 +4223,7 @@ mod tests {
         };
 
         update(&mut state, key('/'));
-        assert_eq!(state.focus(), Focus::Filter);
+        assert_eq!(state.focus(), Focus::Filter(View::Board));
         type_text(&mut state, "kan3");
         assert_eq!(state.visible_issue_count(), 1, "fuzzy: kan3 finds KAN-3");
         assert_eq!(selected(&state), Some("KAN-3"));
@@ -4188,7 +4232,7 @@ mod tests {
         let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         let esc = || Msg::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         update(&mut state, enter());
-        assert_eq!(state.filter, BoardFilter::Applied("kan3".into()));
+        assert_eq!(state.filter, ListFilter::Applied("kan3".into()));
         assert_eq!(state.focus(), Focus::Board);
         assert_eq!(state.visible_issue_count(), 1, "kept after Enter");
 
@@ -4196,7 +4240,7 @@ mod tests {
         update(&mut state, key('/'));
         assert_eq!(state.filter.query(), "kan3");
         update(&mut state, esc());
-        assert_eq!(state.filter, BoardFilter::Off);
+        assert_eq!(state.filter, ListFilter::Off);
         assert_eq!(state.visible_issue_count(), 3);
 
         // Esc on the board clears a kept filter before anything else.
@@ -4205,8 +4249,146 @@ mod tests {
         update(&mut state, enter());
         state.preview = true;
         update(&mut state, esc());
-        assert_eq!(state.filter, BoardFilter::Off);
+        assert_eq!(state.filter, ListFilter::Off);
         assert!(state.preview, "the preview waits for the next Esc");
+    }
+
+    #[test]
+    fn slash_filters_the_merge_requests_and_the_dashboard() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::{MrId, PipelineStatus};
+
+        let mut state = kan_board();
+        let mut export = mr(4, "KAN-1-export", "Export invoices");
+        export.pipeline = Some(PipelineStatus::Failed);
+        let mut refund = mr(5, "KAN-2-refund", "Refund orders");
+        refund.pipeline = Some(PipelineStatus::Failed);
+        update(&mut state, gitlab_snapshot(vec![export, refund]));
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let esc = || Msg::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let type_text = |state: &mut State, text: &str| {
+            for c in text.chars() {
+                update(state, key(c));
+            }
+        };
+        let titles = |state: &State| -> Vec<String> {
+            state
+                .gitlab
+                .rows()
+                .iter()
+                .map(|mr| mr.title.clone())
+                .collect()
+        };
+
+        update(&mut state, alt('3'));
+        if state.gitlab.selected().unwrap().title != "Refund orders" {
+            update(&mut state, key('j'));
+        }
+        assert_eq!(state.gitlab.selected().unwrap().title, "Refund orders");
+        update(&mut state, key('/'));
+        assert_eq!(state.focus(), Focus::Filter(View::MergeRequests));
+        type_text(&mut state, "export");
+        assert_eq!(titles(&state), ["Export invoices"]);
+        assert_eq!(state.gitlab.selected().unwrap().title, "Export invoices");
+        update(&mut state, key('x'));
+        assert!(state.gitlab.rows().is_empty(), "typed, not an action");
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+        );
+        update(&mut state, enter());
+        assert_eq!(state.focus(), Focus::Mr(MrPane::List));
+        assert_eq!(titles(&state), ["Export invoices"], "kept after Enter");
+
+        // In the panel `/` is not the list's; Esc there leaves the panel.
+        update(&mut state, enter());
+        update(&mut state, key('/'));
+        assert!(matches!(state.gitlab.pane, MrPane::Panel { .. }));
+        update(&mut state, esc());
+        assert_eq!(state.gitlab.pane, MrPane::List);
+        assert_eq!(titles(&state).len(), 1);
+        update(&mut state, esc());
+        assert_eq!(titles(&state).len(), 2, "then Esc clears the filter");
+        assert_eq!(
+            state.gitlab.selected().unwrap().title,
+            "Export invoices",
+            "the cursor stays on its merge request"
+        );
+
+        // Opening one the filter hides drops the filter.
+        state.gitlab.filter = ListFilter::Applied("export".into());
+        open_mr(&mut state, &MrId::new("group/api", 5));
+        assert_eq!(state.gitlab.filter, ListFilter::Off);
+        assert_eq!(state.gitlab.selected().unwrap().title, "Refund orders");
+
+        // The dashboard has a filter of its own.
+        update(&mut state, alt('1'));
+        assert_eq!(dashboard::entries(&state).len(), 2);
+        update(&mut state, key('/'));
+        assert_eq!(state.focus(), Focus::Filter(View::Dashboard));
+        type_text(&mut state, "refund");
+        let entries = dashboard::entries(&state);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].subject,
+            dashboard::Subject::Mr(MrId::new("group/api", 5))
+        );
+        type_text(&mut state, "zzz");
+        assert!(dashboard::entries(&state).is_empty());
+        update(&mut state, esc());
+        assert_eq!(dashboard::entries(&state).len(), 2);
+        assert_eq!(
+            state.gitlab.filter,
+            ListFilter::Off,
+            "apart from the view's"
+        );
+    }
+
+    #[test]
+    fn slash_filters_the_settings() {
+        let mut state = settings_state();
+        let type_text = |state: &mut State, text: &str| {
+            for c in text.chars() {
+                update(state, key(c));
+            }
+        };
+        update(&mut state, key('/'));
+        assert_eq!(state.focus(), Focus::Filter(View::Settings));
+        type_text(&mut state, "token");
+        let shown = settings(&state).shown();
+        assert!(!shown.is_empty());
+        assert!(
+            shown.iter().all(|&row| {
+                let crate::app::state::SettingsRow::Field(index) =
+                    crate::app::state::SettingsRow::at(row)
+                else {
+                    return false;
+                };
+                let field = &crate::config::settings::FIELDS[index];
+                format!("{} {}", field.label, field.key)
+                    .to_lowercase()
+                    .contains("token")
+            }),
+            "only the token fields"
+        );
+        assert_eq!(settings(&state).cursor, shown[0], "the cursor on a match");
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+        );
+        if shown.len() > 1 {
+            assert_eq!(settings(&state).cursor, shown[1], "↓ moves among them");
+        }
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        update(&mut state, key('j'));
+        assert_eq!(
+            settings(&state).cursor,
+            *shown.last().unwrap(),
+            "j stays among the matches"
+        );
     }
 
     #[test]

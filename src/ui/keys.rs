@@ -14,7 +14,7 @@ pub type Key = (&'static str, &'static str);
 
 pub fn keys(focus: Focus) -> &'static [Key] {
     match focus {
-        Focus::Filter => &[
+        Focus::Filter(_) => &[
             ("", "type to filter"),
             ("↑/↓", "move"),
             ("⏎", "keep"),
@@ -29,6 +29,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Dashboard => &[
             ("j/k", "move"),
+            ("/", "filter"),
             ("⏎", "open"),
             ("c/C", "claude"),
             ("s", "sessions"),
@@ -100,6 +101,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         },
         Focus::Mr(MrPane::List) => &[
             ("j/k", "move"),
+            ("/", "filter"),
             ("⏎", "panel"),
             ("a", "chat"),
             ("c/C", "claude"),
@@ -130,6 +132,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Settings(SettingsFocus::List) => &[
             ("j/k", "move"),
+            ("/", "filter"),
             ("⏎", "change"),
             ("x", "default"),
             ("s", "save"),
@@ -155,6 +158,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Claude(ClaudeFocus::List) => &[
             ("j/k", "move"),
+            ("/", "filter"),
             ("⏎/c", "open"),
             ("x", "finish"),
             ("\\", "ticket"),
@@ -229,7 +233,7 @@ pub fn hint_line(focus: Focus, keymap: &Keymap) -> String {
 pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'static str)> {
     // Where the keys go through the keymap at all; typing takes them as text.
     let context = match focus {
-        Focus::Filter
+        Focus::Filter(_)
         | Focus::Ticket(TicketPane::Chat)
         | Focus::Mr(MrPane::Chat)
         | Focus::Settings(
@@ -332,7 +336,7 @@ mod tests {
             everywhere.iter().any(|(key, _)| key == "ctrl-d/b"),
             "{everywhere:?}"
         );
-        let typing = hint_line(Focus::Filter, &keymap);
+        let typing = hint_line(Focus::Filter(View::Board), &keymap);
         assert!(typing.contains("⏎ keep"), "{typing}");
     }
 }

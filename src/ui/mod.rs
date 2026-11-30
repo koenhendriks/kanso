@@ -27,6 +27,13 @@ use crate::app::state::{Loadable, State, View};
 
 pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
 
+/// What a list says when its `/` filter leaves nothing, rather than that
+/// there is nothing at all.
+fn no_match(filter: &crate::app::state::ListFilter) -> Option<String> {
+    let query = filter.query().trim();
+    (!query.is_empty()).then(|| format!("Nothing matches /{query}; esc clears the filter"))
+}
+
 /// From this width on, an opened ticket shows next to the board.
 const SIDE_PANEL_MIN_WIDTH: u16 = 120;
 
@@ -493,13 +500,13 @@ mod tests {
 
     #[test]
     fn filtering_the_board() {
-        use crate::app::state::{BoardFilter, TextField};
+        use crate::app::state::{ListFilter, TextField};
 
         let mut state = state();
-        state.filter = BoardFilter::Typing(TextField(tui_input::Input::new("kan-1".into())));
+        state.filter = ListFilter::Typing(TextField(tui_input::Input::new("kan-1".into())));
         state.rebuild_board();
         assert_snapshot!("filter_typing", render(&state, 90, 12));
-        state.filter = BoardFilter::Applied("kan-1".into());
+        state.filter = ListFilter::Applied("kan-1".into());
         assert_snapshot!("filter_applied", render(&state, 90, 12));
     }
 
@@ -570,6 +577,19 @@ mod tests {
         let mut state = state();
         state.view = View::MergeRequests;
         assert_snapshot!(render(&state, 90, 12));
+    }
+
+    #[test]
+    fn merge_requests_filtered_while_typing() {
+        use crate::app::state::{ListFilter, TextField};
+
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.filter = ListFilter::Typing(TextField(tui_input::Input::new("round".into())));
+        assert_snapshot!(render(&state, 100, 12));
+        state.gitlab.filter =
+            ListFilter::Typing(TextField(tui_input::Input::new("nothing".into())));
+        assert_snapshot!("merge_requests_filtered_to_nothing", render(&state, 100, 8));
     }
 
     fn with_merge_requests(mut state: State) -> State {

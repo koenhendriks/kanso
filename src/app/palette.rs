@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::state::{
-    BoardFilter, DetailState, MenuAction, Modal, MrPane, Notice, SettingsRow, State, TextField,
-    View,
+    DetailState, ListFilter, MenuAction, Modal, MrPane, Notice, SettingsRow, State, TextField, View,
 };
 use super::{chat, claude_task, claude_view, ignore, launch, menu, settings, thread, update};
 use crate::claude::Intent;
@@ -938,8 +937,8 @@ fn on_board(state: &State, key: &IssueKey) -> bool {
 fn select(state: &mut State, key: &IssueKey) -> bool {
     state.view = View::Board;
     state.close_detail();
-    if state.filter != BoardFilter::Off && !on_board(state, key) {
-        state.filter = BoardFilter::Off;
+    if state.filter != ListFilter::Off && !on_board(state, key) {
+        state.filter = ListFilter::Off;
         state.rebuild_board();
     }
     state.select(key)

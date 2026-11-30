@@ -1,4 +1,4 @@
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use super::issue::{Issue, Me};
@@ -80,8 +80,34 @@ impl TextFilter {
             haystack.push(' ');
             haystack.push_str(&assignee.display_name);
         }
+        self.matches_text(&haystack)
+    }
+
+    /// Words that must each appear as typed, in any order. For the lists
+    /// other than the board: their rows hold long text (setting names,
+    /// session labels, reasons), where letters spread out match too much.
+    pub fn words(query: &str) -> Option<Self> {
+        let query = query.trim();
+        if query.is_empty() {
+            return None;
+        }
+        Some(Self {
+            pattern: Pattern::new(
+                query,
+                CaseMatching::Ignore,
+                Normalization::Smart,
+                AtomKind::Substring,
+            ),
+            matcher: Matcher::new(Config::DEFAULT),
+            buf: Vec::new(),
+        })
+    }
+
+    /// For lists of other things than tickets: `text` holds what a row
+    /// shows, its parts separated by spaces.
+    pub fn matches_text(&mut self, text: &str) -> bool {
         self.pattern
-            .score(Utf32Str::new(&haystack, &mut self.buf), &mut self.matcher)
+            .score(Utf32Str::new(text, &mut self.buf), &mut self.matcher)
             .is_some()
     }
 }

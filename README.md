@@ -144,7 +144,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
 | `t` | the action menu with "Move to" open; pick a status with `j`/`k` and `Enter`, or its number |
 | `H` / `L` | move the ticket to the previous / next board column, when Jira has a transition into it |
-| `/` | filter the board as you type: fuzzy, on key, summary, labels, components and assignee; `Enter` keeps the filter, `Esc` clears it |
+| `/` | filter the list in view as you type, with nothing opened beside it. On the board fuzzy, on key, summary, labels, components and assignee; on the Dashboard, in the Merge requests and Claude views and in Settings every word must appear in what the row shows (title, reference, project, author, branch, session label, setting name). `Enter` keeps the filter, `Esc` clears it; each view keeps its own, and opening an item the filter hides clears it |
 | `Enter` then `a` | assign the ticket to yourself (also when someone else has it), or unassign yourself |
 | `Enter` then `s` | on a backlog ticket: assign it to yourself and move it into your team's active sprint |
 | `Enter` then `y` / `Y` | copy the link to the ticket / to its parent (when it has one); `wl-copy`, `xclip`, `xsel` or `pbcopy` do the copying, otherwise the terminal (OSC 52) |

@@ -29,7 +29,9 @@ pub fn open(state: &mut State) -> Vec<Cmd> {
             Some(key) => claude_task::ticket(state, &key),
             None => Err("No ticket selected".to_owned()),
         },
-        Focus::Filter | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => return vec![],
+        Focus::Filter(_) | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => {
+            return vec![];
+        }
     };
     let task = match task {
         Ok(task) => task,
@@ -81,7 +83,7 @@ fn show(state: &mut State) {
             set_ticket_pane(state, TicketPane::Chat);
         }
         Focus::Ticket(_) => set_ticket_pane(state, TicketPane::Chat),
-        Focus::Filter | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => {}
+        Focus::Filter(_) | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => {}
     }
 }
 

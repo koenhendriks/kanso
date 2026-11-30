@@ -206,10 +206,10 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let rows = claude_view::rows(state, now);
     let mut header = Vec::new();
     if rows.is_empty() {
-        header.push(Line::styled(
-            "No Claude sessions yet. c on a ticket, merge request, review thread or failed job starts one, and it shows here.",
-            theme::muted(),
-        ));
+        let message = super::no_match(&state.claude_view.filter).unwrap_or_else(|| {
+            "No Claude sessions yet. c on a ticket, merge request, review thread or failed job starts one, and it shows here.".to_owned()
+        });
+        header.push(Line::styled(message, theme::muted()));
         frame.render_widget(
             Paragraph::new(header).wrap(ratatui::widgets::Wrap { trim: false }),
             area,

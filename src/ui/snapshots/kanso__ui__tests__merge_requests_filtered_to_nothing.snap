@@ -1,0 +1,12 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 8)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"                                                                                                    "
+"                                           Merge requests                                           "
+"                                                                                                    "
+"                           Nothing matches /nothing; esc clears the filter                          "
+"                                                                                                    "
+" / nothing                        type to filter  ↑/↓ move  ⏎ keep  esc clear   synced 14 Nov 22:13 "

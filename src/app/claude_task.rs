@@ -15,7 +15,14 @@ use crate::domain::{Issue, IssueKey, MergeRequest};
 /// detail, the selected merge request, or the review thread or failed job
 /// picked in either.
 pub fn current(state: &State) -> Result<Task, String> {
-    match state.focus() {
+    for_focus(state, state.focus())
+}
+
+fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
+    match focus {
+        // Keys go to the query while typing, so `c` is typed, not pressed;
+        // the palette still asks.
+        Focus::Filter(view) => for_focus(state, view.list_focus()),
         Focus::Mr(pane) => {
             let gitlab = &state.gitlab;
             let mr = gitlab.selected().ok_or("No merge request selected")?;
@@ -66,8 +73,7 @@ pub fn current(state: &State) -> Result<Task, String> {
         Focus::Settings(_) | Focus::Claude(_) => {
             Err("Claude works on tickets and merge requests".to_owned())
         }
-        // Keys go to the query while typing, so `c` is typed, not pressed.
-        Focus::Board | Focus::Filter => {
+        Focus::Board => {
             let key = state.selected_key().ok_or("No ticket selected")?;
             ticket(state, key)
         }

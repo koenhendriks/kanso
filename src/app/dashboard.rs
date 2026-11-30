@@ -377,7 +377,35 @@ pub fn entries(state: &State) -> Vec<Entry> {
             order.iter().position(|k| *k == key)
         });
     }
+    if let Some(mut filter) = state.dashboard.filter.matcher() {
+        entries.retain(|entry| filter.matches_text(&searchable(state, entry)));
+    }
     entries
+}
+
+/// What the `/` filter looks through: what the row shows.
+fn searchable(state: &State, entry: &Entry) -> String {
+    let mut text = match &entry.subject {
+        Subject::Ticket(key) => {
+            let summary = state.issue(key).map(|i| i.summary.as_str()).unwrap_or("");
+            format!("{key} {summary}")
+        }
+        Subject::Mr(id) => match state.gitlab.get(id) {
+            Some(mr) => format!(
+                "{} {} {} {}",
+                mr.reference(),
+                mr.title,
+                mr.project,
+                mr.author.name
+            ),
+            None => id.0.clone(),
+        },
+    };
+    for reason in &entry.reasons {
+        text.push(' ');
+        text.push_str(&reason.text());
+    }
+    text
 }
 
 /// The project of an entry's merge request.

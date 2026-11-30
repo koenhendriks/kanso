@@ -6,7 +6,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::{SPINNER, theme};
-use crate::app::state::{BoardFilter, Focus, State};
+use crate::app::state::{Focus, ListFilter, State, View};
 
 pub const HEIGHT: u16 = 1;
 
@@ -30,8 +30,8 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let [left_area, right_area] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(area);
 
-    let left_area = match (&state.filter, state.focus()) {
-        (BoardFilter::Typing(input), Focus::Filter) => {
+    let left_area = match (state.list_filter(), state.focus()) {
+        (Some(ListFilter::Typing(input)), Focus::Filter(view)) => {
             let [label, field, rest] = Layout::horizontal([
                 Constraint::Length(3),
                 Constraint::Length(FILTER_WIDTH.min(left_area.width.saturating_sub(3))),
@@ -48,12 +48,18 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                 &input.0,
                 true,
                 false,
-                "key, summary, label, person",
+                match view {
+                    View::Board => "key, summary, label, person",
+                    View::Dashboard => "key, title, project, reason",
+                    View::MergeRequests => "title, project, author, branch",
+                    View::Claude => "ticket, label, title, repo",
+                    View::Settings => "setting, section, prompt",
+                },
             );
             rest
         }
-        // A kept filter stays in sight on the board it filters.
-        (BoardFilter::Applied(query), Focus::Board) => {
+        // A kept filter stays in sight on the list it filters.
+        (Some(ListFilter::Applied(query)), _) => {
             let shown = Line::from(vec![
                 Span::styled(" / ", theme::bold().fg(theme::accent())),
                 Span::styled(query.clone(), theme::bold()),

@@ -160,24 +160,31 @@ impl Chat {
     }
 }
 
-/// The board's `/` filter.
+/// A list's `/` filter: the board, the dashboard, the merge requests, the
+/// Claude sessions and the settings each have their own.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum BoardFilter {
+pub enum ListFilter {
     #[default]
     Off,
-    /// The query being typed; the board filters as it is typed.
+    /// The query being typed; the list filters as it is typed.
     Typing(TextField),
-    /// A query kept with Enter; Esc on the board clears it.
+    /// A query kept with Enter; Esc on the list clears it.
     Applied(String),
 }
 
-impl BoardFilter {
+impl ListFilter {
     pub fn query(&self) -> &str {
         match self {
             Self::Off => "",
             Self::Typing(input) => input.0.value(),
             Self::Applied(query) => query,
         }
+    }
+
+    /// Whole words, for every list but the board, whose filter is fuzzy
+    /// (`State::rebuild_board`). `None` while it filters nothing.
+    pub fn matcher(&self) -> Option<TextFilter> {
+        TextFilter::words(self.query())
     }
 }
 
@@ -297,6 +304,18 @@ pub enum View {
 }
 
 impl View {
+    /// The focus of its list, which `/` filters: what `Focus::Filter`
+    /// stands in front of.
+    pub fn list_focus(self) -> Focus {
+        match self {
+            Self::Dashboard => Focus::Dashboard,
+            Self::Board => Focus::Board,
+            Self::MergeRequests => Focus::Mr(MrPane::List),
+            Self::Claude => Focus::Claude(ClaudeFocus::List),
+            Self::Settings => Focus::Settings(SettingsFocus::List),
+        }
+    }
+
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
     pub const ALL: [Self; 5] = [
@@ -345,8 +364,9 @@ impl View {
 pub enum Focus {
     Dashboard,
     Board,
-    /// Typing the board's `/` filter: keys go to the query.
-    Filter,
+    /// Typing a list's `/` filter: keys go to the query and the list
+    /// follows. Only from a view's list, with nothing open beside it.
+    Filter(View),
     Ticket(TicketPane),
     Mr(MrPane),
     Claude(ClaudeFocus),
@@ -378,6 +398,7 @@ pub struct ClaudeView {
     /// it. Any other key forgets it.
     pub confirm_stop: Option<String>,
     pub pane: ClaudePane,
+    pub filter: ListFilter,
 }
 
 /// The Claude view's section of sessions Kanso did not start.
@@ -444,6 +465,7 @@ pub struct DashboardView {
     /// panel is the Merge requests view's own, so it is open while that
     /// view's selection is this merge request and its pane is not the list.
     pub panel: Option<MrId>,
+    pub filter: ListFilter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -494,6 +516,7 @@ pub struct SettingsView {
     pub pane: SettingsPane,
     /// The last connection test (`t`).
     pub test: Option<Loadable<Vec<crate::doctor::Check>>>,
+    pub filter: ListFilter,
 }
 
 impl SettingsView {
@@ -504,6 +527,7 @@ impl SettingsView {
             cursor: 0,
             pane: SettingsPane::List,
             test: None,
+            filter: ListFilter::Off,
         }
     }
 
@@ -532,6 +556,42 @@ impl SettingsView {
 
     pub fn row(&self) -> SettingsRow {
         SettingsRow::at(self.cursor)
+    }
+
+    /// The rows (`SettingsRow::at` indices) the `/` filter leaves, by
+    /// section, name and file.
+    pub fn shown(&self) -> Vec<usize> {
+        let Some(mut filter) = self.filter.matcher() else {
+            return (0..SettingsRow::COUNT).collect();
+        };
+        (0..SettingsRow::COUNT)
+            .filter(|&index| {
+                let text = match SettingsRow::at(index) {
+                    SettingsRow::Field(index) => {
+                        let field = &crate::config::settings::FIELDS[index];
+                        format!(
+                            "{} {} {}.{}",
+                            field.section, field.label, field.table, field.key
+                        )
+                    }
+                    SettingsRow::Prompt(kind) => {
+                        format!("Prompts {} prompts/{}", kind.title(), kind.file_name())
+                    }
+                    SettingsRow::Ignored => "Ignored items".to_owned(),
+                };
+                filter.matches_text(&text)
+            })
+            .collect()
+    }
+
+    /// The cursor on a row the filter leaves: where it was, or the first.
+    pub fn keep_cursor_shown(&mut self) {
+        let shown = self.shown();
+        if !shown.contains(&self.cursor)
+            && let Some(first) = shown.first()
+        {
+            self.cursor = *first;
+        }
     }
 
     pub fn change_list(&self) -> Vec<(usize, Option<String>)> {
@@ -678,6 +738,7 @@ pub struct GitlabState {
     /// content is all in view. A long description is read by scrolling
     /// it with j/k before they move on.
     pub panel_rooms: Vec<u16>,
+    pub filter: ListFilter,
 }
 
 impl GitlabState {
@@ -1038,6 +1099,20 @@ impl GitlabState {
             merged.sort_by_key(|mr| order.iter().position(|p| *p == mr.project));
         }
         sections.push(("Recently merged".to_owned(), merged));
+        if let Some(mut filter) = self.filter.matcher() {
+            for (_, mrs) in &mut sections {
+                mrs.retain(|mr| {
+                    filter.matches_text(&format!(
+                        "{} {} {} {} {}",
+                        mr.reference(),
+                        mr.title,
+                        mr.project,
+                        mr.author.name,
+                        mr.source_branch
+                    ))
+                });
+            }
+        }
         sections
     }
 
@@ -1073,6 +1148,16 @@ impl GitlabState {
     /// Puts the cursor back on `before` after the rows changed (a sync,
     /// more merged ones, regrouping). When that merge request is gone, the
     /// cursor keeps its row and the side panel, which showed it, closes.
+    /// The cursor on `id`, dropping the `/` filter when that hides it.
+    pub fn select_mr(&mut self, id: &MrId) {
+        let shown = |gitlab: &Self| gitlab.rows().iter().any(|mr| mr.id == *id);
+        if self.filter != ListFilter::Off && !shown(self) {
+            tracing::debug!(%id, "merge request filter dropped: it hid the one opened");
+            self.filter = ListFilter::Off;
+        }
+        self.reselect(Some(Selection::Mr(id.clone())));
+    }
+
     pub fn reselect(&mut self, before: Option<Selection>) {
         let rows = self.rows();
         let found = match &before {
@@ -1294,7 +1379,7 @@ pub struct State {
     pub lane_prefs: LanePrefs,
     pub board: BoardView,
     pub preview: bool,
-    pub filter: BoardFilter,
+    pub filter: ListFilter,
     /// The ticket detail, while it is open; `None` shows the board.
     pub detail: Option<TicketDetail>,
     /// Tickets that are not on the board, fetched when first opened.
@@ -1363,7 +1448,7 @@ impl State {
             lane_prefs: LanePrefs::default(),
             board: BoardView::default(),
             preview: false,
-            filter: BoardFilter::Off,
+            filter: ListFilter::Off,
             detail: None,
             outside: HashMap::new(),
             sync: SyncStatus::default(),
@@ -1413,6 +1498,9 @@ impl State {
     }
 
     pub fn focus(&self) -> Focus {
+        if matches!(self.list_filter(), Some(ListFilter::Typing(_))) {
+            return Focus::Filter(self.view);
+        }
         match (self.view, &self.detail) {
             (View::Dashboard, _) if self.dashboard_panel_open() => Focus::Mr(self.gitlab.pane),
             (View::Dashboard, _) => Focus::Dashboard,
@@ -1434,9 +1522,43 @@ impl State {
                 ClaudePane::Opening { .. } | ClaudePane::Shown { .. } => ClaudeFocus::Session,
             }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
-            (View::Board, None) if matches!(self.filter, BoardFilter::Typing(_)) => Focus::Filter,
             (View::Board, None) => Focus::Board,
         }
+    }
+
+    /// The `/` filter of the list the view shows, while that list has the
+    /// keys: nothing is open beside or over it.
+    pub fn list_filter(&self) -> Option<&ListFilter> {
+        match self.view {
+            View::Board => self.detail.is_none().then_some(&self.filter),
+            View::Dashboard => (!self.dashboard_panel_open()).then_some(&self.dashboard.filter),
+            View::MergeRequests => {
+                (self.gitlab.pane == MrPane::List).then_some(&self.gitlab.filter)
+            }
+            View::Claude => {
+                (self.claude_view.pane == ClaudePane::List).then_some(&self.claude_view.filter)
+            }
+            View::Settings => match &self.settings {
+                Loadable::Ready(settings) if settings.pane == SettingsPane::List => {
+                    Some(&settings.filter)
+                }
+                _ => None,
+            },
+        }
+    }
+
+    pub fn list_filter_mut(&mut self) -> Option<&mut ListFilter> {
+        self.list_filter()?;
+        Some(match self.view {
+            View::Board => &mut self.filter,
+            View::Dashboard => &mut self.dashboard.filter,
+            View::MergeRequests => &mut self.gitlab.filter,
+            View::Claude => &mut self.claude_view.filter,
+            View::Settings => match &mut self.settings {
+                Loadable::Ready(settings) => &mut settings.filter,
+                _ => return None,
+            },
+        })
     }
 
     /// See `DashboardView::panel`.

@@ -351,7 +351,7 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
             }
             // The Claude view says it is starting until tmux has it.
             state.view = View::Claude;
-            state.claude_view.selected = Some(session.session_id.clone());
+            super::claude_view::select(state, &session.session_id);
             state.claude_view.pane = ClaudePane::Opening {
                 session_id: session.session_id.clone(),
                 side: Side::Session,

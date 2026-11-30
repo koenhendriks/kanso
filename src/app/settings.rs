@@ -51,14 +51,36 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     let Loadable::Ready(settings) = &mut state.settings else {
         return vec![];
     };
-    let last = SettingsRow::COUNT - 1;
+    // Moves go through the rows the `/` filter leaves; with none left,
+    // nothing is selected to change.
+    let shown = settings.shown();
+    let on_row = matches!(
+        action,
+        Action::Up
+            | Action::Down
+            | Action::HalfPageUp
+            | Action::HalfPageDown
+            | Action::Top
+            | Action::Bottom
+            | Action::Open
+            | Action::Reset
+    );
+    if shown.is_empty() && on_row {
+        return vec![];
+    }
+    let last = shown.len().saturating_sub(1);
+    let at = shown
+        .iter()
+        .position(|&row| row == settings.cursor)
+        .unwrap_or(0);
+    let go = |settings: &mut SettingsView, to: usize| settings.cursor = shown[to];
     match action {
-        Action::Up => settings.cursor = settings.cursor.saturating_sub(1),
-        Action::Down => settings.cursor = (settings.cursor + 1).min(last),
-        Action::HalfPageUp => settings.cursor = settings.cursor.saturating_sub(PAGE),
-        Action::HalfPageDown => settings.cursor = (settings.cursor + PAGE).min(last),
-        Action::Top => settings.cursor = 0,
-        Action::Bottom => settings.cursor = last,
+        Action::Up => go(settings, at.saturating_sub(1)),
+        Action::Down => go(settings, (at + 1).min(last)),
+        Action::HalfPageUp => go(settings, at.saturating_sub(PAGE)),
+        Action::HalfPageDown => go(settings, (at + PAGE).min(last)),
+        Action::Top => go(settings, 0),
+        Action::Bottom => go(settings, last),
         Action::Open => match settings.row() {
             SettingsRow::Field(_) => return change(settings),
             SettingsRow::Prompt(kind) => return vec![Cmd::ReadPrompt(kind)],

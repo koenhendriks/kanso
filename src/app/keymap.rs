@@ -364,6 +364,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('s') => Some(Sessions),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('/') => Some(Filter),
+            KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),
             _ => None,
         };
@@ -386,6 +388,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),
+            KeyCode::Char('/') => Some(Filter),
             KeyCode::Char('?') => Some(Help),
             _ => None,
         };
@@ -407,6 +410,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('u') => Some(Discard),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('/') => Some(Filter),
+            KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),
             _ => None,
         };
@@ -436,6 +441,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('a') => Some(Chat),
+            KeyCode::Char('/') => Some(Filter),
             KeyCode::Char('?') => Some(Help),
             _ => None,
         };

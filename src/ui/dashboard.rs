@@ -32,6 +32,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     };
     // An open panel stays when its merge request no longer needs me.
     if entries.is_empty() {
+        if let Some(text) = super::no_match(&state.dashboard.filter) {
+            return message(frame, area, &text);
+        }
         let waiting = !state.armed.jira && state.sync.last_ok.is_none();
         let text = if waiting {
             "Loading what needs you…"

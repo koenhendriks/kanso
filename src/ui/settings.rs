@@ -52,6 +52,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
     };
     render_list(frame, list, settings, state.ignored().len());
+    if settings.shown().is_empty() {
+        return;
+    }
     match (&settings.pane, settings.row()) {
         (SettingsPane::Boards { boards, cursor }, _) => {
             render_boards(frame, side, boards, *cursor, state.spinner);
@@ -67,7 +70,16 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: 
     let mut boxes: Vec<sections::Section> = Vec::new();
     // The section holding the cursor, and its line there.
     let mut cursor_at: Option<(usize, usize)> = None;
+    let shown = settings.shown();
+    if shown.is_empty() {
+        let message = super::no_match(&settings.filter).unwrap_or_default();
+        frame.render_widget(Line::styled(message, theme::muted()), area);
+        return;
+    }
     for (index, field) in FIELDS.iter().enumerate() {
+        if !shown.contains(&index) {
+            continue;
+        }
         if boxes.last().is_none_or(|b| b.title != field.section) {
             boxes.push(sections::Section {
                 title: field.section.to_owned(),
@@ -104,6 +116,9 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: 
     }
     let mut prompts = Vec::new();
     for (offset, kind) in PromptKind::ALL.into_iter().enumerate() {
+        if !shown.contains(&(FIELDS.len() + offset)) {
+            continue;
+        }
         let selected = FIELDS.len() + offset == settings.cursor;
         if selected {
             cursor_at = Some((boxes.len(), prompts.len()));
@@ -122,39 +137,43 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: 
             Span::styled(format!("prompts/{}", kind.file_name()), theme::muted()),
         ]));
     }
-    boxes.push(sections::Section {
-        title: "Prompts".to_owned(),
-        count: None,
-        lines: prompts,
-        active: false,
-    });
-    let selected = settings.row() == SettingsRow::Ignored;
-    if selected {
-        cursor_at = Some((boxes.len(), 0));
+    if !prompts.is_empty() {
+        boxes.push(sections::Section {
+            title: "Prompts".to_owned(),
+            count: None,
+            lines: prompts,
+            active: false,
+        });
     }
-    let (marker, label_style) = if selected {
-        (" ▸ ", theme::bold().fg(theme::accent()))
-    } else {
-        ("   ", Style::new())
-    };
-    let count = match ignored {
-        0 => Span::styled("none", theme::muted()),
-        1 => Span::raw("1 item"),
-        n => Span::raw(format!("{n} items")),
-    };
-    boxes.push(sections::Section {
-        title: "Ignored".to_owned(),
-        count: None,
-        lines: vec![Line::from(vec![
-            Span::styled(marker, theme::bold().fg(theme::accent())),
-            Span::styled(
-                format!("{:<width$}", "Ignored items", width = LABEL - 3),
-                label_style,
-            ),
-            count,
-        ])],
-        active: false,
-    });
+    if shown.contains(&(SettingsRow::COUNT - 1)) {
+        let selected = settings.row() == SettingsRow::Ignored;
+        if selected {
+            cursor_at = Some((boxes.len(), 0));
+        }
+        let (marker, label_style) = if selected {
+            (" ▸ ", theme::bold().fg(theme::accent()))
+        } else {
+            ("   ", Style::new())
+        };
+        let count = match ignored {
+            0 => Span::styled("none", theme::muted()),
+            1 => Span::raw("1 item"),
+            n => Span::raw(format!("{n} items")),
+        };
+        boxes.push(sections::Section {
+            title: "Ignored".to_owned(),
+            count: None,
+            lines: vec![Line::from(vec![
+                Span::styled(marker, theme::bold().fg(theme::accent())),
+                Span::styled(
+                    format!("{:<width$}", "Ignored items", width = LABEL - 3),
+                    label_style,
+                ),
+                count,
+            ])],
+            active: false,
+        });
+    }
     if let Some((at, _)) = cursor_at {
         boxes[at].active = true;
     }

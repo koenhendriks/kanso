@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::TermEvent;
-use super::state::{ClaudePane, Notice, Others, Side, State, View};
+use super::state::{ClaudePane, ListFilter, Notice, Others, Side, State, View};
 use crate::domain::{ClaudeSession, IssueKey, MrId, OtherSession};
 use crate::term::keys;
 
@@ -78,11 +78,26 @@ impl Row<'_> {
 /// ended in the last two weeks, newest first, the sessions Kanso did not
 /// start, then the finished ones, latest finished first; the last two
 /// only their title while folded.
+///
+/// The `/` filter leaves the sessions that match, and opens the folded
+/// sections, so a match is never hidden in one.
 pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
+    let mut filter = state.claude_view.filter.matcher();
+    let filtering = filter.is_some();
+    let mut matches = |text: String| filter.as_mut().is_none_or(|f| f.matches_text(&text));
     let mut running = Vec::new();
     let mut recent = Vec::new();
     let mut finished = Vec::new();
-    for session in state.sessions.iter() {
+    let others: Vec<&OtherSession> = state
+        .other_sessions
+        .iter()
+        .filter(|other| matches(other_text(other)))
+        .collect();
+    for session in state
+        .sessions
+        .iter()
+        .filter(|session| matches(session_text(state, session)))
+    {
         if session.finished_at.is_some() {
             finished.push(session);
         } else if state.session_running(session) {
@@ -114,20 +129,20 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
             session,
         }))
         .collect();
-    let others = state.claude_view.others;
-    if others != Others::Hidden && !state.other_sessions.is_empty() {
+    let fold = state.claude_view.others;
+    if fold != Others::Hidden && !others.is_empty() {
         rows.push(Row::OthersTitle {
-            count: state.other_sessions.len(),
+            count: others.len(),
         });
-        if others == Others::Open {
-            rows.extend(state.other_sessions.iter().map(Row::Other));
+        if fold == Others::Open || filtering {
+            rows.extend(others.into_iter().map(Row::Other));
         }
     }
     if !finished.is_empty() {
         rows.push(Row::FinishedTitle {
             count: finished.len(),
         });
-        if state.claude_view.finished_open {
+        if state.claude_view.finished_open || filtering {
             rows.extend(finished.into_iter().map(|session| Row::Session {
                 section: Section::Finished,
                 session,
@@ -135,6 +150,30 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
         }
     }
     rows
+}
+
+/// What the `/` filter looks through: what the row shows, and where the
+/// session works.
+fn session_text(state: &State, session: &ClaudeSession) -> String {
+    format!(
+        "{} {} {} {} {} {}",
+        session.key,
+        session.label,
+        session.doing(),
+        item_title(state, &session.key).unwrap_or_default(),
+        session.repo,
+        session.branch.as_deref().unwrap_or("")
+    )
+}
+
+fn other_text(other: &OtherSession) -> String {
+    format!(
+        "{} {} {} {}",
+        other.cwd.display(),
+        other.branch.as_deref().unwrap_or(""),
+        other.ticket.as_ref().map_or("", |key| key.0.as_str()),
+        other.tty.as_deref().unwrap_or("")
+    )
 }
 
 /// The row of the selected one: the one with the remembered id, or the
@@ -206,7 +245,7 @@ pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
         Some(id) => show_session(state, &id),
         None => {
             state.view = View::Claude;
-            state.claude_view.selected = Some(latest.session_id.clone());
+            select(state, &latest.session_id);
             if latest.finished_at.is_some() {
                 state.claude_view.finished_open = true;
             }
@@ -220,7 +259,7 @@ pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
 /// list, with the keys going to it.
 pub fn show_session(state: &mut State, session_id: &str) -> Vec<Cmd> {
     state.view = View::Claude;
-    state.claude_view.selected = Some(session_id.to_owned());
+    select(state, session_id);
     if state.claude_view.pane.session_id() == Some(session_id) {
         state.claude_view.pane.focus(Side::Session);
         return vec![];
@@ -239,10 +278,27 @@ pub fn is_switch_key(key: KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
 }
 
+/// The cursor on session `id`, dropping the `/` filter when that hides it.
+pub fn select(state: &mut State, id: &str) {
+    if state.claude_view.filter != ListFilter::Off
+        && !rows(state, Timestamp::now())
+            .iter()
+            .any(|row| row.id() == id)
+    {
+        tracing::debug!(
+            session = id,
+            "Claude view filter dropped: it hid the one shown"
+        );
+        state.claude_view.filter = ListFilter::Off;
+    }
+    state.claude_view.selected = Some(id.to_owned());
+}
+
 /// The keys to the open session again, from the list beside it.
 pub fn focus_session(state: &mut State) -> Vec<Cmd> {
     if let Some(id) = state.claude_view.pane.session_id() {
-        state.claude_view.selected = Some(id.to_owned());
+        let id = id.to_owned();
+        select(state, &id);
     }
     state.claude_view.pane.focus(Side::Session);
     vec![]
@@ -280,7 +336,7 @@ fn show_or_resume(state: &mut State, session_id: &str) -> Vec<Cmd> {
         }
         _ => {
             state.view = View::Claude;
-            state.claude_view.selected = Some(session_id.to_owned());
+            select(state, session_id);
             state.claude_view.pane = ClaudePane::Opening {
                 session_id: session_id.to_owned(),
                 side: Side::Session,
@@ -596,6 +652,42 @@ mod tests {
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> Msg {
         Msg::Key(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn slash_filters_the_sessions_and_opens_folded_matches() {
+        let now = Timestamp::now();
+        let mut state = state(now);
+        let mut done = session("KAN-9", "done", Some(PromptKind::Ticket), hours_ago(now, 3));
+        done.finished_at = Some(now);
+        state.sessions.insert(done);
+        let text = |c: char| press(KeyCode::Char(c), KeyModifiers::NONE);
+
+        update(&mut state, text('/'));
+        assert_eq!(state.focus(), Focus::Filter(View::Claude));
+        for c in "kan".chars() {
+            update(&mut state, text(c));
+        }
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["work", "ended", "finished", "done"],
+            "the job session is about api!4; the finished one shows unfolded"
+        );
+        assert!(!state.claude_view.finished_open, "its fold is kept");
+
+        update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::List));
+        update(&mut state, press(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(state.claude_view.filter, ListFilter::Off);
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["job", "work", "ended", "finished"]
+        );
+
+        // Showing a session the filter hides drops the filter.
+        state.claude_view.filter = ListFilter::Applied("kan".into());
+        select(&mut state, "job");
+        assert_eq!(state.claude_view.filter, ListFilter::Off);
     }
 
     #[test]
