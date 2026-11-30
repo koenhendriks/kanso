@@ -203,6 +203,7 @@ pub const EVERYWHERE: &[Key] = &[
     ("[/]", "previous / next view"),
     ("g/G", "first / last"),
     ("ctrl-d/u", "half a page down / up"),
+    ("ctrl-k", "search everything, act on it"),
     ("ctrl-z", "suspend, like a shell job"),
     ("ctrl-c", "quit"),
     ("?", "this help"),

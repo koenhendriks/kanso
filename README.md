@@ -113,6 +113,18 @@ A ticket's merge requests come from two places: Jira's development panel (the Gi
 
 GitLab is polled every 30 seconds, every 10 while a pipeline you are watching runs.
 
+## Command palette
+
+`Ctrl+K` searches everything, from any view: tickets (the board, the backlog and tickets opened from elsewhere), merge requests, reviews, Claude sessions (also the ones Kanso did not start), review threads and failed jobs of the merge requests whose details are loaded, settings and prompt files, ignored items and commands. Words match as typed, in any order; a full key or reference (`ORB-17823`, `riverfront!8272`) comes first. From two typed characters on, Kanso also searches all of Jira and all of GitLab's merge requests, after a short pause in typing, and lists what they find that it does not have yet, marked "in Jira" or "in GitLab".
+
+A first character narrows the search: `>` commands, `#` tickets, `!` merge requests (with reviews and failed jobs), `@` Claude sessions, `?` review threads. An empty search lists what you used the palette on lately, then the commands.
+
+`Enter` does the obvious thing with the selected result: open a ticket's detail, a merge request's panel, a thread, a failed job's log, a session in the Claude view, a setting on the Settings screen, run a command. `Tab` (or `→`) lists everything that can be done with it instead, such as moving or assigning a ticket, starting Claude or a chat, its worktree, its sessions, its merge request, copying its link, replying to or resolving a thread, finishing a session, ignoring or bringing back an item; pick one with `Enter` or with the key the views use for it. `Esc` steps back, then closes.
+
+The commands include going to each view, refreshing, the board's scope, team, lanes and preview, grouping merge requests by project, help, suspending and quitting, and creating Jira tickets: a "Create epic", "Create story", "Create bug" and so on for every issue type of the board's project. Typing `bug Coupons ignore case` (with or without `create` in front) puts that type first with the rest as the summary. Its form asks for the summary, a Markdown description, labels, whether to assign it to you and the sprint (the team's backlog, its active sprint or none); `Tab` moves between them and `Ctrl-S` creates the ticket, after which the board refreshes and its detail opens. When the issue type requires fields the form does not have, the form names them and `Ctrl-O` opens Jira's own create screen.
+
+While Claude has the keys in the Claude view, or a text field does, `Ctrl+K` is theirs; `Ctrl-]` first reaches the palette from a Claude session.
+
 ## Colors
 
 On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and follows theme switches while it runs. Elsewhere it uses your terminal's colors, so it matches whatever terminal theme you have. Set `theme = "terminal"` under `[ui]` to always use the terminal's colors.
@@ -148,6 +160,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `o` | open the ticket in the browser |
 | `O` | show the ticket's merge request in the Merge requests view |
 | `i` | ignore the ticket (on the board), or the selected item on the Dashboard and in the Merge requests view: it no longer shows there or notifies; Settings lists what is ignored |
+| `Ctrl+K` | the [command palette](#command-palette): search everything, act on it, create Jira tickets |
 | `?` | every key of the screen you are on |
 | `Ctrl-z` | suspend Kanso like any shell job; `fg` brings it back |
 | `q`, `Ctrl-c` | quit |

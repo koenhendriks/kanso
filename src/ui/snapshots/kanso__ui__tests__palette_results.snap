@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 16)"
+---
+" kanso   1 2 Board   3 4 5  │ Board · All · 4 issues                                             Me "
+"──╭ Search ──────────────────────────────────────────────────────────────────────────────────────╮──"
+"To│ › export                                                                                     │  "
+"┏ │ ──────────────────────────────────────────────────────────────────────────────────────────── │ ╮"
+"┃A│ Tickets                                                                                      │ │"
+"┃s│ ▸ KAN-1                  Allow exporting invoices as CSV so finance can reconcile  Bug, Stat │ │"
+"┗━│                                                                                              │ ╯"
+"╭ │                                                                                              │  "
+"│S│                                                                                              │  "
+"│ │                                                                                              │  "
+"╰─│                                                                                              │  "
+"  │                                                                                              │  "
+"  ╰───────────────────────────────────────────────── ⏎ open · tab actions · ↑/↓ move · esc close ╯  "
+"                                                                                                    "
+"                                                                                                    "
+" ⏎ menu  / filter  H/L move  c/C claude  s sessions  O mr  w worktree  o browse synced 14 Nov 22:13 "

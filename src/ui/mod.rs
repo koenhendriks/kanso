@@ -263,6 +263,29 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_lists_results_by_kind_and_the_actions_of_one() {
+        use crate::app::palette::{Palette, Stage, results};
+        use crate::app::state::{Modal, TextField};
+
+        let mut state = state();
+        let query = "export";
+        state.modal = Some(Modal::Palette(Box::new(Palette {
+            query: TextField(tui_input::Input::new(query.into())),
+            ..Palette::default()
+        })));
+        assert_snapshot!("palette_results", render(&state, 100, 16));
+
+        let entry = results(&state, query).remove(0);
+        if let Some(Modal::Palette(palette)) = &mut state.modal {
+            palette.stage = Stage::Actions {
+                entry: Box::new(entry),
+                cursor: 1,
+            };
+        }
+        assert_snapshot!("palette_actions", render(&state, 100, 24));
+    }
+
+    #[test]
     fn claude_view_lists_the_sessions_and_shows_one_between_the_bars() {
         use crate::app::state::ClaudePane;
         use crate::claude::prompt::PromptKind;

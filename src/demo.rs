@@ -222,6 +222,57 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
         Cmd::LoadSettings => Some(Msg::Settings(crate::app::msg::SettingsEvent::Loaded(Ok(
             vec![None; crate::config::settings::FIELDS.len()],
         )))),
+        Cmd::FetchIssueTypes(project) => {
+            let kind = |id: &str, name: &str, level: i32| crate::domain::issue::IssueType {
+                id: id.into(),
+                name: name.into(),
+                subtask: level < 0,
+                hierarchy_level: level,
+            };
+            Some(Msg::IssueTypes {
+                project,
+                result: Ok(vec![
+                    kind("10000", "Epic", 1),
+                    kind("10001", "Story", 0),
+                    kind("10002", "Bug", 0),
+                    kind("10003", "Task", 0),
+                    kind("10004", "Sub-task", -1),
+                ]),
+            })
+        }
+        // A made-up ticket, put on the demo's board.
+        Cmd::CreateIssue(create) => {
+            let number = 200 + state.issues.len();
+            let key = format!("SHOP-{number}");
+            let mut new = state.issues.values().next()?.clone();
+            new.key = key.as_str().into();
+            new.summary = create.new.summary.clone();
+            new.issue_type = create.type_name.clone();
+            new.status = status("10");
+            new.description_md = create.new.description_md.clone().unwrap_or_default();
+            new.labels = create.new.labels.clone();
+            new.url = format!("https://example.atlassian.net/browse/{key}");
+            new.updated = Timestamp::now();
+            new.assignee = create.new.assignee_account_id.as_ref().and_then(|_| {
+                let me = state.me.as_ref()?;
+                Some(crate::domain::Person {
+                    account_id: me.account_id.clone(),
+                    display_name: me.display_name.clone(),
+                })
+            });
+            state.issues.insert(new.key.clone(), new);
+            state.rebuild_board();
+            Some(Msg::IssueCreated(Ok(crate::app::msg::Created {
+                key,
+                warning: None,
+            })))
+        }
+        // The demo's data is all there is.
+        Cmd::PaletteSearch(query) => Some(Msg::PaletteFound {
+            query,
+            tickets: Ok(vec![]),
+            mrs: Ok(vec![]),
+        }),
         Cmd::FetchTransitions { key, status } => {
             let current = state.issues.get(&key)?.status.id.clone();
             Some(Msg::Transitions {
