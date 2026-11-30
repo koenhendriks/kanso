@@ -29,6 +29,8 @@ pub enum Action {
     Worktree,
     OpenInBrowser,
     OpenMr,
+    /// The link to the selected item, as rich text: its title linking to it.
+    CopyLink,
     Menu,
     MoveMenu,
     /// `H` / `L`: the ticket to the previous / next board column.
@@ -101,6 +103,7 @@ impl Action {
         ("worktree", Action::Worktree),
         ("browser", Action::OpenInBrowser),
         ("open_mr", Action::OpenMr),
+        ("copy_link", Action::CopyLink),
         ("menu", Action::Menu),
         ("move_menu", Action::MoveMenu),
         ("step_left", Action::StepLeft),
@@ -359,6 +362,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::PageUp => Some(HalfPageUp),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
@@ -430,6 +434,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::PageUp => Some(HalfPageUp),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
             KeyCode::Esc => Some(Back),

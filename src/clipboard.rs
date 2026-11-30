@@ -57,6 +57,89 @@ fn run(tool: &str, args: &[&str], text: &str) -> std::io::Result<()> {
     }
 }
 
+/// A link to paste as rich text: `title` linking to `url` where the app
+/// takes HTML (chat, mail, Jira, GitLab), the bare `url` everywhere else.
+/// Returns what did the copying.
+pub fn copy_link(title: &str, url: &str) -> Result<&'static str, String> {
+    match serve_in_background(title, url) {
+        Ok(()) => Ok("rich text"),
+        Err(err) => {
+            tracing::debug!(%err, "no rich text clipboard; copying the address");
+            copy(url)
+        }
+    }
+}
+
+/// On Linux the clipboard holds what a process serves, for as long as it
+/// serves it. Like wl-copy, a process of its own does that
+/// (`kanso serve-link`), so the link stays after Kanso quits; it ends
+/// once something else is copied.
+fn serve_in_background(title: &str, url: &str) -> Result<(), String> {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let mut child = Command::new(exe)
+        .args(["serve-link", "--title", title, "--url", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        // Out of Kanso's process group: the hangup that ends Kanso's tmux
+        // session must not take the clipboard with it.
+        .process_group(0)
+        .spawn()
+        .map_err(|err| format!("could not start kanso serve-link: {err}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("no output from kanso serve-link")?;
+    let mut line = String::new();
+    // It says `ok` once the link is on the clipboard, or exits.
+    let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+    if line.trim() == "ok" {
+        // Reaped when it ends, so it does not linger as a zombie.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    } else {
+        let status = child.wait().map_err(|err| err.to_string())?;
+        Err(format!("kanso serve-link exited with {status}"))
+    }
+}
+
+/// `kanso serve-link`: puts the link on the clipboard, says `ok`, then
+/// serves it until something else is copied.
+pub fn serve_link(title: &str, url: &str) -> Result<(), String> {
+    let html = link_html(title, url);
+    let mut clipboard = arboard::Clipboard::new().map_err(|err| err.to_string())?;
+    // Set once without waiting, so a failure is reported before `ok`.
+    clipboard
+        .set_html(html.as_str(), Some(url))
+        .map_err(|err| err.to_string())?;
+    println!("ok");
+    let _ = std::io::stdout().flush();
+    #[cfg(target_os = "linux")]
+    {
+        use arboard::SetExtLinux;
+        clipboard
+            .set()
+            .wait()
+            .html(html.as_str(), Some(url))
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+fn link_html(title: &str, url: &str) -> String {
+    format!("<a href=\"{}\">{}</a>", escape(url), escape(title))
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 fn osc52(text: &str) -> Result<(), String> {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text);
     let sequence = format!("\x1b]52;c;{encoded}\x07");
@@ -71,4 +154,21 @@ fn osc52(text: &str) -> Result<(), String> {
         .write_all(sequence.as_bytes())
         .and_then(|()| stdout.flush())
         .map_err(|err| format!("no clipboard tool, and the terminal could not be told: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_link_is_html_with_the_title_escaped() {
+        assert_eq!(
+            link_html(
+                "Fix <b>rounding</b> & \"totals\"",
+                "https://code.example.com/a/-/merge_requests/7?x=1&y=2"
+            ),
+            "<a href=\"https://code.example.com/a/-/merge_requests/7?x=1&amp;y=2\">\
+             Fix &lt;b&gt;rounding&lt;/b&gt; &amp; &quot;totals&quot;</a>"
+        );
+    }
 }

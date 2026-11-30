@@ -160,6 +160,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
+| `y` | on a merge request (Dashboard, Merge requests view and its panel, the palette): copy its link as rich text, its title linking to it, so it pastes as a link in chat, mail, Jira and GitLab, and as the bare address in a terminal. On Linux a small `kanso serve-link` process keeps it on the clipboard, also after Kanso quits, until something else is copied. On a ticket on the Dashboard: copy its address |
 | `O` | show the ticket's merge request in the Merge requests view; in the Claude view, the selected session's (or its ticket's first), as `\` goes to its ticket |
 | `i` | ignore the ticket (on the board), or the selected item on the Dashboard and in the Merge requests view: it no longer shows there or notifies; Settings lists what is ignored |
 | `Ctrl+K` | the [command palette](#command-palette): search everything, act on it, create Jira tickets |

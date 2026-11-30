@@ -163,6 +163,13 @@ pub enum Cmd {
         text: String,
         what: String,
     },
+    /// `title` linking to `url`, for apps that paste rich text; the bare
+    /// `url` for the rest.
+    CopyLink {
+        title: String,
+        url: String,
+        what: String,
+    },
     /// A prompt file, to edit on the settings screen.
     ReadPrompt(PromptKind),
     SavePrompt {
@@ -1028,6 +1035,20 @@ impl Executor {
                         target,
                         write,
                         result,
+                    });
+                });
+            }
+            Cmd::CopyLink { title, url, what } => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = crate::clipboard::copy_link(&title, &url);
+                    match &result {
+                        Ok(how) => tracing::debug!(%what, how, "copied"),
+                        Err(err) => tracing::warn!(%what, %err, "could not copy"),
+                    }
+                    let _ = tx.send(Msg::Copied {
+                        what,
+                        result: result.map(|_| ()),
                     });
                 });
             }

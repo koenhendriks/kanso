@@ -506,6 +506,17 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             };
             return url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default();
         }
+        Action::CopyLink => {
+            return match &items[row].subject {
+                Subject::Mr(id) => state.gitlab.get(id).map(super::update::copy_mr_link),
+                Subject::Ticket(key) => state.issue(key).map(|issue| Cmd::Copy {
+                    text: issue.url.clone(),
+                    what: format!("the link to {key}"),
+                }),
+            }
+            .into_iter()
+            .collect();
+        }
         _ => {}
     }
     vec![]

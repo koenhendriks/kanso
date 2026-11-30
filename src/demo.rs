@@ -313,6 +313,7 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
         | Cmd::OpenUrl(_)
         | Cmd::AddRepo(_)
         | Cmd::Copy { .. }
+        | Cmd::CopyLink { .. }
         | Cmd::WriteThread { .. } => {
             state.notice = Some(Notice::info("demo mode: nothing is started or opened"));
             state.modal = None;

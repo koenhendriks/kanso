@@ -37,6 +37,15 @@ pub enum Command {
     Doctor,
     /// Open the board on made-up tickets and merge requests, without Jira or GitLab
     Demo,
+    /// Holds a link on the clipboard, as rich text, until something else is
+    /// copied; Kanso starts it when it copies a link
+    #[command(hide = true)]
+    ServeLink {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        url: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]

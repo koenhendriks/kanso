@@ -733,9 +733,27 @@ pub(super) fn group_by_project(state: &mut State) -> Vec<Cmd> {
     vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())]
 }
 
+/// `y`: the merge request's title, linking to it.
+pub(super) fn copy_mr_link(mr: &crate::domain::MergeRequest) -> Cmd {
+    let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
+    Cmd::CopyLink {
+        title: mr.title.clone(),
+        url: mr.web_url.clone(),
+        what: format!("the link to {project}{}", mr.reference()),
+    }
+}
+
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::GroupByProject => return group_by_project(state),
+        Action::CopyLink => {
+            return state
+                .gitlab
+                .selected()
+                .map(copy_mr_link)
+                .into_iter()
+                .collect();
+        }
         Action::Refresh => {
             let limit = state.gitlab.merged_limit.max(MERGED_PAGE);
             let mut cmds = vec![Cmd::Refresh];
@@ -4336,6 +4354,44 @@ mod tests {
             state.gitlab.filter,
             ListFilter::Off,
             "apart from the view's"
+        );
+    }
+
+    #[test]
+    fn y_copies_a_merge_requests_title_linking_to_it() {
+        use crate::domain::PipelineStatus;
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        let mut export = mr(4, "KAN-1-export", "Export invoices");
+        export.pipeline = Some(PipelineStatus::Failed);
+        let url = export.web_url.clone();
+        update(&mut state, gitlab_snapshot(vec![export]));
+        let copied = |cmds: Vec<Cmd>| match cmds.as_slice() {
+            [Cmd::CopyLink { title, url, what }] => {
+                Some((title.clone(), url.clone(), what.clone()))
+            }
+            _ => None,
+        };
+        let expected = Some((
+            "Export invoices".to_owned(),
+            url,
+            "the link to api!4".to_owned(),
+        ));
+
+        update(&mut state, alt('3'));
+        assert_eq!(copied(update(&mut state, key('y'))), expected, "the list");
+        update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert_eq!(copied(update(&mut state, key('y'))), expected, "the panel");
+
+        update(&mut state, alt('1'));
+        assert_eq!(
+            copied(update(&mut state, key('y'))),
+            expected,
+            "the dashboard"
         );
     }
 

@@ -770,6 +770,7 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
                 (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
                 (Do::Chat, "Chat with Claude", "a"),
                 (Do::Sessions, "Claude sessions", "s"),
+                (Do::CopyLink, "Copy link", "y"),
                 (Do::Ignore, "Ignore", "i"),
             ]);
             list
@@ -1127,6 +1128,7 @@ fn merge_request(state: &mut State, id: &MrId, what: Do) -> Vec<Cmd> {
     let pin = ticket.clone().unwrap_or_else(|| IssueKey(id.0.clone()));
     match what {
         Do::Browser => vec![Cmd::OpenUrl(mr.web_url.clone())],
+        Do::CopyLink => vec![update::copy_mr_link(&mr)],
         Do::GoToTicket => match ticket {
             Some(key) => update::open_ticket(state, &key),
             None => vec![],

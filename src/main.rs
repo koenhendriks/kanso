@@ -57,6 +57,9 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Demo) => demo::run().await,
+        Some(Command::ServeLink { title, url }) => {
+            clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))
+        }
         None => {
             paths
                 .create_dirs()
