@@ -8,7 +8,7 @@ use tui_term::widget::PseudoTerminal;
 
 use super::{sections, statusbar, theme, thread, titlebar};
 use crate::app::claude_view::{self, Row, Section};
-use crate::app::state::{ClaudePane, State};
+use crate::app::state::{ClaudePane, Others, State};
 use crate::claude::transcript::Activity;
 use crate::domain::ClaudeSession;
 
@@ -88,7 +88,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
         let line = match row {
             Row::Session { session, .. } => session_line(state, session, selected),
             Row::OthersTitle { count } => {
-                let open = state.claude_view.others_open;
+                let open = state.claude_view.others == Others::Open;
                 let what = if open {
                     "⏎ folds them"
                 } else {

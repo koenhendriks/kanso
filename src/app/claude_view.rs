@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::TermEvent;
-use super::state::{ClaudePane, Notice, State, View};
+use super::state::{ClaudePane, Notice, Others, State, View};
 use crate::domain::{ClaudeSession, IssueKey, MrId, OtherSession};
 use crate::term::keys;
 
@@ -105,11 +105,12 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
             session,
         }))
         .collect();
-    if item.is_none() && !state.other_sessions.is_empty() {
+    let others = state.claude_view.others;
+    if item.is_none() && others != Others::Hidden && !state.other_sessions.is_empty() {
         rows.push(Row::OthersTitle {
             count: state.other_sessions.len(),
         });
-        if state.claude_view.others_open {
+        if others == Others::Open {
             rows.extend(state.other_sessions.iter().map(Row::Other));
         }
     }
@@ -221,6 +222,27 @@ pub fn open(state: &mut State, session_id: &str) -> Vec<Cmd> {
     }
 }
 
+/// The Claude sessions running on this machine, less the ones Kanso
+/// started: those name a session id Kanso keeps.
+pub fn processes(state: &mut State, found: Vec<OtherSession>) {
+    let others: Vec<OtherSession> = found
+        .into_iter()
+        .filter(|other| {
+            other
+                .session_id
+                .as_deref()
+                .is_none_or(|id| state.sessions.get(id).is_none())
+        })
+        .collect();
+    if others != state.other_sessions {
+        tracing::debug!(count = others.len(), "Claude sessions outside Kanso");
+        state.other_sessions = others;
+        if state.view == View::Claude {
+            state.dirty = true;
+        }
+    }
+}
+
 /// Back to the list; the session keeps running.
 fn leave_session(state: &mut State) -> Vec<Cmd> {
     if state.claude_view.pane == ClaudePane::List {
@@ -276,7 +298,10 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 }));
                 return vec![];
             }
-            state.claude_view.others_open = !state.claude_view.others_open;
+            state.claude_view.others = match state.claude_view.others {
+                Others::Open => Others::Folded,
+                Others::Folded | Others::Hidden => Others::Open,
+            };
         }
         Action::GoToTicket => {
             let ticket = match (&session, &other) {
@@ -493,6 +518,65 @@ mod tests {
         let cmds = update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
         assert!(matches!(cmds.as_slice(), [Cmd::Detach]));
         assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::List));
+    }
+
+    #[test]
+    fn sessions_started_elsewhere_fold_under_their_own_title() {
+        use crate::app::state::Others;
+
+        let now = Timestamp::now();
+        let mut state = state(now);
+        let other = |pid: u32, id: Option<&str>| OtherSession {
+            pid,
+            cwd: "/code/api".into(),
+            session_id: id.map(str::to_owned),
+            branch: Some("KAN-9-spike".into()),
+            ticket: Some("KAN-9".into()),
+            tty: Some("/dev/pts/4".into()),
+        };
+        processes(
+            &mut state,
+            vec![
+                other(7, Some("work")),
+                other(8, Some("theirs")),
+                other(9, None),
+            ],
+        );
+        assert_eq!(
+            state
+                .other_sessions
+                .iter()
+                .map(|o| o.pid)
+                .collect::<Vec<_>>(),
+            [8, 9],
+            "Kanso's own session is not someone else's"
+        );
+
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["job", "work", "ended", "others"],
+            "folded at first"
+        );
+        state.claude_view.selected = Some("others".into());
+        act(&mut state, Action::Open);
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["job", "work", "ended", "others", "other:8", "other:9"]
+        );
+        state.claude_view.selected = Some("other:8".into());
+        act(&mut state, Action::Open);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("/dev/pts/4"))
+        );
+
+        state.claude_view.item = Some("KAN-1".into());
+        assert_eq!(ids(&rows(&state, now)), ["work", "ended"], "not one item's");
+        state.claude_view.item = None;
+        state.claude_view.others = Others::Hidden;
+        assert_eq!(ids(&rows(&state, now)), ["job", "work", "ended"]);
     }
 
     #[test]

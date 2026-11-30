@@ -26,7 +26,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::claude::{self, tmux};
-use crate::config::{ClaudeConfig, Config, ScopeConfig, ThemeConfig};
+use crate::config::{ClaudeConfig, Config, OthersConfig, ScopeConfig, ThemeConfig};
 use crate::domain::Scope;
 use crate::gitlab::{self, GitlabClient};
 use crate::jira::JiraClient;
@@ -41,6 +41,8 @@ use state::State;
 const FRAME: Duration = Duration::from_millis(16);
 const SPINNER_TICK: Duration = Duration::from_millis(120);
 const TMUX_POLL: Duration = Duration::from_secs(3);
+/// Every how many tmux polls the running Claude processes are looked at.
+const PROCESS_SCAN_EVERY: u64 = 3;
 const THEME_POLL: Duration = Duration::from_secs(2);
 
 pub async fn run(config: Config, paths: &Paths) -> Result<()> {
@@ -74,6 +76,11 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         tracing::warn!(%err, "could not write the default Claude prompts");
     }
     state.team = config.jira.team().map(str::to_owned);
+    state.claude_view.others = match config.ui.other_claude_sessions {
+        OthersConfig::Folded => state::Others::Folded,
+        OthersConfig::Open => state::Others::Open,
+        OthersConfig::Hidden => state::Others::Hidden,
+    };
     state.backlog_name = config.jira.backlog_sprint();
     if let Some(store) = &store {
         match store.load_lane_prefs().await {
@@ -163,7 +170,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     }
     spawn_signal_handler(tx.clone())?;
     // Kanso's own tmux server runs the Claude sessions, in tmux or not.
-    spawn_tmux_poll(tx.clone());
+    spawn_tmux_poll(
+        tx.clone(),
+        config.ui.other_claude_sessions != OthersConfig::Hidden,
+    );
     let tmux_config = paths.tmux_config();
     if let Err(err) = tmux::write_config(&tmux_config) {
         tracing::warn!(path = %tmux_config.display(), %err, "could not write the tmux config for Claude sessions");
@@ -419,15 +429,25 @@ fn spawn_theme_poll(tx: UnboundedSender<Msg>) {
     });
 }
 
-fn spawn_tmux_poll(tx: UnboundedSender<Msg>) {
+/// Which tmux sessions and windows exist, every few seconds, and, unless
+/// `scan` is off, the Claude Code processes running, a little less often.
+fn spawn_tmux_poll(tx: UnboundedSender<Msg>, scan: bool) {
     tokio::spawn(async move {
         let mut every = tokio::time::interval(TMUX_POLL);
-        loop {
+        for tick in 0u64.. {
             every.tick().await;
             if let Some(live) = tmux::live_targets().await
                 && tx.send(Msg::TmuxLive(live)).is_err()
             {
                 return;
+            }
+            if scan && tick % PROCESS_SCAN_EVERY == 0 {
+                let found = tokio::task::spawn_blocking(claude::processes::scan)
+                    .await
+                    .unwrap_or_default();
+                if tx.send(Msg::ClaudeProcesses(found)).is_err() {
+                    return;
+                }
             }
         }
     });

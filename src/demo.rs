@@ -21,7 +21,8 @@ use crate::config::RepoConfig;
 use crate::domain::mr::{FailedJob, ReviewThread, ThreadNote};
 use crate::domain::{
     BoardLayout, ClaudeSession, ColumnDef, GitlabUser, Issue, Me, MergeRequest, MrDetail, MrId,
-    MrState, Person, PipelineStatus, Scope, Sprint, Status, StatusCategory, Transition,
+    MrState, OtherSession, Person, PipelineStatus, Scope, Sprint, Status, StatusCategory,
+    Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -347,6 +348,25 @@ pub fn state(now: Timestamp) -> State {
     state
         .claude
         .insert("5f0c1d2e-demo-ticket".into(), Activity::Working);
+    // Made up too: the demo never lists the machine's real Claude sessions.
+    state.other_sessions = vec![
+        OtherSession {
+            pid: 41_207,
+            cwd: "~/Code/storefront-worktrees/SHOP-163".into(),
+            session_id: Some("b2c3d4e5-demo-other".into()),
+            branch: Some("SHOP-163-mobile-images".into()),
+            ticket: Some("SHOP-163".into()),
+            tty: Some("/dev/pts/7".into()),
+        },
+        OtherSession {
+            pid: 52_918,
+            cwd: "~/Code/dotfiles".into(),
+            session_id: None,
+            branch: Some("main".into()),
+            ticket: None,
+            tty: Some("/dev/pts/9".into()),
+        },
+    ];
 
     state.select(&"SHOP-142".into());
     state

@@ -368,9 +368,19 @@ pub struct ClaudeView {
     pub row: usize,
     /// Only this item's sessions (`s` on a ticket or merge request).
     pub item: Option<IssueKey>,
-    /// The section of sessions Kanso did not start is unfolded.
-    pub others_open: bool,
+    pub others: Others,
     pub pane: ClaudePane,
+}
+
+/// The Claude view's section of sessions Kanso did not start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Others {
+    /// Not looked for or listed (the `ui.other_claude_sessions` setting).
+    Hidden,
+    /// Only its title, with how many there are.
+    #[default]
+    Folded,
+    Open,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

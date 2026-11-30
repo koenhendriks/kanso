@@ -136,6 +136,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             claude_view::paste(state, &text)
         }
         Msg::Terminal(event) => claude_view::event(state, event),
+        Msg::ClaudeProcesses(found) => {
+            claude_view::processes(state, found);
+            vec![]
+        }
         Msg::Paste(text) => {
             if let Some(Modal::AddRepo { input, error, .. }) = &mut state.modal {
                 crate::ui::input::paste(&mut input.0, &text);

@@ -87,17 +87,31 @@ pub fn projects_dir() -> Option<PathBuf> {
     Some(base.join("projects"))
 }
 
+fn folder(cwd: &Path) -> String {
+    cwd.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+/// The session id of the transcript written last in `cwd`: the session a
+/// `claude` started there without one on its command line is most likely in.
+pub fn newest(projects: &Path, cwd: &Path) -> Option<String> {
+    std::fs::read_dir(projects.join(folder(cwd)))
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .max_by_key(|(modified, _)| *modified)
+        .and_then(|(_, path)| Some(path.file_stem()?.to_string_lossy().into_owned()))
+}
+
 /// The transcript of `session_id`, started in `cwd`. Claude Code names the
 /// folder after the path with every other character than a letter or
 /// digit made a dash; when that guess misses, every folder is looked in.
 pub fn find(projects: &Path, cwd: &Path, session_id: &str) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");
-    let folder: String = cwd
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let guess = projects.join(folder).join(&file);
+    let guess = projects.join(folder(cwd)).join(&file);
     if guess.is_file() {
         return Some(guess);
     }

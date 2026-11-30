@@ -95,6 +95,8 @@ pub enum Msg {
     },
     TmuxLive(HashSet<String>),
     Terminal(TermEvent),
+    /// Claude Code sessions running on this machine, Kanso's own included.
+    ClaudeProcesses(Vec<crate::domain::OtherSession>),
     /// What each Claude session in tmux is doing, from its transcript.
     /// By session id.
     ClaudeActivity(std::collections::HashMap<String, crate::claude::transcript::Activity>),

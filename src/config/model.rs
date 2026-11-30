@@ -241,6 +241,18 @@ pub struct UiConfig {
     pub theme: ThemeConfig,
     /// Plain ASCII for borders, arrows and marks, for fonts without them.
     pub ascii: bool,
+    /// How the Claude view starts its section of sessions Kanso did not start.
+    pub other_claude_sessions: OthersConfig,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OthersConfig {
+    #[default]
+    Folded,
+    Open,
+    /// Not looked for or listed at all.
+    Hidden,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

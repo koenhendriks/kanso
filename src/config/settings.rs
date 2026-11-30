@@ -363,6 +363,15 @@ pub const FIELDS: &[Field] = &[
         "Plain ASCII borders, arrows and marks, for fonts without them",
         Restart,
     ),
+    field(
+        "Interface",
+        ("ui", "other_claude_sessions"),
+        "Other Claude sessions",
+        Kind::Choice(&["folded", "open", "hidden"]),
+        "folded",
+        "Claude sessions Kanso did not start, in the Claude view: folded under their title, open, or not listed",
+        Restart,
+    ),
 ];
 
 /// The config file's text per field; `None` where the default applies.
