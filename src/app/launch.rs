@@ -392,7 +392,7 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
                     vec![Cmd::SaveSession(Box::new(session.clone()))]
                 }
                 None => {
-                    tracing::debug!(%key, session = %session_id, "started a session Kanso does not know");
+                    tracing::debug!(%key, session = %session_id, "started in tmux, not a session Kanso keeps (a claude attach)");
                     vec![]
                 }
             };

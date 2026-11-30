@@ -59,14 +59,29 @@ impl ClaudeSession {
 pub struct OtherSession {
     pub pid: u32,
     pub cwd: PathBuf,
-    /// From `--resume` or `--session-id` on its command line, or the newest
-    /// transcript of its folder.
+    /// From Claude Code's record of the process, else from `--resume` or
+    /// `--session-id` on its command line, else the newest transcript of
+    /// its folder.
     pub session_id: Option<String>,
     pub branch: Option<String>,
     /// The ticket its branch names, when one does.
     pub ticket: Option<IssueKey>,
     /// Its terminal, where the user can find it (`/dev/pts/3`).
     pub tty: Option<String>,
+    /// What Claude Code calls it (`ORB-17823 (2)`), when it says.
+    pub name: Option<String>,
+    /// A background session (`claude --bg`): it runs on Claude's daemon,
+    /// and `claude attach` opens it in any terminal, Kanso's included.
+    pub background: bool,
+}
+
+impl OtherSession {
+    /// The session on Kanso's tmux server that shows it, with
+    /// `claude attach`; `None` for one that is not a background session.
+    pub fn attach_name(&self) -> Option<String> {
+        let id = self.session_id.as_deref().filter(|_| self.background)?;
+        Some(format!("attach-{id}"))
+    }
 }
 
 /// Every session Kanso started, by session id. An item can have several:

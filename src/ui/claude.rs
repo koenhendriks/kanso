@@ -10,7 +10,7 @@ use super::{sections, statusbar, theme, thread, titlebar};
 use crate::app::claude_view::{self, Row, Section};
 use crate::app::state::{ClaudePane, Others, Side, State};
 use crate::claude::transcript::Activity;
-use crate::domain::ClaudeSession;
+use crate::domain::{ClaudeSession, OtherSession};
 
 /// Width of the session list beside an open session.
 fn sidebar_width(width: u16) -> u16 {
@@ -68,11 +68,15 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             frame.render_widget(terminal, session);
         }
         ClaudePane::Opening { session_id, .. } => {
-            let label = state
-                .sessions
-                .get(session_id)
-                .map_or("Claude", |s| s.label.as_str());
-            message(frame, session, &format!("Starting Claude for {label}…"));
+            let text = if state.sessions.get(session_id).is_some() {
+                format!(
+                    "Starting Claude for {}…",
+                    claude_view::shown_label(state, session_id)
+                )
+            } else {
+                format!("Opening {}…", claude_view::shown_label(state, session_id))
+            };
+            message(frame, session, &text);
         }
         ClaudePane::List => {}
     }
@@ -144,23 +148,37 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                 ]));
             }
             Row::Other(other) => {
-                if selected {
+                let is_open = other
+                    .attach_name()
+                    .is_some_and(|name| open == Some(name.as_str()));
+                if selected || (cursor.is_none() && is_open) {
                     keep = lines.len();
                 }
-                let name = other
-                    .ticket
-                    .as_ref()
-                    .map_or_else(|| other.cwd.display().to_string(), |key| key.0.clone());
-                lines.push(sections::fit(
-                    Line::from(vec![marker, Span::styled(name, title_style(selected))]),
-                    width,
-                ));
+                let line = Line::from(vec![
+                    marker,
+                    Span::styled(other_name(other), title_style(selected)),
+                ]);
+                lines.push(if is_open {
+                    bar(line, width)
+                } else {
+                    sections::fit(line, width)
+                });
             }
         }
     }
     let height = usize::from(area.height);
     let offset = (keep + 3).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+}
+
+/// What Claude Code calls a session Kanso did not start, else the ticket
+/// its branch names, else its folder.
+fn other_name(other: &OtherSession) -> String {
+    other
+        .name
+        .clone()
+        .or_else(|| other.ticket.as_ref().map(|key| key.0.clone()))
+        .unwrap_or_else(|| other.cwd.display().to_string())
 }
 
 /// `line` on the accent color across the whole `width`, in bold.
@@ -261,19 +279,15 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
             Row::Other(other) => {
                 let mut spans = vec![
                     marker(selected),
-                    Span::styled(
-                        other
-                            .ticket
-                            .as_ref()
-                            .map_or_else(|| "claude".to_owned(), |key| key.0.clone()),
-                        title_style(selected),
-                    ),
+                    Span::styled(other_name(other), title_style(selected)),
                     Span::raw(format!("  {}", other.cwd.display())),
                 ];
                 if let Some(branch) = &other.branch {
                     spans.push(Span::styled(format!("  {branch}"), theme::muted()));
                 }
-                if let Some(tty) = &other.tty {
+                if other.attach_name().is_some() {
+                    spans.push(Span::styled("  background, ⏎ opens it", theme::muted()));
+                } else if let Some(tty) = &other.tty {
                     spans.push(Span::styled(format!("  on {tty}"), theme::muted()));
                 }
                 Line::from(spans)

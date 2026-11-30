@@ -66,6 +66,11 @@ pub fn scan() -> Vec<OtherSession> {
         return vec![];
     };
     let projects = super::transcript::projects_dir();
+    let records = projects
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|base| records(&base.join("sessions")))
+        .unwrap_or_default();
     let mut found: HashMap<String, OtherSession> = HashMap::new();
     for entry in entries.flatten() {
         let Some(pid) = entry
@@ -84,17 +89,25 @@ pub fn scan() -> Vec<OtherSession> {
             .filter(|part| !part.is_empty())
             .map(|part| String::from_utf8_lossy(part).into_owned())
             .collect();
-        let Some(id) = session(&args) else {
+        // A background session can run in a process still called a spare;
+        // Claude's record of it says what it runs.
+        let record = records.get(&pid).filter(|record| record.started_as(&proc));
+        // Its first argument reads `claude bg-spare`, as one.
+        let spare = args.iter().any(|arg| arg == "--bg-spare");
+        let Some(id) = session(&args).or_else(|| record.filter(|_| spare).map(|_| None)) else {
             continue;
         };
         let Ok(cwd) = std::fs::read_link(proc.join("cwd")) else {
             continue;
         };
-        let session_id = id.or_else(|| {
-            projects
-                .as_deref()
-                .and_then(|projects| super::transcript::newest(projects, &cwd))
-        });
+        let session_id = record
+            .map(|record| record.session_id.clone())
+            .or(id)
+            .or_else(|| {
+                projects
+                    .as_deref()
+                    .and_then(|projects| super::transcript::newest(projects, &cwd))
+            });
         let tty = std::fs::read_link(proc.join("fd/0"))
             .ok()
             .map(|path| path.to_string_lossy().into_owned())
@@ -110,6 +123,8 @@ pub fn scan() -> Vec<OtherSession> {
             branch,
             ticket,
             tty,
+            name: record.and_then(|record| record.name.clone()),
+            background: record.is_some_and(|record| record.kind.as_deref() == Some("bg")),
         };
         let key = session_id.unwrap_or_else(|| format!("pid:{pid}"));
         match found.get(&key) {
@@ -122,6 +137,67 @@ pub fn scan() -> Vec<OtherSession> {
     let mut sessions: Vec<OtherSession> = found.into_values().collect();
     sessions.sort_by(|a, b| a.cwd.cmp(&b.cwd).then(a.pid.cmp(&b.pid)));
     sessions
+}
+
+/// Claude Code's own record of a process it runs, in
+/// `~/.claude/sessions/<pid>.json`. Only what Kanso uses is read; a record
+/// it cannot read is left out, and the command line decides.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    session_id: String,
+    /// `bg` for a background session, `interactive` otherwise.
+    kind: Option<String>,
+    name: Option<String>,
+    /// The process's start time as `/proc/<pid>/stat` gives it.
+    proc_start: Option<String>,
+}
+
+impl Record {
+    /// A record outlives its process, and a pid is used again: only one
+    /// started when the record says belongs to it.
+    fn started_as(&self, proc: &Path) -> bool {
+        let Some(recorded) = &self.proc_start else {
+            return true;
+        };
+        let Ok(stat) = std::fs::read_to_string(proc.join("stat")) else {
+            return false;
+        };
+        start_time(&stat).is_some_and(|start| start == recorded)
+    }
+}
+
+/// Field 22 of `/proc/<pid>/stat`; the command name before it, in
+/// parentheses, can hold spaces and parentheses itself.
+fn start_time(stat: &str) -> Option<&str> {
+    let (_, after_name) = stat.rsplit_once(") ")?;
+    after_name.split_whitespace().nth(19)
+}
+
+fn records(dir: &Path) -> HashMap<u32, Record> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return HashMap::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let pid = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".json")?
+                .parse()
+                .ok()?;
+            let text = std::fs::read_to_string(&path).ok()?;
+            match serde_json::from_str::<Record>(&text) {
+                Ok(record) => Some((pid, record)),
+                Err(err) => {
+                    tracing::debug!(path = %path.display(), %err, "unreadable Claude session record");
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 /// The branch checked out in `cwd`, read from git's `HEAD` file so a scan
@@ -195,6 +271,28 @@ mod tests {
         ] {
             assert_eq!(session(&args(line)), None, "{line}");
         }
+    }
+
+    #[test]
+    fn records_name_the_session_and_its_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("440813.json"),
+            r#"{"pid":440813,"sessionId":"93cf10e7","cwd":"/w","kind":"bg","name":"ORB-17823 (2)","procStart":"1305121","status":"idle"}"#,
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("12.json"), "not json").unwrap();
+        std::fs::write(tmp.path().join("13.json.lock"), "{}").unwrap();
+        let records = records(tmp.path());
+        assert_eq!(records.len(), 1);
+        let record = &records[&440813];
+        assert_eq!(record.session_id, "93cf10e7");
+        assert_eq!(record.kind.as_deref(), Some("bg"));
+        assert_eq!(record.name.as_deref(), Some("ORB-17823 (2)"));
+
+        let stat = "440813 (claude (x) 2) S 440788 440813 440788 34828 440813 4194560 \
+                    1 2 3 4 5 6 7 8 20 0 12 0 1305121 1000";
+        assert_eq!(start_time(stat), Some("1305121"));
     }
 
     #[test]

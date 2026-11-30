@@ -429,6 +429,8 @@ pub fn state(now: Timestamp) -> State {
             branch: Some("SHOP-163-mobile-images".into()),
             ticket: Some("SHOP-163".into()),
             tty: Some("/dev/pts/7".into()),
+            name: Some("SHOP-163 image sizes".into()),
+            background: true,
         },
         OtherSession {
             pid: 52_918,
@@ -437,6 +439,8 @@ pub fn state(now: Timestamp) -> State {
             branch: Some("main".into()),
             ticket: None,
             tty: Some("/dev/pts/9".into()),
+            name: None,
+            background: false,
         },
     ];
 

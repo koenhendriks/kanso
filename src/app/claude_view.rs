@@ -260,15 +260,71 @@ pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
 pub fn show_session(state: &mut State, session_id: &str) -> Vec<Cmd> {
     state.view = View::Claude;
     select(state, session_id);
-    if state.claude_view.pane.session_id() == Some(session_id) {
+    show_tmux(state, session_id)
+}
+
+/// Shows tmux session `name` of Kanso's server beside the list.
+fn show_tmux(state: &mut State, name: &str) -> Vec<Cmd> {
+    if state.claude_view.pane.session_id() == Some(name) {
         state.claude_view.pane.focus(Side::Session);
         return vec![];
     }
     state.claude_view.pane = ClaudePane::Opening {
-        session_id: session_id.to_owned(),
+        session_id: name.to_owned(),
         side: Side::Session,
     };
-    vec![Cmd::Attach(session_id.to_owned())]
+    vec![Cmd::Attach(name.to_owned())]
+}
+
+/// A session Kanso did not start. A background one (`claude --bg`) opens
+/// in the view through `claude attach`, in a session of Kanso's tmux
+/// server, and keeps running when that ends; another runs in a terminal
+/// Kanso cannot show.
+fn open_other(state: &mut State, other: &OtherSession) -> Vec<Cmd> {
+    let Some(name) = other.attach_name() else {
+        state.notice = Some(Notice::info(match &other.tty {
+            Some(tty) => format!(
+                "Started outside Kanso, in the terminal on {tty}; only background sessions (claude --bg) open here"
+            ),
+            None => "Started outside Kanso; Kanso cannot show it".to_owned(),
+        }));
+        return vec![];
+    };
+    if state.tmux_live.contains(&name) {
+        return show_tmux(state, &name);
+    }
+    let Some(session_id) = other.session_id.clone() else {
+        return vec![];
+    };
+    tracing::info!(session = %session_id, pid = other.pid, "opening a background session with claude attach");
+    state.claude_view.pane = ClaudePane::Opening {
+        session_id: name.clone(),
+        side: Side::Session,
+    };
+    vec![Cmd::AttachBackground {
+        name,
+        session_id,
+        cwd: other.cwd.clone(),
+    }]
+}
+
+/// The label of what the view shows in tmux session `name`: a session
+/// Kanso started, or a background one opened with `claude attach`.
+pub fn shown_label(state: &State, name: &str) -> String {
+    if let Some(session) = state.sessions.get(name) {
+        return session.label.clone();
+    }
+    state
+        .other_sessions
+        .iter()
+        .find(|other| other.attach_name().as_deref() == Some(name))
+        .and_then(|other| {
+            other
+                .name
+                .clone()
+                .or_else(|| other.ticket.as_ref().map(|k| k.0.clone()))
+        })
+        .unwrap_or_else(|| "the session".to_owned())
 }
 
 /// Ctrl-] goes from the open session to the list beside it and back.
@@ -471,11 +527,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 return open(state, &session.session_id);
             }
             if let Some(other) = other {
-                state.notice = Some(Notice::info(match &other.tty {
-                    Some(tty) => format!("Started outside Kanso; it runs in the terminal on {tty}"),
-                    None => "Started outside Kanso; Kanso cannot show it".to_owned(),
-                }));
-                return vec![];
+                return open_other(state, &other);
             }
             match title {
                 Some(Section::Finished) => {
@@ -580,11 +632,14 @@ pub fn event(state: &mut State, event: TermEvent) -> Vec<Cmd> {
             state.tmux_live.remove(&session_id);
             if state.claude_view.pane.session_id() == Some(&session_id) {
                 state.claude_view.pane = ClaudePane::List;
-                let label = state
-                    .sessions
-                    .get(&session_id)
-                    .map_or(session_id.clone(), |s| s.label.clone());
-                state.notice = Some(Notice::info(format!("Claude for {label} ended")));
+                let label = shown_label(state, &session_id);
+                // Only the `claude attach` ended; the session runs on.
+                let text = if state.sessions.get(&session_id).is_some() {
+                    format!("Claude for {label} ended")
+                } else {
+                    format!("Left {label}; it keeps running in the background")
+                };
+                state.notice = Some(Notice::info(text));
                 state.dirty = true;
             }
         }
@@ -652,6 +707,68 @@ mod tests {
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> Msg {
         Msg::Key(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn a_background_session_started_elsewhere_opens_with_claude_attach() {
+        let now = Timestamp::now();
+        let mut state = state(now);
+        let other = |pid: u32, background: bool| OtherSession {
+            pid,
+            cwd: "/code/api".into(),
+            session_id: Some(format!("id{pid}")),
+            branch: None,
+            ticket: None,
+            tty: Some(format!("/dev/pts/{pid}")),
+            name: Some(format!("work {pid}")),
+            background,
+        };
+        state.other_sessions = vec![other(12, true), other(14, false)];
+        state.claude_view.others = Others::Open;
+        let enter = press(KeyCode::Enter, KeyModifiers::NONE);
+
+        state.claude_view.selected = Some("other:12".into());
+        let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::AttachBackground { name, session_id, cwd }]
+                if name == "attach-id12" && session_id == "id12" && cwd.as_path() == std::path::Path::new("/code/api")
+        ));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+        assert_eq!(shown_label(&state, "attach-id12"), "work 12");
+
+        // Started: shown, and when `claude attach` ends the session runs on.
+        let cmds = update(
+            &mut state,
+            Msg::Launch(crate::app::msg::LaunchEvent::Started {
+                key: "attach-id12".into(),
+                session_id: "attach-id12".into(),
+            }),
+        );
+        assert!(matches!(cmds.as_slice(), [Cmd::Attach(name)] if name == "attach-id12"));
+        update(
+            &mut state,
+            Msg::Terminal(TermEvent::Closed {
+                session_id: "attach-id12".into(),
+            }),
+        );
+        assert_eq!(state.claude_view.pane, ClaudePane::List);
+        assert_eq!(
+            state.notice.as_ref().map(|n| n.text.as_str()),
+            Some("Left work 12; it keeps running in the background")
+        );
+
+        // One in a terminal of its own cannot be shown.
+        state.claude_view.selected = Some("other:14".into());
+        let cmds = update(&mut state, enter);
+        assert!(cmds.is_empty());
+        assert_eq!(state.claude_view.pane, ClaudePane::List);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("/dev/pts/14"))
+        );
     }
 
     #[test]
@@ -866,6 +983,8 @@ mod tests {
             branch: Some("KAN-9-spike".into()),
             ticket: Some("KAN-9".into()),
             tty: Some("/dev/pts/4".into()),
+            name: None,
+            background: false,
         };
         processes(
             &mut state,

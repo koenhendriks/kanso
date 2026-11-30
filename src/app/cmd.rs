@@ -70,6 +70,13 @@ pub enum Cmd {
     FocusTmux(String),
     /// Ends a session running on Kanso's tmux server.
     StopClaude(String),
+    /// Starts `claude attach` for a background session Kanso did not
+    /// start, as tmux session `name` on Kanso's server, to show it.
+    AttachBackground {
+        name: String,
+        session_id: String,
+        cwd: std::path::PathBuf,
+    },
     SaveSession(Box<ClaudeSession>),
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
@@ -582,6 +589,21 @@ impl Executor {
                 let _ = self.tx.send(Msg::Terminal(event));
             }
             Cmd::Detach => self.embedded = None,
+            Cmd::AttachBackground {
+                name,
+                session_id,
+                cwd,
+            } => {
+                let spec = claude::launch::LaunchSpec {
+                    key: crate::domain::IssueKey(name.clone()),
+                    session_id: name,
+                    program: self.config.claude.binary.clone(),
+                    args: vec!["attach".to_owned(), session_id],
+                    cwd,
+                    env: vec![],
+                };
+                self.start_claude(spec);
+            }
             Cmd::StopClaude(session_id) => {
                 if self
                     .embedded
