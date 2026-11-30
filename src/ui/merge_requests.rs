@@ -11,6 +11,31 @@ use crate::app::state::{
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{MergeRequest, MrState};
 
+thread_local! {
+    /// Measured while drawing the focused panel, handed to `update` by
+    /// `ui::view`: only the drawn panel knows how its rows wrap.
+    static PANEL_ROOMS: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn take_panel_rooms() -> Vec<u16> {
+    PANEL_ROOMS.take()
+}
+
+/// For each panel row, how many lines j can scroll past where the cursor
+/// alone puts it, before the row's content (up to the next row) is all
+/// in view.
+fn rooms(lines: &[Line], rows: &[std::ops::Range<usize>], area: Rect) -> Vec<u16> {
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let end = rows.get(i + 1).map_or(lines.len(), |next| next.start);
+            let bottom = thread::wrapped_rows(&lines[..end], area.width);
+            let follow = thread::scroll_to(lines, row.clone(), area);
+            bottom.saturating_sub(area.height).saturating_sub(follow)
+        })
+        .collect()
+}
+
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let gitlab = &state.gitlab;
     if !gitlab.enabled {
@@ -153,6 +178,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
         _ => None,
     };
     let mut selected_line = None;
+    // Where each panel row starts and ends, in `lines`.
+    let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
     // Images go on top of blank lines reserved for them, once the text is drawn.
     let mut placed: Vec<Placed> = Vec::new();
     let mut lines = vec![Line::styled(mr.title.clone(), theme::bold())];
@@ -254,13 +281,12 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     return;
                 }
                 // Rows are counted in the order of GitlabState::panel_rows.
-                let mut row = 0;
                 let mut is_cursor = |line: usize, lines_after: usize| {
-                    let here = cursor == Some(row);
+                    let here = cursor == Some(rows.len());
                     if here {
                         selected_line = Some(line..lines_after);
                     }
-                    row += 1;
+                    rows.push(line..lines_after);
                     here
                 };
                 let folds = state.gitlab.folds;
@@ -408,6 +434,9 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
     let follow = selected_line.map_or(0, |picked| thread::scroll_to(&lines, picked, inner));
     let most = thread::wrapped_rows(&lines, inner.width).saturating_sub(inner.height);
     let scroll = follow.saturating_add(extra).min(most.max(follow));
+    if cursor.is_some() {
+        PANEL_ROOMS.set(rooms(&lines, &rows, inner));
+    }
     let rows_above: Vec<u16> = placed
         .iter()
         .map(|p| thread::wrapped_rows(&lines[..p.line], inner.width))

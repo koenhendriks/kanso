@@ -14,6 +14,7 @@ use crate::jira::JiraSnapshot;
 pub enum Msg {
     Key(KeyEvent),
     Resize,
+    Drawn(crate::ui::Drawn),
     /// Text pasted with bracketed paste: arrives whole, not as key presses.
     Paste(String),
     Tick,

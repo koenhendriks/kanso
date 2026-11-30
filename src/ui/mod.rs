@@ -29,7 +29,23 @@ pub const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯",
 /// From this width on, an opened ticket shows next to the board.
 const SIDE_PANEL_MIN_WIDTH: u16 = 120;
 
-pub fn view(frame: &mut Frame, state: &State) {
+/// What drawing found out that `update` needs to know.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Drawn {
+    /// For each row of the focused merge request panel, how far its
+    /// content reaches below the view (see `GitlabState::panel_rooms`).
+    pub panel_rooms: Vec<u16>,
+}
+
+pub fn view(frame: &mut Frame, state: &State) -> Drawn {
+    merge_requests::take_panel_rooms();
+    draw(frame, state);
+    Drawn {
+        panel_rooms: merge_requests::take_panel_rooms(),
+    }
+}
+
+fn draw(frame: &mut Frame, state: &State) {
     let [title, main, status] = Layout::vertical([
         Constraint::Length(titlebar::HEIGHT),
         Constraint::Min(0),
@@ -214,7 +230,11 @@ mod tests {
 
     fn render(state: &State, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| view(frame, state)).unwrap();
+        terminal
+            .draw(|frame| {
+                view(frame, state);
+            })
+            .unwrap();
         terminal.backend().to_string()
     }
 
@@ -686,7 +706,11 @@ mod tests {
 
         // The two project headers ("▍api", "▍infra") get different colors.
         let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
-        terminal.draw(|frame| view(frame, &state)).unwrap();
+        terminal
+            .draw(|frame| {
+                view(frame, &state);
+            })
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let header_colors: Vec<_> = (0..20)
             .filter(|&y| buffer[(3, y)].symbol() == "▍")
@@ -816,6 +840,84 @@ mod tests {
             ),
         });
         assert_snapshot!(render(&state, 70, 14));
+    }
+
+    #[test]
+    fn j_and_k_scroll_through_a_long_description() {
+        use crate::app::msg::Msg;
+        use crate::app::state::{DetailState, MrPane, PanelRow, PanelSection};
+        use crate::app::update::update;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        state.gitlab.folds.description = false;
+        let id = state.gitlab.selected().unwrap().id.clone();
+        let mut body = String::from("Intro.\n\n| Step | What happens |\n|---|---|\n");
+        for i in 0..30 {
+            body.push_str(&format!("| {i} | the export writes line {i} |\n"));
+        }
+        body.push_str("\nLast words of the description.\n");
+        if let Some((_, DetailState::Ready(detail))) = state.gitlab.details.get_mut(&id) {
+            detail.description = body;
+        }
+        state.gitlab.pane = MrPane::Panel {
+            cursor: 0,
+            scroll: 0,
+        };
+        let shown = |state: &mut State| {
+            let mut terminal = Terminal::new(TestBackend::new(130, 26)).unwrap();
+            let mut drawn = Drawn::default();
+            terminal.draw(|frame| drawn = view(frame, state)).unwrap();
+            update(state, Msg::Drawn(drawn));
+            terminal.backend().to_string()
+        };
+        let press = |state: &mut State, c: char| {
+            update(
+                state,
+                Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+            );
+        };
+        let on_threads = |state: &State| {
+            let MrPane::Panel { cursor, .. } = state.gitlab.pane else {
+                return false;
+            };
+            state.gitlab.panel_rows()[cursor] == PanelRow::Section(PanelSection::Threads)
+        };
+
+        let mut screen = shown(&mut state);
+        assert!(!screen.contains("Last words"));
+        let mut presses = 0;
+        while !on_threads(&state) {
+            assert!(presses < 100, "j never left the description");
+            let before = screen;
+            press(&mut state, 'j');
+            presses += 1;
+            screen = shown(&mut state);
+            assert_ne!(screen, before, "every j moves something");
+            if on_threads(&state) {
+                assert!(before.contains("Last words"), "j moved on before the end");
+            }
+        }
+        assert!(presses > 10, "j scrolls a line at a time");
+        assert!(screen.contains("Last words") && screen.contains("Open threads"));
+        let presses = presses - 1;
+
+        // Up from the threads lands at the description's end, then scrolls.
+        press(&mut state, 'k');
+        assert!(!on_threads(&state));
+        assert!(shown(&mut state).contains("Last words"));
+        for _ in 0..presses {
+            press(&mut state, 'k');
+            shown(&mut state);
+        }
+        assert_eq!(
+            state.gitlab.pane,
+            MrPane::Panel {
+                cursor: 0,
+                scroll: 0
+            }
+        );
     }
 
     #[test]
@@ -951,7 +1053,11 @@ mod tests {
         assert_snapshot!(render(&state, 130, 12));
 
         let mut terminal = Terminal::new(TestBackend::new(130, 12)).unwrap();
-        terminal.draw(|frame| view(frame, &state)).unwrap();
+        terminal
+            .draw(|frame| {
+                view(frame, &state);
+            })
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let error_row = (0..12)
             .find(|&y| {
@@ -988,7 +1094,11 @@ mod tests {
         // The text snapshot cannot show colors: check that the PHP line got
         // syntax colors rather than the plain text style.
         let mut terminal = Terminal::new(TestBackend::new(130, 30)).unwrap();
-        terminal.draw(|frame| view(frame, &state)).unwrap();
+        terminal
+            .draw(|frame| {
+                view(frame, &state);
+            })
+            .unwrap();
         let buffer = terminal.backend().buffer();
         let row = (0..30)
             .find(|&y| {

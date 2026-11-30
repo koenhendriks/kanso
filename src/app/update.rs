@@ -203,6 +203,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             vec![]
         }
+        // Nothing to draw again: it says what was just drawn.
+        Msg::Drawn(drawn) => {
+            state.gitlab.panel_rooms = drawn.panel_rooms;
+            vec![]
+        }
         Msg::Tick => {
             if state.animating() {
                 state.spinner = state.spinner.wrapping_add(1);
@@ -923,11 +928,33 @@ fn jump_to(state: &mut State, section: PanelSection) -> Vec<Cmd> {
 fn panel_step(state: &mut State, cursor: usize, scroll: u16, action: Action) -> Vec<Cmd> {
     let rows = state.gitlab.panel_rows();
     let last = rows.len().saturating_sub(1);
+    // Measured for other rows (a sync or fold since the last draw), the
+    // rooms say nothing, and j/k only move.
+    let room = |row: usize| {
+        let rooms = &state.gitlab.panel_rooms;
+        if rooms.len() == rows.len() {
+            rooms.get(row).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    };
+    // j and k scroll through a row's content that does not fit (a long
+    // description) before moving on; moving up starts at its end.
     let (cursor, scroll) = match action {
-        Action::Down => ((cursor + 1).min(last), 0),
-        Action::Up => (cursor.saturating_sub(1), 0),
+        Action::Down if scroll < room(cursor) => (cursor, scroll + 1),
+        Action::Down if cursor < last => (cursor + 1, 0),
+        Action::Down => (cursor, scroll),
+        Action::Up if scroll > 0 => (cursor, (scroll - 1).min(room(cursor))),
+        Action::Up => {
+            let above = cursor.saturating_sub(1);
+            if above == cursor {
+                (cursor, 0)
+            } else {
+                (above, room(above))
+            }
+        }
         Action::Top => (0, 0),
-        Action::Bottom => (last, 0),
+        Action::Bottom => (last, room(last)),
         Action::HalfPageDown => (
             cursor,
             scroll.saturating_add(DETAIL_PAGE).min(PANEL_SCROLL_MAX),

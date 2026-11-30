@@ -230,8 +230,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
                 state.dirty = true;
             }
             if state.dirty && Instant::now() >= next_draw {
-                terminal.draw(|frame| ui::view(frame, &state))?;
+                let mut drawn = ui::Drawn::default();
+                terminal.draw(|frame| drawn = ui::view(frame, &state))?;
                 state.dirty = false;
+                handle(&mut state, Msg::Drawn(drawn), &mut exec, &mut suspend_asked);
                 next_draw = Instant::now() + FRAME;
                 // The shown Claude session follows the terminal's size.
                 exec.resize_term(ui::claude::terminal_size(terminal.size()?));

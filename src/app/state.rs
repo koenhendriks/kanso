@@ -673,6 +673,11 @@ pub struct GitlabState {
     pub searched: HashMap<MrId, MergeRequest>,
     /// Set aside with `i`: left out of every list here and of the dashboard.
     pub ignored: BTreeMap<MrId, Ignored>,
+    /// For each `panel_rows` row, as last drawn: how many lines the panel
+    /// can scroll past where the cursor alone puts it before the row's
+    /// content is all in view. A long description is read by scrolling
+    /// it with j/k before they move on.
+    pub panel_rooms: Vec<u16>,
 }
 
 impl GitlabState {
