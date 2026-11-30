@@ -182,7 +182,7 @@ fn claude_done(state: &State) -> Vec<Item> {
     let mut done: Vec<Item> = state
         .sessions
         .iter()
-        .filter(|session| state.session_running(session))
+        .filter(|session| session.finished_at.is_none() && state.session_running(session))
         .filter_map(|session| match state.claude.get(&session.session_id) {
             Some(Activity::Waiting { since }) => Some(Item {
                 reason: Reason::ClaudeDone {

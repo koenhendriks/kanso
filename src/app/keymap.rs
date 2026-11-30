@@ -69,6 +69,9 @@ pub enum Action {
     Ignore,
     /// `s`: the Claude view with the sessions of the focused item.
     Sessions,
+    /// `x` in the Claude view: mark a session finished, stopping it when
+    /// it runs, or not finished any more.
+    Finish,
 }
 
 impl Action {
@@ -119,6 +122,7 @@ impl Action {
         ("discard", Action::Discard),
         ("ignore", Action::Ignore),
         ("sessions", Action::Sessions),
+        ("finish", Action::Finish),
     ];
 }
 
@@ -376,6 +380,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('\\') => Some(GoToTicket),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
+            KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),
             _ => None,

@@ -68,6 +68,8 @@ pub enum Cmd {
     /// Switches the user's tmux to a window or pane where a session
     /// started before the Claude view runs.
     FocusTmux(String),
+    /// Ends a session running on Kanso's tmux server.
+    StopClaude(String),
     SaveSession(Box<ClaudeSession>),
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
@@ -518,6 +520,25 @@ impl Executor {
                 let _ = self.tx.send(Msg::Terminal(event));
             }
             Cmd::Detach => self.embedded = None,
+            Cmd::StopClaude(session_id) => {
+                if self
+                    .embedded
+                    .as_ref()
+                    .is_some_and(|e| e.session_id == session_id)
+                {
+                    self.embedded = None;
+                }
+                let (tx, config) = (self.tx.clone(), self.tmux_config.clone());
+                tokio::spawn(async move {
+                    match tmux::stop(&config, &session_id).await {
+                        Ok(()) => tracing::info!(session = %session_id, "Claude stopped"),
+                        Err(err) => {
+                            tracing::warn!(session = %session_id, %err, "could not stop Claude");
+                            let _ = tx.send(Msg::Error(format!("Could not stop Claude: {err}")));
+                        }
+                    }
+                });
+            }
             Cmd::FocusTmux(target) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {

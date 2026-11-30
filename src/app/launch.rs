@@ -460,6 +460,7 @@ mod tests {
             last_used_at: Timestamp::UNIX_EPOCH,
             kind: None,
             label: "KAN-1".into(),
+            finished_at: None,
         }
     }
 

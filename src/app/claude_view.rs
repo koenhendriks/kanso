@@ -23,6 +23,7 @@ pub enum Section {
     Running,
     Recent,
     Others,
+    Finished,
 }
 
 impl Section {
@@ -31,6 +32,7 @@ impl Section {
             Self::Running => "Running",
             Self::Recent => "Recent",
             Self::Others => "Not started by Kanso",
+            Self::Finished => "Finished",
         }
     }
 }
@@ -46,6 +48,10 @@ pub enum Row<'a> {
         count: usize,
     },
     Other(&'a OtherSession),
+    /// Folds and unfolds the finished sessions.
+    FinishedTitle {
+        count: usize,
+    },
 }
 
 impl Row<'_> {
@@ -53,6 +59,7 @@ impl Row<'_> {
         match self {
             Self::Session { section, .. } => *section,
             Self::OthersTitle { .. } | Self::Other(_) => Section::Others,
+            Self::FinishedTitle { .. } => Section::Finished,
         }
     }
 
@@ -62,18 +69,21 @@ impl Row<'_> {
             Self::Session { session, .. } => session.session_id.clone(),
             Self::OthersTitle { .. } => "others".to_owned(),
             Self::Other(other) => format!("other:{}", other.pid),
+            Self::FinishedTitle { .. } => "finished".to_owned(),
         }
     }
 }
 
 /// Every row, section after section: running sessions, the ones that
-/// ended in the last two weeks, newest first, then the sessions Kanso did
-/// not start (only the title while folded).
+/// ended in the last two weeks, newest first, the sessions Kanso did not
+/// start, then the finished ones, latest finished first; the last two
+/// only their title while folded.
 pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
     let item = state.claude_view.item.as_ref();
     let keys = item.map(|key| item_keys(state, key));
     let mut running = Vec::new();
     let mut recent = Vec::new();
+    let mut finished = Vec::new();
     for session in state.sessions.iter() {
         if keys
             .as_ref()
@@ -81,7 +91,9 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
         {
             continue;
         }
-        if state.session_running(session) {
+        if session.finished_at.is_some() {
+            finished.push(session);
+        } else if state.session_running(session) {
             running.push(session);
         } else if session.last_used_at >= now - RECENT {
             recent.push(session);
@@ -94,6 +106,11 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
                 .then_with(|| a.session_id.cmp(&b.session_id))
         });
     }
+    finished.sort_by(|a, b| {
+        b.finished_at
+            .cmp(&a.finished_at)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+    });
     let mut rows: Vec<Row> = running
         .into_iter()
         .map(|session| Row::Session {
@@ -112,6 +129,17 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
         });
         if others == Others::Open {
             rows.extend(state.other_sessions.iter().map(Row::Other));
+        }
+    }
+    if !finished.is_empty() {
+        rows.push(Row::FinishedTitle {
+            count: finished.len(),
+        });
+        if state.claude_view.finished_open {
+            rows.extend(finished.into_iter().map(|session| Row::Session {
+                section: Section::Finished,
+                session,
+            }));
         }
     }
     rows
@@ -211,8 +239,20 @@ pub fn focus_session(state: &mut State) -> Vec<Cmd> {
 }
 
 /// `⏎`, or the dashboard's "Claude is done": the session shown, wherever
-/// it is.
+/// it is. A finished one is not finished any more.
 pub fn open(state: &mut State, session_id: &str) -> Vec<Cmd> {
+    let mut cmds = match state.sessions.get_mut(session_id) {
+        Some(session) if session.finished_at.is_some() => {
+            session.finished_at = None;
+            vec![Cmd::SaveSession(Box::new(session.clone()))]
+        }
+        _ => vec![],
+    };
+    cmds.extend(show_or_resume(state, session_id));
+    cmds
+}
+
+fn show_or_resume(state: &mut State, session_id: &str) -> Vec<Cmd> {
     let Some(session) = state.sessions.get(session_id).cloned() else {
         tracing::debug!(session = session_id, "opened a session Kanso does not know");
         return vec![];
@@ -261,6 +301,49 @@ pub fn processes(state: &mut State, found: Vec<OtherSession>) {
     }
 }
 
+/// `x`: a finished session not finished any more, and any other marked
+/// finished. One running on Kanso's tmux server is stopped too, after a
+/// second `x` (`confirmed` names the session the first was on); its
+/// transcript stays, so `⏎` can still continue it.
+fn finish(state: &mut State, session: &ClaudeSession, confirmed: Option<&str>) -> Vec<Cmd> {
+    let id = session.session_id.clone();
+    let label = session.label.clone();
+    let mut cmds = Vec::new();
+    if session.finished_at.is_none() && state.session_running(session) && session.in_kanso_tmux() {
+        if confirmed != Some(id.as_str()) {
+            state.claude_view.confirm_stop = Some(id);
+            state.notice = Some(Notice::info(format!(
+                "Claude is running for {label}: x again stops it and marks it finished"
+            )));
+            return vec![];
+        }
+        if state.claude_view.pane.session_id() == Some(id.as_str()) {
+            state.claude_view.pane = ClaudePane::List;
+            cmds.push(Cmd::Detach);
+        }
+        state.tmux_live.remove(&id);
+        cmds.push(Cmd::StopClaude(id.clone()));
+    }
+    let Some(stored) = state.sessions.get_mut(&id) else {
+        return cmds;
+    };
+    let text = if stored.finished_at.take().is_some() {
+        format!("{label} is not finished any more")
+    } else {
+        stored.finished_at = Some(Timestamp::now());
+        if state.session_running(session) {
+            format!("Finished {label}; it still runs in your tmux window")
+        } else {
+            format!("Finished {label}")
+        }
+    };
+    let saved = state.sessions.get(&id).cloned();
+    cmds.extend(saved.map(|s| Cmd::SaveSession(Box::new(s))));
+    tracing::info!(session = %id, text, "Claude session marked");
+    state.notice = Some(Notice::info(text));
+    cmds
+}
+
 /// The list over the whole view again; the session keeps running.
 fn close_session(state: &mut State) -> Vec<Cmd> {
     if state.claude_view.pane == ClaudePane::List {
@@ -300,6 +383,11 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Row::Session { session, .. } => Some((*session).clone()),
         _ => None,
     };
+    let title = match &picked {
+        Row::OthersTitle { .. } | Row::FinishedTitle { .. } => Some(picked.section()),
+        _ => None,
+    };
+    let confirm = state.claude_view.confirm_stop.take();
     let go = |state: &mut State, row: usize| {
         state.claude_view.row = row;
         state.claude_view.selected = Some(ids[row].clone());
@@ -322,10 +410,25 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 }));
                 return vec![];
             }
-            state.claude_view.others = match state.claude_view.others {
-                Others::Open => Others::Folded,
-                Others::Folded | Others::Hidden => Others::Open,
-            };
+            match title {
+                Some(Section::Finished) => {
+                    state.claude_view.finished_open = !state.claude_view.finished_open;
+                }
+                Some(_) => {
+                    state.claude_view.others = match state.claude_view.others {
+                        Others::Open => Others::Folded,
+                        Others::Folded | Others::Hidden => Others::Open,
+                    };
+                }
+                None => {}
+            }
+        }
+        Action::Finish => {
+            if let Some(session) = session {
+                // Where the cursor goes when the session leaves its section.
+                state.claude_view.row = row;
+                return finish(state, &session, confirm.as_deref());
+            }
         }
         Action::GoToTicket => {
             let ticket = match (&session, &other) {
@@ -587,6 +690,72 @@ mod tests {
         let cmds = update(&mut state, press(KeyCode::Esc, KeyModifiers::NONE));
         assert!(matches!(cmds.as_slice(), [Cmd::Detach]));
         assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::List));
+    }
+
+    #[test]
+    fn x_finishes_a_session_stopping_a_running_one_after_asking() {
+        let now = Timestamp::now();
+        let mut state = state(now);
+        state.claude_view.selected = Some("job".into());
+        state.claude_view.pane = shown("job");
+        update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+
+        let x = || press(KeyCode::Char('x'), KeyModifiers::NONE);
+        assert!(
+            update(&mut state, x()).is_empty(),
+            "a running one asks first"
+        );
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("x again"))
+        );
+        update(&mut state, press(KeyCode::Char('k'), KeyModifiers::NONE));
+        assert!(
+            update(&mut state, x()).is_empty(),
+            "another key in between asks again"
+        );
+
+        let cmds = update(&mut state, x());
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Detach, Cmd::StopClaude(id), Cmd::SaveSession(s)]
+                if id == "job" && s.finished_at.is_some()
+        ));
+        assert_eq!(state.claude_view.pane, ClaudePane::List);
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["work", "ended", "finished"],
+            "folded under its own title"
+        );
+        assert!(
+            state
+                .sessions
+                .resumable(&"api!4".into(), PromptKind::FailedJob)
+                .is_none(),
+            "c starts afresh"
+        );
+
+        // An ended one is marked at once.
+        state.claude_view.selected = Some("ended".into());
+        let cmds = update(&mut state, x());
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveSession(s)] if s.session_id == "ended"));
+
+        state.claude_view.selected = Some("finished".into());
+        update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["work", "finished", "ended", "job"],
+            "the latest finished first"
+        );
+        state.claude_view.selected = Some("ended".into());
+        let cmds = update(&mut state, x());
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveSession(s)] if s.finished_at.is_none()));
+        assert_eq!(
+            ids(&rows(&state, now)),
+            ["work", "ended", "finished", "job"]
+        );
     }
 
     #[test]

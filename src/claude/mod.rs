@@ -163,6 +163,7 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         last_used_at: now,
         kind: Some(previous.and_then(|s| s.kind).unwrap_or(req.task.kind)),
         label: req.task.label.clone(),
+        finished_at: None,
     };
     if req.intent == Intent::Chat {
         return Ok(Prepared::Chat {

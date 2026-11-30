@@ -30,6 +30,10 @@ pub struct ClaudeSession {
     /// `KAN-1`, `review api!482`, `job phpunit api!476`, ...
     #[serde(default)]
     pub label: String,
+    /// Marked finished in the Claude view (`x`): listed apart, and `c`
+    /// starts afresh rather than continuing it.
+    #[serde(default)]
+    pub finished_at: Option<Timestamp>,
 }
 
 impl ClaudeSession {
@@ -100,10 +104,11 @@ impl Sessions {
     }
 
     /// The session `c` would continue for this kind of work on the item:
-    /// the latest of that kind, or of no known kind.
+    /// the latest of that kind, or of no known kind, that is not finished.
     pub fn resumable(&self, key: &IssueKey, kind: PromptKind) -> Option<&ClaudeSession> {
         self.for_item(key)
             .into_iter()
+            .filter(|s| s.finished_at.is_none())
             .find(|s| s.kind.is_none_or(|k| k == kind))
     }
 }
@@ -134,6 +139,7 @@ pub(crate) mod tests {
             last_used_at: Timestamp::from_second(used).unwrap(),
             kind,
             label: key.into(),
+            finished_at: None,
         }
     }
 

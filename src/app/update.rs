@@ -2158,6 +2158,7 @@ mod tests {
             last_used_at: Timestamp::UNIX_EPOCH,
             kind: None,
             label: key.into(),
+            finished_at: None,
         });
         let cmds = update(state, Msg::TmuxLive(HashSet::from(["@1".to_owned()])));
         assert!(
@@ -3960,6 +3961,7 @@ mod tests {
             last_used_at: Timestamp::UNIX_EPOCH,
             kind: None,
             label: "KAN-1".into(),
+            finished_at: None,
         };
         let spec = LaunchSpec {
             key: "KAN-1".into(),
@@ -4045,6 +4047,7 @@ mod tests {
             last_used_at: Timestamp::UNIX_EPOCH,
             kind: None,
             label: "KAN-1".into(),
+            finished_at: None,
         });
         state.tmux_live.insert("@3".into());
         assert!(update(&mut state, key('a')).is_empty());

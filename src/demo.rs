@@ -149,6 +149,7 @@ impl Demo {
                     last_used_at: now,
                     kind: Some(task.kind),
                     label: task.label.clone(),
+                    finished_at: None,
                 };
                 Some(Msg::Launch(LaunchEvent::Ready {
                     spec: Box::new(fake_spec(&session)),
@@ -177,6 +178,12 @@ impl Demo {
             }
             Cmd::Detach => {
                 self.embedded = None;
+                None
+            }
+            Cmd::StopClaude(session_id) => {
+                if let Err(err) = tmux::stop(&self.tmux_config, &session_id).await {
+                    return Some(Msg::Error(err));
+                }
                 None
             }
             Cmd::TermInput(bytes) => {
@@ -300,6 +307,7 @@ pub fn state(now: Timestamp) -> State {
             last_used_at: now - used,
             kind: Some(kind),
             label: label.into(),
+            finished_at: None,
         }
     };
     let mr = |iid: u64| format!("{PROJECT}!{iid}");
@@ -339,6 +347,16 @@ pub fn state(now: Timestamp) -> State {
     ] {
         state.sessions.insert(s);
     }
+    let mut done = session(
+        &mr(470),
+        "1a2b3c4d-demo-done",
+        PromptKind::Feedback,
+        "storefront!470",
+        30.hours(),
+        false,
+    );
+    done.finished_at = Some(now - 28.hours());
+    state.sessions.insert(done);
     state.claude.insert(
         "8a7b4c3d-demo-job".into(),
         Activity::Waiting {

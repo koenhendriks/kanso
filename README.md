@@ -195,6 +195,8 @@ The sessions run on Kanso's own tmux server (`tmux -L kanso`), so they keep runn
 
 Claude Code sessions you started yourself, in any terminal, are listed under "Not started by Kanso", folded to a title with how many there are; `Enter` on it unfolds them, with their folder, branch (and the ticket it names) and the terminal they run in. Kanso cannot show them, but says where they are. Set `other_claude_sessions` under `[ui]` (or on the Settings screen) to `open` to start unfolded, or `hidden` to leave them out.
 
+`x` marks a session finished, in the list and in the sidebar. A running one asks first (`x` again) and is then stopped. Finished sessions are listed last, under "Finished", folded to a title like the sessions Kanso did not start, the latest finished first; they no longer count as "Claude is done" on the Dashboard, and `c` on their ticket or merge request starts a new session instead of offering to continue them. Their conversation is kept: `Enter` on a finished session continues it and takes it out of Finished, and `x` on one takes it out without starting it.
+
 `s` on a ticket, a merge request or a Dashboard item opens the Claude view with only that item's sessions; a ticket's include those of its merge requests, and its `Enter` menu lists them too. `Esc` shows every session again, `\` opens the session's ticket. Cards with a session show `◆`, highlighted while one runs.
 
 `kanso context PROJ-123` prints the context document Claude gets.

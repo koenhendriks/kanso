@@ -133,6 +133,12 @@ pub fn attach_command(config: &Path, name: &str) -> (String, Vec<String>) {
     ("tmux".to_owned(), kanso_args(config, &rest))
 }
 
+/// Ends session `name` on Kanso's server, and the Claude running in it.
+pub async fn stop(config: &Path, name: &str) -> Result<(), String> {
+    let rest = ["kill-session".to_owned(), "-t".to_owned(), name.to_owned()];
+    tmux(&kanso_args(config, &rest)).await.map(|_| ())
+}
+
 /// Ends the server and every session on it; for `kanso demo`, whose
 /// sessions are made up.
 pub async fn kill_server() {

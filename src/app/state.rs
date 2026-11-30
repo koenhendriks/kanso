@@ -372,6 +372,11 @@ pub struct ClaudeView {
     /// Only this item's sessions (`s` on a ticket or merge request).
     pub item: Option<IssueKey>,
     pub others: Others,
+    /// The section of finished sessions is unfolded.
+    pub finished_open: bool,
+    /// A running session `x` was pressed on once: the next `x` on it stops
+    /// it. Any other key forgets it.
+    pub confirm_stop: Option<String>,
     pub pane: ClaudePane,
 }
 

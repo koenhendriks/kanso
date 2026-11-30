@@ -156,6 +156,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Claude(ClaudeFocus::List) => &[
             ("j/k", "move"),
             ("⏎/c", "open"),
+            ("x", "finish"),
             ("\\", "ticket"),
             ("esc", "all sessions"),
             ("[/]", "views"),
@@ -171,6 +172,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("j/k", "move"),
             ("⏎", "open"),
             ("ctrl-]/l", "back to Claude"),
+            ("x", "finish"),
             ("esc", "close it"),
             ("\\", "ticket"),
             ("[/]", "views"),

@@ -134,18 +134,20 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                     width,
                 ));
             }
-            Row::OthersTitle { count } => {
+            Row::OthersTitle { count } | Row::FinishedTitle { count } => {
                 if selected {
                     keep = lines.len();
                 }
-                let fold = if state.claude_view.others == Others::Open {
-                    "▾"
-                } else {
-                    "▸"
+                let (open, what) = match row {
+                    Row::OthersTitle { .. } => {
+                        (state.claude_view.others == Others::Open, "elsewhere")
+                    }
+                    _ => (state.claude_view.finished_open, "finished"),
                 };
+                let fold = if open { "▾" } else { "▸" };
                 lines.push(Line::from(vec![
                     marker,
-                    Span::styled(format!("{fold} {count} elsewhere"), title_style(selected)),
+                    Span::styled(format!("{fold} {count} {what}"), title_style(selected)),
                 ]));
             }
             Row::Other(other) => {
@@ -170,6 +172,9 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
 
 fn activity(state: &State, session: &ClaudeSession) -> (&'static str, Style) {
     let current = theme::current();
+    if session.finished_at.is_some() {
+        return ("✓", theme::muted());
+    }
     match (
         state.session_running(session),
         state.claude.get(&session.session_id),
@@ -236,20 +241,23 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
         }
         let line = match row {
             Row::Session { session, .. } => session_line(state, session, selected),
-            Row::OthersTitle { count } => {
-                let open = state.claude_view.others == Others::Open;
-                let what = if open {
+            Row::OthersTitle { count } | Row::FinishedTitle { count } => {
+                let (open, what) = match row {
+                    Row::OthersTitle { .. } => (
+                        state.claude_view.others == Others::Open,
+                        "running elsewhere",
+                    ),
+                    _ => (state.claude_view.finished_open, "finished"),
+                };
+                let hint = if open {
                     "⏎ folds them"
                 } else {
                     "⏎ shows them"
                 };
                 Line::from(vec![
                     marker(selected),
-                    Span::styled(
-                        format!("{count} running elsewhere  "),
-                        title_style(selected),
-                    ),
-                    Span::styled(what, theme::muted()),
+                    Span::styled(format!("{count} {what}  "), title_style(selected)),
+                    Span::styled(hint, theme::muted()),
                 ])
             }
             Row::Other(other) => {
@@ -275,9 +283,21 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
         };
         boxes[at].lines.push(line);
     }
+    // Folded sections count what is in them, not their title.
+    let folded_count = |section: Section| {
+        rows.iter().find_map(|row| match row {
+            Row::OthersTitle { count } | Row::FinishedTitle { count }
+                if row.section() == section =>
+            {
+                Some(*count)
+            }
+            _ => None,
+        })
+    };
     for b in &mut boxes {
         b.count = Some(match b.title.as_str() {
-            t if t == Section::Others.title() => state.other_sessions.len(),
+            t if t == Section::Others.title() => folded_count(Section::Others).unwrap_or(0),
+            t if t == Section::Finished.title() => folded_count(Section::Finished).unwrap_or(0),
             _ => b.lines.len(),
         });
     }
@@ -296,6 +316,7 @@ fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<
     let current = theme::current();
     let running = state.session_running(session);
     let (dot, dot_style, status) = match (running, state.claude.get(&session.session_id)) {
+        _ if session.finished_at.is_some() => ("✓", theme::muted(), "finished"),
         (true, Some(Activity::Waiting { .. })) => {
             ("○", Style::new().fg(current.green), "waiting for you")
         }
@@ -316,8 +337,9 @@ fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<
     if let Some(title) = claude_view::item_title(state, &session.key) {
         spans.push(Span::styled(format!("  {title}"), theme::muted()));
     }
+    let when = session.finished_at.unwrap_or(session.last_used_at);
     spans.push(Span::styled(
-        format!("  {status}, {}", thread::format_time(session.last_used_at)),
+        format!("  {status}, {}", thread::format_time(when)),
         theme::muted(),
     ));
     Line::from(spans)
