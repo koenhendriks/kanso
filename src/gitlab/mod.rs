@@ -481,6 +481,145 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
     }
 }
 
+/// `group/project!123` as the project and iid; a bare `!123` names no
+/// project.
+fn merge_request_reference(query: &str) -> Option<(&str, u64)> {
+    let (project, iid) = query.trim().rsplit_once('!')?;
+    let valid_path = project.contains('/')
+        && project.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        });
+    let iid = iid.parse().ok().filter(|iid| *iid > 0)?;
+    valid_path.then_some((project, iid))
+}
+
+/// Merge requests anywhere on GitLab matching `query`, most recently updated
+/// first; `group/project!123` fetches that one. Partial, as REST does not
+/// give approvals or threads.
+#[allow(dead_code)]
+pub async fn search_merge_requests(
+    client: &GitlabClient,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MergeRequest>, GitlabError> {
+    let query = query.trim();
+    if query.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some((project, iid)) = merge_request_reference(query) {
+        let path = format!(
+            "/projects/{}/merge_requests/{iid}",
+            project.replace('/', "%2F")
+        );
+        return match client.rest_json::<dto::RestMr>(&path, &[]).await {
+            Ok(raw) => Ok(map_rest(raw, client.host()).into_iter().collect()),
+            Err(GitlabError::Http {
+                status: reqwest::StatusCode::NOT_FOUND,
+                ..
+            }) => {
+                tracing::debug!(mr = %MrId::new(project, iid), "no such merge request");
+                Ok(Vec::new())
+            }
+            Err(err) => Err(err),
+        };
+    }
+    // The search API orders by creation or relevance only, so the newest
+    // update first is sorted here.
+    let per_page = limit.min(100).to_string();
+    let found: Vec<dto::RestMr> = client
+        .rest_json(
+            "/search",
+            &[
+                ("scope", "merge_requests"),
+                ("search", query),
+                ("per_page", &per_page),
+            ],
+        )
+        .await?;
+    let mut mrs: Vec<MergeRequest> = found
+        .into_iter()
+        .filter_map(|raw| map_rest(raw, client.host()))
+        .collect();
+    mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+    mrs.truncate(limit);
+    Ok(mrs)
+}
+
+/// `None` when neither the references nor the web URL name the project.
+fn map_rest(raw: dto::RestMr, host: &str) -> Option<MergeRequest> {
+    let project = match raw.references.as_ref() {
+        Some(references) => references.full.rsplit_once('!')?.0.to_owned(),
+        None => raw
+            .web_url
+            .strip_prefix(host.trim_end_matches('/'))?
+            .split_once("/-/merge_requests/")?
+            .0
+            .trim_start_matches('/')
+            .to_owned(),
+    };
+    let iid = raw.iid;
+    Some(MergeRequest {
+        id: MrId::new(&project, iid),
+        project: project.clone(),
+        iid,
+        title: raw.title,
+        source_branch: raw.source_branch,
+        state: match raw.state.as_str() {
+            "merged" => MrState::Merged,
+            "closed" | "locked" => MrState::Closed,
+            _ => MrState::Opened,
+        },
+        draft: raw.draft,
+        pipeline: raw
+            .head_pipeline
+            .as_ref()
+            .map(|p| PipelineStatus::from_gitlab(&p.status)),
+        // In the form GraphQL gives it, so a later full fetch compares equal.
+        pipeline_id: raw
+            .head_pipeline
+            .and_then(|p| p.id)
+            .map(|id| format!("gid://gitlab/Ci::Pipeline/{id}")),
+        approved: false,
+        approvals_left: 0,
+        approved_by: Vec::new(),
+        unresolved_threads: 0,
+        conflicts: raw.has_conflicts,
+        merge_status: raw.detailed_merge_status.unwrap_or_default().to_lowercase(),
+        author: raw.author.map_or_else(
+            || GitlabUser {
+                username: String::new(),
+                name: String::new(),
+            },
+            |u| GitlabUser {
+                username: u.username,
+                name: u.name,
+            },
+        ),
+        reviewers: raw
+            .reviewers
+            .into_iter()
+            .map(|u| GitlabUser {
+                username: u.username,
+                name: u.name,
+            })
+            .collect(),
+        web_url: if raw.web_url.is_empty() {
+            format!("{host}/{project}/-/merge_requests/{iid}")
+        } else {
+            raw.web_url
+        },
+        updated_at: raw.updated_at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
+        merged_at: raw.merged_at.and_then(|t| t.parse().ok()),
+        mentions: raw.description.as_deref().map(keys_in).unwrap_or_default(),
+        authored_by_me: false,
+        review_requested: false,
+        partial: true,
+    })
+}
+
 /// The GitLab project path of a git remote URL on `host`, e.g.
 /// `git@git.example.com:group/app.git` -> `group/app`.
 pub fn project_from_remote(remote: &str, host: &str) -> Option<String> {
@@ -630,6 +769,155 @@ mod tests {
         assert_eq!(
             mr.web_url,
             "https://git.example.com/group/api/-/merge_requests/42"
+        );
+    }
+
+    #[test]
+    fn merge_request_references_need_a_project_path() {
+        assert_eq!(
+            merge_request_reference(" group/sub/api!482 "),
+            Some(("group/sub/api", 482))
+        );
+        assert_eq!(
+            merge_request_reference("my-group/web.app_2!7"),
+            Some(("my-group/web.app_2", 7))
+        );
+        for not_one in [
+            "!482",
+            "api!482",
+            "group/api!",
+            "group/api!0",
+            "group/api!4x",
+            "group//api!1",
+            "/api!1",
+            "group/api !1",
+            "fix group/api!1",
+        ] {
+            assert_eq!(merge_request_reference(not_one), None, "{not_one}");
+        }
+    }
+
+    fn rest_mr(iid: u64, updated_at: &str) -> serde_json::Value {
+        json!({
+            "id": 9000 + iid, "iid": iid, "project_id": 3,
+            "title": "ORB-1 export", "description": "Closes ORB-1 and ORB-2",
+            "state": "merged", "draft": false, "source_branch": "ORB-1-export",
+            "web_url": format!("https://git.example.com/group/api/-/merge_requests/{iid}"),
+            "updated_at": updated_at, "merged_at": "2026-11-24T09:00:00.000Z",
+            "detailed_merge_status": "not_open", "has_conflicts": false,
+            "author": {"id": 1, "username": "ada", "name": "Ada", "state": "active"},
+            "reviewers": [{"id": 2, "username": "rev", "name": "Rev"}],
+            "references": {"short": format!("!{iid}"), "full": format!("group/api!{iid}")}
+        })
+    }
+
+    #[test]
+    fn maps_a_rest_merge_request_as_partial() {
+        let mut raw = rest_mr(42, "2026-11-25T10:00:00.000Z");
+        raw["head_pipeline"] = json!({"id": 77, "status": "failed"});
+        let raw: dto::RestMr = serde_json::from_value(raw).unwrap();
+        let mr = map_rest(raw, "https://git.example.com").unwrap();
+        assert_eq!(mr.id, MrId::new("group/api", 42));
+        assert_eq!(mr.project, "group/api");
+        assert_eq!(mr.state, MrState::Merged);
+        assert_eq!(mr.author.username, "ada");
+        assert_eq!(mr.reviewers[0].name, "Rev");
+        assert_eq!(mr.pipeline, Some(PipelineStatus::Failed));
+        assert_eq!(
+            mr.pipeline_id.as_deref(),
+            Some("gid://gitlab/Ci::Pipeline/77")
+        );
+        assert_eq!(mr.updated_at, "2026-11-25T10:00:00Z".parse().unwrap());
+        assert!(mr.merged_at.is_some());
+        assert_eq!(mr.mentions.len(), 2);
+        assert!(mr.partial && !mr.authored_by_me && !mr.review_requested);
+    }
+
+    #[test]
+    fn rest_project_falls_back_to_the_web_url() {
+        let mut raw = rest_mr(5, "2026-11-25T10:00:00Z");
+        raw.as_object_mut().unwrap().remove("references");
+        raw["web_url"] = json!("https://git.example.com/group/sub/app/-/merge_requests/5");
+        let raw: dto::RestMr = serde_json::from_value(raw).unwrap();
+        let mr = map_rest(raw, "https://git.example.com/").unwrap();
+        assert_eq!(mr.id, MrId::new("group/sub/app", 5));
+
+        let mut raw = rest_mr(5, "2026-11-25T10:00:00Z");
+        raw.as_object_mut().unwrap().remove("references");
+        raw["web_url"] = json!("https://elsewhere.example.org/x/-/merge_requests/5");
+        let raw: dto::RestMr = serde_json::from_value(raw).unwrap();
+        assert_eq!(map_rest(raw, "https://git.example.com"), None);
+    }
+
+    #[tokio::test]
+    async fn searches_merge_requests_newest_update_first() {
+        use wiremock::matchers::{header, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/search"))
+            .and(query_param("scope", "merge_requests"))
+            .and(query_param("search", "export csv"))
+            .and(query_param("per_page", "2"))
+            .and(header("authorization", "Bearer tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                rest_mr(1, "2026-11-20T10:00:00Z"),
+                rest_mr(2, "2026-11-25T10:00:00Z"),
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
+        let found = search_merge_requests(&client, " export csv ", 2)
+            .await
+            .unwrap();
+        let iids: Vec<u64> = found.iter().map(|mr| mr.iid).collect();
+        assert_eq!(iids, [2, 1]);
+        assert!(found.iter().all(|mr| mr.partial));
+        assert!(
+            search_merge_requests(&client, "  ", 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn fetches_a_referenced_merge_request_and_takes_a_404_as_none() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let mut raw = rest_mr(482, "2026-11-25T10:00:00Z");
+        raw["head_pipeline"] = json!({"id": 77, "status": "running"});
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/group%2Fapi/merge_requests/482"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(raw))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/group%2Fapi/merge_requests/483"))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(json!({"message": "404 Not found"})),
+            )
+            .mount(&server)
+            .await;
+
+        let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
+        let found = search_merge_requests(&client, "group/api!482", 10)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, MrId::new("group/api", 482));
+        assert_eq!(found[0].pipeline, Some(PipelineStatus::Running));
+        assert!(
+            search_merge_requests(&client, "group/api!483", 10)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 }
