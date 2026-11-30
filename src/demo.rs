@@ -58,6 +58,10 @@ pub async fn run() -> Result<()> {
 /// What the real executor would eventually send back for `cmd`.
 fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
     match cmd {
+        // An empty config: every setting shows its default.
+        Cmd::LoadSettings => Some(Msg::Settings(crate::app::msg::SettingsEvent::Loaded(Ok(
+            vec![None; crate::config::settings::FIELDS.len()],
+        )))),
         Cmd::FetchTransitions { key, status } => {
             let current = state.issues.get(&key)?.status.id.clone();
             Some(Msg::Transitions {
