@@ -212,3 +212,42 @@ pub struct Job {
 pub struct Stage {
     pub name: String,
 }
+
+/// A merge request as the REST API gives it: the search API leaves out
+/// `head_pipeline`, a single merge request has it.
+#[derive(Debug, Deserialize)]
+pub struct RestMr {
+    pub iid: u64,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub state: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub source_branch: String,
+    #[serde(default)]
+    pub web_url: String,
+    pub updated_at: String,
+    pub merged_at: Option<String>,
+    pub detailed_merge_status: Option<String>,
+    #[serde(default)]
+    pub has_conflicts: bool,
+    pub head_pipeline: Option<RestPipeline>,
+    pub author: Option<User>,
+    #[serde(default)]
+    pub reviewers: Vec<User>,
+    pub references: Option<References>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RestPipeline {
+    pub id: Option<u64>,
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct References {
+    /// `group/project!iid`.
+    pub full: String,
+}

@@ -138,6 +138,28 @@ impl GitlabClient {
             .map_err(GitlabError::Network)
     }
 
+    #[allow(dead_code)]
+    pub async fn rest_json<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, GitlabError> {
+        let response = self
+            .http
+            .get(format!("{}/api/v4{path}", self.host))
+            .bearer_auth(self.token.expose_secret())
+            .query(query)
+            .send()
+            .await
+            .map_err(GitlabError::Network)?;
+        let bytes = Self::check(response)
+            .await?
+            .bytes()
+            .await
+            .map_err(GitlabError::Network)?;
+        serde_json::from_slice(&bytes).map_err(GitlabError::Decode)
+    }
+
     /// A REST call that changes something, with a JSON body; only success
     /// matters, not what GitLab answers with.
     pub async fn rest_send(

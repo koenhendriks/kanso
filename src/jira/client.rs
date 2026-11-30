@@ -383,6 +383,22 @@ impl JiraClient {
         tracing::warn!(pages = MAX_PAGES, "Jira search stopped at the page limit");
         Ok(issues)
     }
+
+    #[allow(dead_code)]
+    pub async fn search_page(&self, jql: &str, max: usize) -> Result<Vec<dto::Issue>, JiraError> {
+        let max = max.to_string();
+        let page: dto::SearchPage = self
+            .get(
+                "/rest/api/3/search/jql",
+                &[
+                    ("jql", jql),
+                    ("fields", dto::ISSUE_FIELDS),
+                    ("maxResults", max.as_str()),
+                ],
+            )
+            .await?;
+        Ok(page.issues)
+    }
 }
 
 #[cfg(test)]
