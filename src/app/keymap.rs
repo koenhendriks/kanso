@@ -31,6 +31,8 @@ pub enum Action {
     OpenMr,
     /// The link to the selected item, as rich text: its title linking to it.
     CopyLink,
+    /// The address of the ticket in view.
+    CopyTicketLink,
     Menu,
     MoveMenu,
     /// `H` / `L`: the ticket to the previous / next board column.
@@ -104,6 +106,7 @@ impl Action {
         ("browser", Action::OpenInBrowser),
         ("open_mr", Action::OpenMr),
         ("copy_link", Action::CopyLink),
+        ("copy_ticket_link", Action::CopyTicketLink),
         ("menu", Action::Menu),
         ("move_menu", Action::MoveMenu),
         ("step_left", Action::StepLeft),
@@ -363,6 +366,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
             KeyCode::Char('O') => Some(OpenMr),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('i') => Some(Ignore),
@@ -392,6 +396,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('\\') => Some(GoToTicket),
             KeyCode::Char('O') => Some(OpenMr),
             KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),
@@ -437,6 +442,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
             KeyCode::Esc => Some(Back),
@@ -495,6 +501,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('u') => Some(ToggleUnassigned),
             KeyCode::Char('b') => Some(ToggleBacklog),
             KeyCode::Char('i') => Some(Ignore),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
             _ => None,
         },
         Mode::Detail => match key.code {
@@ -507,6 +514,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
             _ => None,
         },
     }

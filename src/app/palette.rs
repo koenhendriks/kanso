@@ -257,6 +257,9 @@ pub enum Do {
     CopyLink,
     /// The link of its merge request (a ticket's first), as rich text.
     CopyMrLink,
+    /// The address of the ticket it belongs to.
+    CopyTicketLink,
+    CopyParentLink,
     OpenMr,
     GoToTicket,
     Reply,
@@ -733,6 +736,40 @@ fn candidates(state: &State) -> Vec<Entry> {
 /// What can be done with `target`, the default first, with the key that
 /// does the same in the views.
 pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
+    let mut list = own_actions(state, target);
+    // Ignore stays last, after what the related ticket and MR offer.
+    let ignore = list
+        .last()
+        .filter(|(what, ..)| *what == Do::Ignore)
+        .copied();
+    if ignore.is_some() {
+        list.pop();
+    }
+    let is_ticket = matches!(target, Target::Ticket { .. });
+    let is_mr = matches!(target, Target::Mr { .. });
+    if is_ticket
+        && let Target::Ticket { key } = target
+        && state.issue(key).is_some_and(|issue| issue.parent.is_some())
+    {
+        list.push((Do::CopyParentLink, "Copy its parent's link", "Y"));
+    }
+    if !is_ticket && let Some(key) = ticket_of(state, target) {
+        list.push((Do::GoToTicket, "Its ticket", "\\"));
+        if state.ticket_url(&key).is_some() {
+            list.push((Do::CopyTicketLink, "Copy its ticket's link", ""));
+        }
+    }
+    if !is_mr && mr_of(state, target).is_some() {
+        list.push((Do::OpenMr, "Its merge request", "O"));
+        // On a ticket `y` copies the ticket's own link.
+        let key = if is_ticket { "m" } else { "y" };
+        list.push((Do::CopyMrLink, "Copy its merge request's link", key));
+    }
+    list.extend(ignore);
+    list
+}
+
+fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
     match target {
         Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
         Target::Ticket { key } => {
@@ -763,10 +800,6 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
                 (Do::Chat, "Chat with Claude", "a"),
                 (Do::Worktree, "Worktree", "w"),
             ]);
-            if !state.linked_mrs(key).is_empty() {
-                list.push((Do::OpenMr, "Its merge request", "O"));
-                list.push((Do::CopyMrLink, "Copy its merge request's link", "m"));
-            }
             list.extend([
                 (Do::Browser, "Open in Jira", "o"),
                 (Do::CopyLink, "Copy link", "y"),
@@ -774,52 +807,32 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             ]);
             list
         }
-        Target::Mr { id } => {
-            let mut list = vec![
-                (Do::Open, "Open in Merge requests", "⏎"),
-                (Do::Browser, "Open in GitLab", "o"),
-            ];
-            if state.ticket_of(id).is_some() {
-                list.push((Do::GoToTicket, "Its ticket", "\\"));
-            }
-            list.extend([
-                (Do::Claude, "Start Claude", "c"),
-                (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
-                (Do::Chat, "Chat with Claude", "a"),
-                (Do::Sessions, "Claude sessions", "s"),
-                (Do::CopyLink, "Copy link", "y"),
-                (Do::Ignore, "Ignore", "i"),
-            ]);
-            list
-        }
+        Target::Mr { .. } => vec![
+            (Do::Open, "Open in Merge requests", "⏎"),
+            (Do::Browser, "Open in GitLab", "o"),
+            (Do::Claude, "Start Claude", "c"),
+            (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
+            (Do::Chat, "Chat with Claude", "a"),
+            (Do::Sessions, "Claude sessions", "s"),
+            (Do::CopyLink, "Copy link", "y"),
+            (Do::Ignore, "Ignore", "i"),
+        ],
         Target::Thread { .. } => vec![
             (Do::Open, "Open the thread", "⏎"),
             (Do::Reply, "Reply", "r"),
             (Do::Resolve, "Resolve", "x"),
             (Do::Claude, "Start Claude on it", "c"),
             (Do::Browser, "Open in GitLab", "o"),
-            (Do::OpenMr, "Its merge request", "O"),
-            (Do::CopyMrLink, "Copy the merge request's link", "y"),
         ],
         Target::Job { .. } => vec![
             (Do::OpenLog, "Open its log", "⏎"),
             (Do::Claude, "Start Claude to fix it", "c"),
             (Do::Browser, "Open in GitLab", "o"),
-            (Do::OpenMr, "Its merge request", "O"),
-            (Do::CopyMrLink, "Copy the merge request's link", "y"),
         ],
-        Target::Session { .. } => {
-            let mut list = vec![
-                (Do::Open, "Open in the Claude view", "⏎"),
-                (Do::Finish, "Finish (stops it when it runs)", "x"),
-                (Do::GoToTicket, "Its ticket", "\\"),
-            ];
-            if mr_of(state, target).is_some() {
-                list.push((Do::OpenMr, "Its merge request", "O"));
-                list.push((Do::CopyMrLink, "Copy its merge request's link", "y"));
-            }
-            list
-        }
+        Target::Session { .. } => vec![
+            (Do::Open, "Open in the Claude view", "⏎"),
+            (Do::Finish, "Finish (stops it when it runs)", "x"),
+        ],
         Target::Other { pid } => {
             let background = state
                 .other_sessions
@@ -1162,6 +1175,38 @@ fn in_view(state: &State) -> Vec<Target> {
     targets
 }
 
+/// The ticket an entry is, or belongs to: a merge request's, a thread's or
+/// job's merge request's, a session's (also through its merge request).
+fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
+    let of_key = |key: &IssueKey| {
+        if key.0.contains('!') {
+            state.ticket_of(&MrId(key.0.clone())).cloned()
+        } else {
+            Some(key.clone())
+        }
+    };
+    match target {
+        Target::Ticket { key }
+        | Target::Ignored {
+            target: Ignorable::Ticket(key),
+        } => Some(key.clone()),
+        Target::Mr { id }
+        | Target::Thread { mr: id, .. }
+        | Target::Job { mr: id, .. }
+        | Target::Ignored {
+            target: Ignorable::Mr(id),
+        } => state.ticket_of(id).cloned(),
+        Target::Session { id } => of_key(&state.sessions.get(id)?.key),
+        Target::Other { pid } => state
+            .other_sessions
+            .iter()
+            .find(|o| o.pid == *pid)?
+            .ticket
+            .clone(),
+        Target::Command { .. } | Target::Setting { .. } | Target::Create { .. } => None,
+    }
+}
+
 /// The merge request an entry is about, or belongs to: a ticket's first,
 /// a session's (or its ticket's first), a thread's or failed job's.
 fn mr_of(state: &State, target: &Target) -> Option<MrId> {
@@ -1182,10 +1227,13 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
             let other = state.other_sessions.iter().find(|o| o.pid == *pid)?;
             of_key(other.ticket.as_ref()?)
         }
-        Target::Command { .. }
-        | Target::Setting { .. }
-        | Target::Ignored { .. }
-        | Target::Create { .. } => None,
+        Target::Ignored {
+            target: Ignorable::Mr(id),
+        } => Some(id.clone()),
+        Target::Ignored {
+            target: Ignorable::Ticket(key),
+        } => of_key(key),
+        Target::Command { .. } | Target::Setting { .. } | Target::Create { .. } => None,
     }
 }
 
@@ -1208,6 +1256,36 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
     }
     state.modal = None;
     let mut cmds = vec![remember(state, target)];
+    if matches!(
+        what,
+        Do::GoToTicket | Do::CopyTicketLink | Do::CopyParentLink
+    ) {
+        let Some(key) = ticket_of(state, target) else {
+            state.notice = Some(Notice::info("No ticket is linked to this"));
+            return cmds;
+        };
+        cmds.extend(match what {
+            Do::GoToTicket => update::open_ticket(state, &key),
+            Do::CopyParentLink => state
+                .issue(&key)
+                .and_then(|issue| issue.parent.as_ref())
+                .map(|parent| Cmd::Copy {
+                    text: parent.url.clone(),
+                    what: format!("the link to {}", parent.key),
+                })
+                .into_iter()
+                .collect(),
+            _ => state
+                .ticket_url(&key)
+                .map(|text| Cmd::Copy {
+                    text,
+                    what: format!("the link to {key}"),
+                })
+                .into_iter()
+                .collect(),
+        });
+        return cmds;
+    }
     if matches!(what, Do::OpenMr | Do::CopyMrLink) {
         let Some(id) = mr_of(state, target) else {
             state.notice = Some(Notice::info("No merge request is linked to this"));
@@ -1348,10 +1426,6 @@ fn merge_request(state: &mut State, id: &MrId, what: Do) -> Vec<Cmd> {
     match what {
         Do::Browser => vec![Cmd::OpenUrl(mr.web_url.clone())],
         Do::CopyLink => vec![update::copy_mr_link(&mr)],
-        Do::GoToTicket => match ticket {
-            Some(key) => update::open_ticket(state, &key),
-            None => vec![],
-        },
         Do::Claude => {
             let task = claude_task::merge_request(state, &mr, None);
             launch::begin(state, task, Intent::Claude { resume: false })
@@ -1416,20 +1490,6 @@ fn session(state: &mut State, id: &str, what: Do) -> Vec<Cmd> {
             Some(session) => claude_view::finish(state, &session, Some(id)),
             None => vec![],
         },
-        Do::GoToTicket => {
-            let key = state.sessions.get(id).map(|s| s.key.clone());
-            let ticket = match key {
-                Some(key) if key.0.contains('!') => state.ticket_of(&MrId(key.0)).cloned(),
-                other => other,
-            };
-            match ticket {
-                Some(key) => update::open_ticket(state, &key),
-                None => {
-                    state.notice = Some(Notice::info("No ticket is linked to this session"));
-                    vec![]
-                }
-            }
-        }
         _ => claude_view::open(state, id),
     }
 }
@@ -1547,6 +1607,70 @@ mod tests {
                 .skip_while(|e| e.kind == Kind::Recent)
                 .all(|e| e.kind == Kind::Command)
         );
+    }
+
+    #[test]
+    fn every_entry_offers_the_links_of_its_ticket_and_merge_request() {
+        let mut state = state();
+        let mr = MrId::new("group/api", 4);
+        state
+            .sessions
+            .insert(crate::domain::session::tests::session(
+                "group/api!4",
+                "review",
+                None,
+                0,
+            ));
+        let has = |state: &State, target: &Target, what: Do| {
+            actions(state, target).iter().any(|(w, ..)| *w == what)
+        };
+        for target in [
+            Target::Mr { id: mr.clone() },
+            Target::Thread {
+                mr: mr.clone(),
+                index: 0,
+            },
+            Target::Job {
+                mr: mr.clone(),
+                index: 0,
+            },
+            Target::Session {
+                id: "review".into(),
+            },
+        ] {
+            assert!(has(&state, &target, Do::GoToTicket), "{target:?}");
+            assert!(has(&state, &target, Do::CopyTicketLink), "{target:?}");
+            if !matches!(target, Target::Mr { .. }) {
+                assert!(has(&state, &target, Do::CopyMrLink), "{target:?}");
+                assert!(has(&state, &target, Do::OpenMr), "{target:?}");
+            }
+        }
+        let ticket = Target::Ticket {
+            key: "KAN-1".into(),
+        };
+        assert!(has(&state, &ticket, Do::CopyLink));
+        assert!(has(&state, &ticket, Do::CopyMrLink));
+        assert!(
+            !has(&state, &ticket, Do::CopyTicketLink),
+            "its own is Copy link"
+        );
+        assert_eq!(
+            actions(&state, &ticket).last().map(|(w, ..)| *w),
+            Some(Do::Ignore),
+            "ignore stays last"
+        );
+
+        let cmds = run(
+            &mut state,
+            &Target::Session {
+                id: "review".into(),
+            },
+            Do::CopyTicketLink,
+        );
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::Copy { text, .. } if text == "https://example.atlassian.net/browse/KAN-1"
+        )));
     }
 
     #[test]

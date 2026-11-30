@@ -490,6 +490,21 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if action == Action::OpenMr && state.view != View::MergeRequests {
         return open_mr_in_view(state);
     }
+    if action == Action::CopyTicketLink {
+        let found = state
+            .ticket_in_view()
+            .and_then(|key| Some((state.ticket_url(&key)?, key)));
+        return match found {
+            Some((text, key)) => vec![Cmd::Copy {
+                text,
+                what: format!("the link to {key}"),
+            }],
+            None => {
+                state.notice = Some(Notice::info("No ticket here"));
+                vec![]
+            }
+        };
+    }
     if action == Action::CopyLink && state.focus() != Focus::Dashboard {
         return match state.mr_in_view() {
             Some(mr) => vec![copy_mr_link(mr)],
@@ -4401,8 +4416,21 @@ mod tests {
             "the dashboard"
         );
 
+        // Y copies the ticket's link, from the merge request too.
+        let ticket_copied = |cmds: Vec<Cmd>| match cmds.as_slice() {
+            [Cmd::Copy { text, .. }] => Some(text.clone()),
+            _ => None,
+        };
+        let ticket_url = Some("https://example.atlassian.net/browse/KAN-1".to_owned());
+        assert_eq!(ticket_copied(update(&mut state, key('Y'))), ticket_url);
+
         // O on the dashboard shows it in the Merge requests view.
         update(&mut state, key('O'));
+        assert_eq!(
+            ticket_copied(update(&mut state, key('Y'))),
+            ticket_url,
+            "Y in the Merge requests view"
+        );
         assert_eq!(state.view, View::MergeRequests);
         assert_eq!(state.gitlab.selected().unwrap().title, "Export invoices");
 

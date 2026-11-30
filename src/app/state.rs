@@ -1535,6 +1535,55 @@ impl State {
         }
     }
 
+    /// The ticket what has the keys is about, for `Y`: the one selected,
+    /// the selected merge request's, or the selected Claude session's.
+    pub fn ticket_in_view(&self) -> Option<IssueKey> {
+        self.ticket_for(self.focus())
+    }
+
+    fn ticket_for(&self, focus: Focus) -> Option<IssueKey> {
+        let of_key = |key: &IssueKey| {
+            if key.0.contains('!') {
+                self.ticket_of(&MrId(key.0.clone())).cloned()
+            } else {
+                Some(key.clone())
+            }
+        };
+        match focus {
+            Focus::Filter(view) => self.ticket_for(view.list_focus()),
+            Focus::Mr(_) => self.ticket_of(&self.gitlab.selected()?.id).cloned(),
+            Focus::Dashboard => match super::dashboard::selected(self)?.subject {
+                super::dashboard::Subject::Mr(id) => self.ticket_of(&id).cloned(),
+                super::dashboard::Subject::Ticket(key) => Some(key),
+            },
+            Focus::Board | Focus::Ticket(_) => self.selected_key().cloned(),
+            Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
+                use super::claude_view::{Row, cursor, rows};
+                let rows = rows(self, jiff::Timestamp::now());
+                match rows.get(cursor(self, &rows)?)? {
+                    Row::Session { session, .. } => of_key(&session.key),
+                    Row::Other(other) => other.ticket.clone(),
+                    Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
+                }
+            }
+            Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) => None,
+        }
+    }
+
+    /// A ticket's address in Jira: its own, or one made from another
+    /// ticket's for one Kanso has not loaded (an MR's ticket off the board).
+    pub fn ticket_url(&self, key: &IssueKey) -> Option<String> {
+        if let Some(issue) = self.issue(key) {
+            return Some(issue.url.clone());
+        }
+        let host = self
+            .issues
+            .values()
+            .find_map(|issue| issue.url.split_once("/browse/"))?
+            .0;
+        Some(format!("{host}/browse/{key}"))
+    }
+
     /// The merge request what has the keys is about, for `O` and `y`: the
     /// one selected, the one a selected thread or failed job belongs to,
     /// or the first of the selected ticket's or Claude session's ticket.
