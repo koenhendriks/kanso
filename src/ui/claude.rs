@@ -87,9 +87,6 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
     let open = state.claude_view.pane.session_id();
     let width = usize::from(area.width);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    if let Some(key) = &state.claude_view.item {
-        lines.push(Line::styled(format!("Sessions of {key}"), theme::bold()));
-    }
     let mut section = None;
     // The first line of the row to keep in view: the cursor's, or else
     // the open session's.
@@ -114,25 +111,21 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                     keep = lines.len();
                 }
                 let (dot, dot_style) = activity(state, session);
-                let label_style = if is_open {
-                    theme::bold().fg(theme::on_accent()).bg(theme::accent())
-                } else if selected {
-                    title_style(true)
+                let title = Line::from(vec![
+                    marker,
+                    Span::styled(format!("{dot} "), dot_style),
+                    Span::styled(label(session), title_style(selected)),
+                ]);
+                let doing = Line::styled(format!("    {}", session.doing()), theme::muted());
+                // The open session is a bar across the sidebar, so it
+                // stands out wherever the cursor is.
+                let (title, doing) = if is_open {
+                    (bar(title, width), bar(doing, width))
                 } else {
-                    theme::bold()
+                    (sections::fit(title, width), sections::fit(doing, width))
                 };
-                lines.push(sections::fit(
-                    Line::from(vec![
-                        marker,
-                        Span::styled(format!("{dot} "), dot_style),
-                        Span::styled(format!("{} ", label(session)), label_style),
-                    ]),
-                    width,
-                ));
-                lines.push(sections::fit(
-                    Line::styled(format!("    {}", session.doing()), theme::muted()),
-                    width,
-                ));
+                lines.push(title);
+                lines.push(doing);
             }
             Row::OthersTitle { count } | Row::FinishedTitle { count } => {
                 if selected {
@@ -170,6 +163,20 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
 }
 
+/// `line` on the accent color across the whole `width`, in bold.
+fn bar(line: Line<'static>, width: usize) -> Line<'static> {
+    let fitted = sections::fit(line, width);
+    let used: usize = fitted.spans.iter().map(|s| s.width()).sum();
+    let style = theme::bold().fg(theme::on_accent()).bg(theme::accent());
+    let mut spans: Vec<Span<'static>> = fitted
+        .spans
+        .into_iter()
+        .map(|span| Span::styled(span.content, style))
+        .collect();
+    spans.push(Span::styled(" ".repeat(width.saturating_sub(used)), style));
+    Line::from(spans)
+}
+
 fn activity(state: &State, session: &ClaudeSession) -> (&'static str, Style) {
     let current = theme::current();
     if session.finished_at.is_some() {
@@ -198,20 +205,11 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let now = Timestamp::now();
     let rows = claude_view::rows(state, now);
     let mut header = Vec::new();
-    if let Some(key) = &state.claude_view.item {
-        header.push(Line::from(vec![
-            Span::styled(format!("Sessions of {key}"), theme::bold()),
-            Span::styled("  esc shows all", theme::muted()),
-        ]));
-        header.push(Line::default());
-    }
     if rows.is_empty() {
-        let text = if state.claude_view.item.is_some() {
-            "No running or recent sessions for it."
-        } else {
-            "No Claude sessions yet. c on a ticket, merge request, review thread or failed job starts one, and it shows here."
-        };
-        header.push(Line::styled(text, theme::muted()));
+        header.push(Line::styled(
+            "No Claude sessions yet. c on a ticket, merge request, review thread or failed job starts one, and it shows here.",
+            theme::muted(),
+        ));
         frame.render_widget(
             Paragraph::new(header).wrap(ratatui::widgets::Wrap { trim: false }),
             area,

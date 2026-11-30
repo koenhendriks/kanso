@@ -79,18 +79,10 @@ impl Row<'_> {
 /// start, then the finished ones, latest finished first; the last two
 /// only their title while folded.
 pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
-    let item = state.claude_view.item.as_ref();
-    let keys = item.map(|key| item_keys(state, key));
     let mut running = Vec::new();
     let mut recent = Vec::new();
     let mut finished = Vec::new();
     for session in state.sessions.iter() {
-        if keys
-            .as_ref()
-            .is_some_and(|keys| !keys.contains(&session.key))
-        {
-            continue;
-        }
         if session.finished_at.is_some() {
             finished.push(session);
         } else if state.session_running(session) {
@@ -123,7 +115,7 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
         }))
         .collect();
     let others = state.claude_view.others;
-    if item.is_none() && others != Others::Hidden && !state.other_sessions.is_empty() {
+    if others != Others::Hidden && !state.other_sessions.is_empty() {
         rows.push(Row::OthersTitle {
             count: state.other_sessions.len(),
         });
@@ -186,24 +178,42 @@ pub fn item_keys(state: &State, key: &IssueKey) -> Vec<IssueKey> {
     keys
 }
 
-/// `s` on an item: the Claude view with only its sessions.
+/// `s` on an item: the Claude view with every session listed and the
+/// cursor on the item's. Its latest session running on Kanso's tmux
+/// server opens beside the list; without one, a session that is open
+/// stays open. The list has the keys.
 pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
-    if !item_keys(state, &key)
+    let keys = item_keys(state, &key);
+    let mut sessions: Vec<&ClaudeSession> = state
+        .sessions
         .iter()
-        .any(|key| state.sessions.has(key))
-    {
+        .filter(|s| keys.contains(&s.key))
+        .collect();
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used_at));
+    let Some(latest) = sessions.first() else {
         state.notice = Some(Notice::info(format!(
             "{key} has no Claude sessions yet; c starts one"
         )));
         return vec![];
-    }
-    state.view = View::Claude;
-    state.claude_view.item = Some(key);
-    state.claude_view.selected = None;
-    state.claude_view.row = 0;
-    // A session that is open stays open beside them.
+    };
+    let latest = (*latest).clone();
+    let running = sessions
+        .iter()
+        .find(|s| s.finished_at.is_none() && s.in_kanso_tmux() && state.session_running(s))
+        .map(|s| s.session_id.clone());
+    let cmds = match running {
+        Some(id) => show_session(state, &id),
+        None => {
+            state.view = View::Claude;
+            state.claude_view.selected = Some(latest.session_id.clone());
+            if latest.finished_at.is_some() {
+                state.claude_view.finished_open = true;
+            }
+            vec![]
+        }
+    };
     state.claude_view.pane.focus(Side::Sidebar);
-    vec![]
+    cmds
 }
 
 /// Shows a session running on Kanso's tmux server in the view, beside the
@@ -356,9 +366,6 @@ fn close_session(state: &mut State) -> Vec<Cmd> {
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if action == Action::Quit {
         state.quit = true;
-        return vec![];
-    }
-    if action == Action::Back && state.claude_view.item.take().is_some() {
         return vec![];
     }
     // From the list beside an open session.
@@ -590,18 +597,10 @@ mod tests {
     #[test]
     fn running_sessions_come_first_then_the_last_two_weeks() {
         let now = Timestamp::now();
-        let mut state = state(now);
+        let state = state(now);
         let rows = rows(&state, now);
         assert_eq!(ids(&rows), ["job", "work", "ended"], "older ones drop off");
         assert_eq!(rows[2].section(), Section::Recent);
-
-        state.claude_view.item = Some("KAN-1".into());
-        assert_eq!(ids(&super::rows(&state, now)), ["work", "ended"]);
-        assert!(act(&mut state, Action::Back).is_empty());
-        assert_eq!(
-            state.claude_view.item, None,
-            "esc shows every session again"
-        );
     }
 
     #[test]
@@ -810,9 +809,6 @@ mod tests {
                 .is_some_and(|n| n.text.contains("/dev/pts/4"))
         );
 
-        state.claude_view.item = Some("KAN-1".into());
-        assert_eq!(ids(&rows(&state, now)), ["work", "ended"], "not one item's");
-        state.claude_view.item = None;
         state.claude_view.others = Others::Hidden;
         assert_eq!(ids(&rows(&state, now)), ["job", "work", "ended"]);
     }

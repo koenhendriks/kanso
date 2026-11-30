@@ -369,8 +369,6 @@ pub struct ClaudeView {
     pub selected: Option<String>,
     /// Its row, for when it is gone.
     pub row: usize,
-    /// Only this item's sessions (`s` on a ticket or merge request).
-    pub item: Option<IssueKey>,
     pub others: Others,
     /// The section of finished sessions is unfolded.
     pub finished_open: bool,

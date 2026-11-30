@@ -4732,23 +4732,26 @@ mod tests {
             gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
         );
         let now = Timestamp::now().as_second();
-        state.sessions.insert(session(
-            "group/api!4",
-            "review",
-            Some(PromptKind::Review),
-            now,
-        ));
+        let mut review = session("group/api!4", "review", Some(PromptKind::Review), now);
+        review.tmux_target = Some("review".into());
+        state.sessions.insert(review);
+        state.tmux_live.insert("review".into());
         state
             .sessions
             .insert(session("KAN-2", "other", Some(PromptKind::Ticket), now));
 
         assert_eq!(selected(&state), Some("KAN-1"));
-        update(&mut state, key('s'));
+        let cmds = update(&mut state, key('s'));
         assert_eq!(state.view, View::Claude);
-        assert_eq!(state.claude_view.item, Some("KAN-1".into()));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::Attach(id)] if id == "review"),
+            "its merge request's running session opens"
+        );
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
+        assert_eq!(state.claude_view.selected.as_deref(), Some("review"));
         let rows = claude_view::rows(&state, Timestamp::now());
         let ids: Vec<String> = rows.iter().map(claude_view::Row::id).collect();
-        assert_eq!(ids, ["review"], "its merge request's session, not KAN-2's");
+        assert_eq!(ids, ["review", "other"], "every session is listed");
 
         update(&mut state, alt('2'));
         update(&mut state, key('j'));

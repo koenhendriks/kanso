@@ -141,7 +141,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `u` / `b` | fold or unfold the Unassigned / Backlog lane |
 | `r` | refresh now |
 | `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists); it opens in the Claude view |
-| `s` | the Claude view with the sessions of the ticket (and its merge requests) or merge request |
+| `s` | the Claude view on the ticket's (or its merge requests') or the merge request's latest session, opened when it runs |
 | `C` | the same, with the prompt opened for editing first (`Ctrl-s` starts, `Esc` cancels) |
 | `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
@@ -197,7 +197,7 @@ Claude Code sessions you started yourself, in any terminal, are listed under "No
 
 `x` marks a session finished, in the list and in the sidebar. A running one asks first (`x` again) and is then stopped. Finished sessions are listed last, under "Finished", folded to a title like the sessions Kanso did not start, the latest finished first; they no longer count as "Claude is done" on the Dashboard, and `c` on their ticket or merge request starts a new session instead of offering to continue them. Their conversation is kept: `Enter` on a finished session continues it and takes it out of Finished, and `x` on one takes it out without starting it.
 
-`s` on a ticket, a merge request or a Dashboard item opens the Claude view with only that item's sessions; a ticket's include those of its merge requests, and its `Enter` menu lists them too. `Esc` shows every session again, `\` opens the session's ticket. Cards with a session show `◆`, highlighted while one runs.
+`s` on a ticket, a merge request or a Dashboard item opens its latest running session in the Claude view, with every session listed beside it and the cursor there; without one running, the cursor goes to its latest session. A ticket's sessions include those of its merge requests, and its `Enter` menu has the same. The open session is a highlighted bar in the sidebar, wherever the cursor is. `\` opens the session's ticket. Cards with a session show `◆`, highlighted while one runs.
 
 `kanso context PROJ-123` prints the context document Claude gets.
 

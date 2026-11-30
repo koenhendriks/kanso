@@ -158,7 +158,6 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("⏎/c", "open"),
             ("x", "finish"),
             ("\\", "ticket"),
-            ("esc", "all sessions"),
             ("[/]", "views"),
             ("q", "quit"),
             ("?", "help"),
