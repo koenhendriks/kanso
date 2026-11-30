@@ -4747,7 +4747,11 @@ mod tests {
             matches!(cmds.as_slice(), [Cmd::Attach(id)] if id == "review"),
             "its merge request's running session opens"
         );
-        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
+        assert_eq!(
+            state.focus(),
+            Focus::Claude(ClaudeFocus::Session),
+            "Claude has the keys"
+        );
         assert_eq!(state.claude_view.selected.as_deref(), Some("review"));
         let rows = claude_view::rows(&state, Timestamp::now());
         let ids: Vec<String> = rows.iter().map(claude_view::Row::id).collect();

@@ -180,8 +180,8 @@ pub fn item_keys(state: &State, key: &IssueKey) -> Vec<IssueKey> {
 
 /// `s` on an item: the Claude view with every session listed and the
 /// cursor on the item's. Its latest session running on Kanso's tmux
-/// server opens beside the list; without one, a session that is open
-/// stays open. The list has the keys.
+/// server opens beside the list with the keys; without one, the list has
+/// them, and a session that is open stays open.
 pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
     let keys = item_keys(state, &key);
     let mut sessions: Vec<&ClaudeSession> = state
@@ -201,7 +201,8 @@ pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
         .iter()
         .find(|s| s.finished_at.is_none() && s.in_kanso_tmux() && state.session_running(s))
         .map(|s| s.session_id.clone());
-    let cmds = match running {
+    match running {
+        // Claude gets the keys.
         Some(id) => show_session(state, &id),
         None => {
             state.view = View::Claude;
@@ -209,11 +210,10 @@ pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
             if latest.finished_at.is_some() {
                 state.claude_view.finished_open = true;
             }
+            state.claude_view.pane.focus(Side::Sidebar);
             vec![]
         }
-    };
-    state.claude_view.pane.focus(Side::Sidebar);
-    cmds
+    }
 }
 
 /// Shows a session running on Kanso's tmux server in the view, beside the

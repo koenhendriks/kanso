@@ -197,7 +197,7 @@ Claude Code sessions you started yourself, in any terminal, are listed under "No
 
 `x` marks a session finished, in the list and in the sidebar. A running one asks first (`x` again) and is then stopped. Finished sessions are listed last, under "Finished", folded to a title like the sessions Kanso did not start, the latest finished first; they no longer count as "Claude is done" on the Dashboard, and `c` on their ticket or merge request starts a new session instead of offering to continue them. Their conversation is kept: `Enter` on a finished session continues it and takes it out of Finished, and `x` on one takes it out without starting it.
 
-`s` on a ticket, a merge request or a Dashboard item opens its latest running session in the Claude view, with every session listed beside it and the cursor there; without one running, the cursor goes to its latest session. A ticket's sessions include those of its merge requests, and its `Enter` menu has the same. The open session is a highlighted bar in the sidebar, wherever the cursor is. `\` opens the session's ticket. Cards with a session show `◆`, highlighted while one runs.
+`s` on a ticket, a merge request or a Dashboard item opens its latest running session in the Claude view, with the keys going to Claude and every session listed beside it; without one running, the list has the keys and the cursor goes to its latest session. A ticket's sessions include those of its merge requests, and its `Enter` menu has the same. The open session is a highlighted bar in the sidebar, wherever the cursor is. `\` opens the session's ticket. Cards with a session show `◆`, highlighted while one runs.
 
 `kanso context PROJ-123` prints the context document Claude gets.
 
