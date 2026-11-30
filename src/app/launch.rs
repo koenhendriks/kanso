@@ -8,7 +8,7 @@ use super::claude_task;
 use super::cmd::Cmd;
 use super::keymap::ModalAction;
 use super::msg::LaunchEvent;
-use super::state::{ClaudePane, LaunchProgress, Modal, Notice, State, TextField, View};
+use super::state::{ClaudePane, LaunchProgress, Modal, Notice, Side, State, TextField, View};
 use super::textarea::TextArea;
 use crate::claude::Intent;
 use crate::claude::task::{Subject, Task};
@@ -354,6 +354,7 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
             state.claude_view.selected = Some(session.session_id.clone());
             state.claude_view.pane = ClaudePane::Opening {
                 session_id: session.session_id.clone(),
+                side: Side::Session,
             };
             vec![Cmd::SaveSession(session), Cmd::StartClaude(spec)]
         }
@@ -395,9 +396,10 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
                     vec![]
                 }
             };
-            // Unless the user went elsewhere while it started.
+            // The view says it is starting, unless the user went elsewhere
+            // meanwhile; now there is something to show.
             if state.claude_view.pane.session_id() == Some(&session_id) {
-                cmds.extend(super::claude_view::show_session(state, &session_id));
+                cmds.push(Cmd::Attach(session_id));
             }
             cmds
         }
@@ -586,7 +588,7 @@ mod tests {
 
     #[test]
     fn claude_starts_on_kansos_tmux_and_shows_in_the_claude_view() {
-        use crate::app::state::{ClaudePane, View};
+        use crate::app::state::{ClaudePane, Side, View};
 
         let spec = LaunchSpec {
             key: "KAN-1".into(),
@@ -613,7 +615,8 @@ mod tests {
         assert_eq!(
             state.claude_view.pane,
             ClaudePane::Opening {
-                session_id: "uuid".into()
+                session_id: "uuid".into(),
+                side: Side::Session,
             },
             "it says it is starting"
         );

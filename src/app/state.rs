@@ -353,9 +353,12 @@ pub enum Focus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaudeFocus {
+    /// No session open: the list fills the view.
     List,
-    /// A session is shown, or being opened: keys go to Claude, except
-    /// Alt+number and Ctrl-].
+    /// A session is open beside the list, and the list has the keys.
+    Sidebar,
+    /// A session is open, or opening, and has the keys: they go to Claude,
+    /// except Alt+number and Ctrl-].
     Session,
 }
 
@@ -387,19 +390,34 @@ pub enum Others {
 pub enum ClaudePane {
     #[default]
     List,
-    /// Waiting for its tmux client to start.
-    Opening { session_id: String },
+    /// Waiting for its tmux client to start; the list is beside it.
+    Opening { session_id: String, side: Side },
     Shown {
         session_id: String,
         screen: crate::term::embed::Screen,
+        side: Side,
     },
+}
+
+/// Which half of the Claude view has the keys while a session is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Session,
+    Sidebar,
 }
 
 impl ClaudePane {
     pub fn session_id(&self) -> Option<&str> {
         match self {
             Self::List => None,
-            Self::Opening { session_id } | Self::Shown { session_id, .. } => Some(session_id),
+            Self::Opening { session_id, .. } | Self::Shown { session_id, .. } => Some(session_id),
+        }
+    }
+
+    /// The same session, its half `side` having the keys.
+    pub fn focus(&mut self, to: Side) {
+        if let Self::Opening { side, .. } | Self::Shown { side, .. } = self {
+            *side = to;
         }
     }
 }
@@ -1384,6 +1402,14 @@ impl State {
             (View::MergeRequests, _) => Focus::Mr(self.gitlab.pane),
             (View::Claude, _) => Focus::Claude(match self.claude_view.pane {
                 ClaudePane::List => ClaudeFocus::List,
+                ClaudePane::Opening {
+                    side: Side::Sidebar,
+                    ..
+                }
+                | ClaudePane::Shown {
+                    side: Side::Sidebar,
+                    ..
+                } => ClaudeFocus::Sidebar,
                 ClaudePane::Opening { .. } | ClaudePane::Shown { .. } => ClaudeFocus::Session,
             }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),

@@ -1,0 +1,14 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 10)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+" Running                 │Welcome to Claude Code                                                    "
+" ▸ ○ review api!6        │                                                                          "
+"     reviewing the merge │> fix the export                                                          "
+"   ● KAN-1               │                                                                          "
+"     working on the tick │                                                                          "
+"                         │                                                                          "
+"                         │                                                                          "
+" j/k move  ⏎ open  ctrl-]/l back to Claude  esc close it  \ ticket  [/] views   synced 14 Nov 22:13 "

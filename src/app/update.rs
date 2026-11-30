@@ -113,6 +113,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if state.focus() == Focus::Claude(ClaudeFocus::Session) && !alt_number {
                 return claude_view::key(state, key);
             }
+            if state.focus() == Focus::Claude(ClaudeFocus::Sidebar)
+                && claude_view::is_switch_key(key)
+            {
+                return claude_view::focus_session(state);
+            }
             if thread::open(state).is_some()
                 && let Some(action) = state.keymap.thread_action(key)
             {

@@ -8,7 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::TermEvent;
-use super::state::{ClaudePane, Notice, Others, State, View};
+use super::state::{ClaudePane, Notice, Others, Side, State, View};
 use crate::domain::{ClaudeSession, IssueKey, MrId, OtherSession};
 use crate::term::keys;
 
@@ -173,24 +173,41 @@ pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
     state.claude_view.item = Some(key);
     state.claude_view.selected = None;
     state.claude_view.row = 0;
-    leave_session(state)
+    // A session that is open stays open beside them.
+    state.claude_view.pane.focus(Side::Sidebar);
+    vec![]
 }
 
-/// Shows a session running on Kanso's tmux server in the view.
+/// Shows a session running on Kanso's tmux server in the view, beside the
+/// list, with the keys going to it.
 pub fn show_session(state: &mut State, session_id: &str) -> Vec<Cmd> {
     state.view = View::Claude;
     state.claude_view.selected = Some(session_id.to_owned());
-    if let ClaudePane::Shown {
-        session_id: shown, ..
-    } = &state.claude_view.pane
-        && shown == session_id
-    {
+    if state.claude_view.pane.session_id() == Some(session_id) {
+        state.claude_view.pane.focus(Side::Session);
         return vec![];
     }
     state.claude_view.pane = ClaudePane::Opening {
         session_id: session_id.to_owned(),
+        side: Side::Session,
     };
     vec![Cmd::Attach(session_id.to_owned())]
+}
+
+/// Ctrl-] goes from the open session to the list beside it and back.
+/// It sends 0x1d, which crossterm reads as Ctrl-5 unless the terminal
+/// reports keys in full.
+pub fn is_switch_key(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
+}
+
+/// The keys to the open session again, from the list beside it.
+pub fn focus_session(state: &mut State) -> Vec<Cmd> {
+    if let Some(id) = state.claude_view.pane.session_id() {
+        state.claude_view.selected = Some(id.to_owned());
+    }
+    state.claude_view.pane.focus(Side::Session);
+    vec![]
 }
 
 /// `⏎`, or the dashboard's "Claude is done": the session shown, wherever
@@ -216,6 +233,7 @@ pub fn open(state: &mut State, session_id: &str) -> Vec<Cmd> {
             state.claude_view.selected = Some(session_id.to_owned());
             state.claude_view.pane = ClaudePane::Opening {
                 session_id: session_id.to_owned(),
+                side: Side::Session,
             };
             vec![Cmd::ResumeClaude(Box::new(session))]
         }
@@ -243,8 +261,8 @@ pub fn processes(state: &mut State, found: Vec<OtherSession>) {
     }
 }
 
-/// Back to the list; the session keeps running.
-fn leave_session(state: &mut State) -> Vec<Cmd> {
+/// The list over the whole view again; the session keeps running.
+fn close_session(state: &mut State) -> Vec<Cmd> {
     if state.claude_view.pane == ClaudePane::List {
         return vec![];
     }
@@ -259,6 +277,12 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if action == Action::Back && state.claude_view.item.take().is_some() {
         return vec![];
+    }
+    // From the list beside an open session.
+    match action {
+        Action::Back => return close_session(state),
+        Action::Right => return focus_session(state),
+        _ => {}
     }
     let now = Timestamp::now();
     let rows = rows(state, now);
@@ -325,14 +349,12 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     vec![]
 }
 
-/// Keys while a session is shown: all of them go to Claude, except
-/// Ctrl-] (back to the list) and Alt+number (handled by the caller).
+/// Keys while a session has them: all go to Claude, except Ctrl-] (to the
+/// list beside it) and Alt+number (handled by the caller).
 pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
-    // Ctrl-] sends 0x1d, which crossterm reads as Ctrl-5 unless the
-    // terminal reports keys in full.
-    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
-    {
-        return leave_session(state);
+    if is_switch_key(key) {
+        state.claude_view.pane.focus(Side::Sidebar);
+        return vec![];
     }
     match &state.claude_view.pane {
         ClaudePane::Shown { screen, .. } => {
@@ -363,8 +385,13 @@ pub fn event(state: &mut State, event: TermEvent) -> Vec<Cmd> {
             match &state.claude_view.pane {
                 ClaudePane::Opening {
                     session_id: opening,
+                    side,
                 } if *opening == session_id => {
-                    state.claude_view.pane = ClaudePane::Shown { session_id, screen };
+                    state.claude_view.pane = ClaudePane::Shown {
+                        session_id,
+                        screen,
+                        side: *side,
+                    };
                     state.dirty = true;
                 }
                 // Something else was asked for meanwhile.
@@ -493,10 +520,7 @@ mod tests {
     #[test]
     fn a_shown_session_gets_every_key_but_ctrl_bracket_and_alt_number() {
         let mut state = state(Timestamp::now());
-        state.claude_view.pane = ClaudePane::Shown {
-            session_id: "job".into(),
-            screen: Screen::new((80, 24)),
-        };
+        state.claude_view.pane = shown("job");
         let cmds = update(&mut state, press(KeyCode::Char('q'), KeyModifiers::NONE));
         assert!(matches!(cmds.as_slice(), [Cmd::TermInput(bytes)] if bytes == b"q"));
         assert!(!state.quit, "q is Claude's");
@@ -515,7 +539,52 @@ mod tests {
         );
 
         // How crossterm reads the byte Ctrl-] sends.
-        let cmds = update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+        let ctrl_bracket = || press(KeyCode::Char('5'), KeyModifiers::CONTROL);
+        assert!(
+            update(&mut state, ctrl_bracket()).is_empty(),
+            "still attached"
+        );
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
+        update(&mut state, ctrl_bracket());
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+    }
+
+    fn shown(session_id: &str) -> ClaudePane {
+        ClaudePane::Shown {
+            session_id: session_id.into(),
+            screen: Screen::new((80, 24)),
+            side: Side::Session,
+        }
+    }
+
+    #[test]
+    fn the_list_beside_an_open_session_opens_another_or_closes_it() {
+        let mut state = state(Timestamp::now());
+        state.claude_view.pane = shown("job");
+        state.claude_view.selected = Some("job".into());
+        update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+
+        update(&mut state, press(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(state.claude_view.selected.as_deref(), Some("work"));
+        assert_eq!(
+            state.claude_view.pane.session_id(),
+            Some("job"),
+            "moving does not switch sessions"
+        );
+        let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(cmds.as_slice(), [Cmd::Attach(id)] if id == "work"));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+
+        state.claude_view.pane = shown("work");
+        update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+        assert!(
+            update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE)).is_empty(),
+            "the open one only gets the keys back"
+        );
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+
+        update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+        let cmds = update(&mut state, press(KeyCode::Esc, KeyModifiers::NONE));
         assert!(matches!(cmds.as_slice(), [Cmd::Detach]));
         assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::List));
     }
@@ -582,10 +651,7 @@ mod tests {
     #[test]
     fn claude_ending_brings_back_the_list() {
         let mut state = state(Timestamp::now());
-        state.claude_view.pane = ClaudePane::Shown {
-            session_id: "job".into(),
-            screen: Screen::new((80, 24)),
-        };
+        state.claude_view.pane = shown("job");
         update(
             &mut state,
             Msg::Terminal(TermEvent::Closed {

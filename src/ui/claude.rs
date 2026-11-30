@@ -8,34 +8,183 @@ use tui_term::widget::PseudoTerminal;
 
 use super::{sections, statusbar, theme, thread, titlebar};
 use crate::app::claude_view::{self, Row, Section};
-use crate::app::state::{ClaudePane, Others, State};
+use crate::app::state::{ClaudePane, Others, Side, State};
 use crate::claude::transcript::Activity;
 use crate::domain::ClaudeSession;
 
-/// Columns and rows a shown session gets: the whole view between the
-/// title bar and the status bar.
+/// Width of the session list beside an open session.
+fn sidebar_width(width: u16) -> u16 {
+    (width / 4).clamp(24, 40).min(width / 2)
+}
+
+/// The sidebar, the line between it and the session, and the session.
+fn split(area: Rect) -> [Rect; 3] {
+    Layout::horizontal([
+        Constraint::Length(sidebar_width(area.width)),
+        Constraint::Length(1),
+        Constraint::Min(1),
+    ])
+    .areas(area)
+}
+
+/// Columns and rows a shown session gets: the view between the title bar
+/// and the status bar, right of the session list.
 pub fn terminal_size(screen: Size) -> (u16, u16) {
     let rows = screen
         .height
         .saturating_sub(titlebar::HEIGHT + statusbar::HEIGHT)
         .max(1);
-    (screen.width.max(1), rows)
+    let [_, _, session] = split(Rect::new(0, 0, screen.width, rows));
+    (session.width.max(1), rows)
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
+    let (session, side) = match &state.claude_view.pane {
+        ClaudePane::List => return render_list(frame, area, state),
+        ClaudePane::Opening { side, .. } | ClaudePane::Shown { side, .. } => {
+            let [sidebar, line, session] = split(area);
+            let on_list = *side == Side::Sidebar;
+            render_sidebar(frame, sidebar, state, on_list);
+            let style = if on_list {
+                Style::new().fg(theme::accent())
+            } else {
+                theme::border()
+            };
+            let rule = vec![Line::styled("│", style); usize::from(line.height)];
+            frame.render_widget(Paragraph::new(rule), line);
+            (session, *side)
+        }
+    };
     match &state.claude_view.pane {
         ClaudePane::Shown { screen, .. } => {
             let parser = screen.lock();
-            frame.render_widget(PseudoTerminal::new(parser.screen()), area);
+            let mut terminal = PseudoTerminal::new(parser.screen());
+            // Claude's cursor only shows while the keys go to it.
+            if side == Side::Sidebar {
+                let mut cursor = tui_term::widget::Cursor::default();
+                cursor.hide();
+                terminal = terminal.cursor(cursor);
+            }
+            frame.render_widget(terminal, session);
         }
-        ClaudePane::Opening { session_id } => {
+        ClaudePane::Opening { session_id, .. } => {
             let label = state
                 .sessions
                 .get(session_id)
                 .map_or("Claude", |s| s.label.as_str());
-            message(frame, area, &format!("Starting Claude for {label}…"));
+            message(frame, session, &format!("Starting Claude for {label}…"));
         }
-        ClaudePane::List => render_list(frame, area, state),
+        ClaudePane::List => {}
+    }
+}
+
+/// The sessions, narrow, beside the open one, which stands out; the
+/// cursor shows while the list has the keys.
+fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
+    let area = area.inner(Margin::new(1, 0));
+    let rows = claude_view::rows(state, Timestamp::now());
+    let cursor = claude_view::cursor(state, &rows).filter(|_| focused);
+    let open = state.claude_view.pane.session_id();
+    let width = usize::from(area.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if let Some(key) = &state.claude_view.item {
+        lines.push(Line::styled(format!("Sessions of {key}"), theme::bold()));
+    }
+    let mut section = None;
+    // The first line of the row to keep in view: the cursor's, or else
+    // the open session's.
+    let mut keep = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if section != Some(row.section()) {
+            section = Some(row.section());
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(row.section().title(), theme::muted()));
+        }
+        let selected = cursor == Some(index);
+        let marker = Span::styled(
+            if selected { "▸ " } else { "  " },
+            theme::bold().fg(theme::accent()),
+        );
+        match row {
+            Row::Session { session, .. } => {
+                let is_open = open == Some(session.session_id.as_str());
+                if selected || (cursor.is_none() && is_open) {
+                    keep = lines.len();
+                }
+                let (dot, dot_style) = activity(state, session);
+                let label_style = if is_open {
+                    theme::bold().fg(theme::on_accent()).bg(theme::accent())
+                } else if selected {
+                    title_style(true)
+                } else {
+                    theme::bold()
+                };
+                lines.push(sections::fit(
+                    Line::from(vec![
+                        marker,
+                        Span::styled(format!("{dot} "), dot_style),
+                        Span::styled(format!("{} ", label(session)), label_style),
+                    ]),
+                    width,
+                ));
+                lines.push(sections::fit(
+                    Line::styled(format!("    {}", session.doing()), theme::muted()),
+                    width,
+                ));
+            }
+            Row::OthersTitle { count } => {
+                if selected {
+                    keep = lines.len();
+                }
+                let fold = if state.claude_view.others == Others::Open {
+                    "▾"
+                } else {
+                    "▸"
+                };
+                lines.push(Line::from(vec![
+                    marker,
+                    Span::styled(format!("{fold} {count} elsewhere"), title_style(selected)),
+                ]));
+            }
+            Row::Other(other) => {
+                if selected {
+                    keep = lines.len();
+                }
+                let name = other
+                    .ticket
+                    .as_ref()
+                    .map_or_else(|| other.cwd.display().to_string(), |key| key.0.clone());
+                lines.push(sections::fit(
+                    Line::from(vec![marker, Span::styled(name, title_style(selected))]),
+                    width,
+                ));
+            }
+        }
+    }
+    let height = usize::from(area.height);
+    let offset = (keep + 3).saturating_sub(height);
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+}
+
+fn activity(state: &State, session: &ClaudeSession) -> (&'static str, Style) {
+    let current = theme::current();
+    match (
+        state.session_running(session),
+        state.claude.get(&session.session_id),
+    ) {
+        (true, Some(Activity::Waiting { .. })) => ("○", Style::new().fg(current.green)),
+        (true, _) => ("●", Style::new().fg(theme::accent())),
+        (false, _) => ("·", theme::muted()),
+    }
+}
+
+fn label(session: &ClaudeSession) -> String {
+    if session.label.is_empty() {
+        session.key.0.clone()
+    } else {
+        session.label.clone()
     }
 }
 

@@ -287,15 +287,24 @@ mod tests {
         state.view = View::Claude;
         assert_snapshot!("claude_view_list", render(&state, 100, 10));
 
-        let screen = Screen::new((100, 7));
+        let size = claude::terminal_size(ratatui::layout::Size::new(100, 10));
+        let screen = Screen::new(size);
         screen
             .lock()
             .process(b"Welcome to Claude Code\r\n\r\n> fix the export\r\n");
         state.claude_view.pane = ClaudePane::Shown {
             session_id: "work".into(),
             screen,
+            side: crate::app::state::Side::Session,
         };
         assert_snapshot!("claude_view_session", render(&state, 100, 10));
+
+        state
+            .claude_view
+            .pane
+            .focus(crate::app::state::Side::Sidebar);
+        state.claude_view.selected = Some("review".into());
+        assert_snapshot!("claude_view_sidebar", render(&state, 100, 10));
     }
 
     #[test]

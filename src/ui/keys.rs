@@ -167,6 +167,16 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("alt+1..5", "views"),
             ("", "other keys go to Claude"),
         ],
+        Focus::Claude(ClaudeFocus::Sidebar) => &[
+            ("j/k", "move"),
+            ("⏎", "open"),
+            ("ctrl-]/l", "back to Claude"),
+            ("esc", "close it"),
+            ("\\", "ticket"),
+            ("[/]", "views"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
         Focus::Settings(SettingsFocus::Ignored) => &[
             ("", "type to search"),
             ("↑/↓", "move"),
@@ -227,7 +237,9 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
             | SettingsFocus::Ignored,
         )
         | Focus::Claude(ClaudeFocus::Session) => None,
-        Focus::Claude(ClaudeFocus::List) => Some((View::Claude, Mode::Board)),
+        Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
+            Some((View::Claude, Mode::Board))
+        }
         Focus::Dashboard => Some((View::Dashboard, Mode::Board)),
         Focus::Board => Some((View::Board, Mode::Board)),
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
