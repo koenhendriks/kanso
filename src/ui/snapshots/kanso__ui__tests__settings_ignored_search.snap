@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 16)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                             Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"                                                                ╭ Ignored ───────────────────────────────────╮"
+" ╭ Prompts ───────────────────────────────────────────────────╮ │                                            │"
+" │   Ticket                 prompts/ticket.md                 │ │ csv                                        │"
+" │   Review                 prompts/mr-review.md              │ │                                            │"
+" │   My merge request       prompts/mr-feedback.md            │ │ ▸ KAN-1  Allow exporting invoices as CSV   │"
+" │   Thread on mine         prompts/thread-feedback.md        │ │   ticket, ignored 14 Nov 22:13             │"
+" │   Thread to review       prompts/thread-review.md          │ │                                            │"
+" │   Failed job             prompts/failed-job.md             │ │                                            │"
+" ╰────────────────────────────────────────────────────────────╯ │                                            │"
+"                                                                │                                            │"
+" ╭ Ignored ───────────────────────────────────────────────────╮ │                                            │"
+" │ ▸ Ignored items          2 items                           │ │                                            │"
+" ╰────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────╯"
+" type to search  ↑/↓ move  ⏎ unignore  esc back                                           synced 14 Nov 22:13 "

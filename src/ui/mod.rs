@@ -250,10 +250,43 @@ mod tests {
         use crate::app::state::{Loadable, SettingsRow};
         let mut state = settings_state();
         if let Loadable::Ready(settings) = &mut state.settings {
-            settings.cursor = SettingsRow::COUNT - 2;
+            settings.cursor = SettingsRow::COUNT - 3;
             settings.test = None;
         }
         assert_snapshot!(render(&state, 110, 16));
+    }
+
+    #[test]
+    fn settings_list_the_ignored_items_and_search_them() {
+        use crate::app::state::{Loadable, SettingsPane, SettingsRow, TextField};
+        use crate::domain::ignored::{Ignored, Target};
+        let mut state = settings_state();
+        let at = |second: i64| Timestamp::from_second(1_700_000_000 + second).unwrap();
+        state.set_ignored(Ignored {
+            target: Target::Ticket("KAN-1".into()),
+            label: "KAN-1".into(),
+            title: "Allow exporting invoices as CSV".into(),
+            at: at(0),
+        });
+        state.set_ignored(Ignored {
+            target: Target::Mr(crate::domain::MrId::new("group/api", 6)),
+            label: "api!6".into(),
+            title: "Add logging".into(),
+            at: at(60),
+        });
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.cursor = SettingsRow::COUNT - 1;
+            settings.test = None;
+        }
+        assert_snapshot!("settings_ignored_preview", render(&state, 110, 16));
+
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.pane = SettingsPane::Ignored {
+                query: TextField(tui_input::Input::new("csv".into())),
+                cursor: 0,
+            };
+        }
+        assert_snapshot!("settings_ignored_search", render(&state, 110, 16));
     }
 
     #[test]

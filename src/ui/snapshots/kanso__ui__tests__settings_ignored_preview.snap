@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 16)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                             Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+"                                                                ╭ Ignored ───────────────────────────────────╮"
+" ╭ Prompts ───────────────────────────────────────────────────╮ │                                            │"
+" │   Ticket                 prompts/ticket.md                 │ │ Set aside with i: kept off the dashboard,  │"
+" │   Review                 prompts/mr-review.md              │ │ the board and the merge requests. ⏎        │"
+" │   My merge request       prompts/mr-feedback.md            │ │ searches them and brings one back.         │"
+" │   Thread on mine         prompts/thread-feedback.md        │ │                                            │"
+" │   Thread to review       prompts/thread-review.md          │ │   api!6  Add logging                       │"
+" │   Failed job             prompts/failed-job.md             │ │   merge request, ignored 14 Nov 22:14      │"
+" ╰────────────────────────────────────────────────────────────╯ │   KAN-1  Allow exporting invoices as CSV   │"
+"                                                                │   ticket, ignored 14 Nov 22:13             │"
+" ╭ Ignored ───────────────────────────────────────────────────╮ │                                            │"
+" │ ▸ Ignored items          2 items                           │ │                                            │"
+" ╰────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────╯"
+" j/k move  ⏎ change  x default  s save  t test  u discard  q quit  ? help                 synced 14 Nov 22:13 "

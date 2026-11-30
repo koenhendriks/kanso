@@ -5,13 +5,15 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::domain::ignored::{Ignored, Target};
 use crate::domain::{BoardLayout, ClaudeSession, Issue, Me, Sprint};
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
 /// Bump when the cached JSON shapes change incompatibly. Cache tables are
-/// dropped and refetched rather than migrated. The `sessions` table is not a
-/// cache (it maps tickets to Claude conversations) and is never dropped.
+/// dropped and refetched rather than migrated. The `sessions` and `ignored`
+/// tables are not caches (they hold what the user set up) and are never
+/// dropped.
 const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +95,10 @@ impl Store {
                  CREATE TABLE IF NOT EXISTS notified (
                      id TEXT PRIMARY KEY,
                      at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS ignored (
+                     id TEXT PRIMARY KEY,
+                     json TEXT NOT NULL
                  );",
             )?;
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -293,6 +299,55 @@ impl Store {
     }
 }
 
+impl Store {
+    pub async fn load_ignored(&self) -> Result<Vec<Ignored>, StoreError> {
+        let rows = self
+            .conn
+            .call(|conn| {
+                let mut stmt = conn.prepare("SELECT json FROM ignored")?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, StoreError>(rows)
+            })
+            .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|json| match serde_json::from_str(json) {
+                Ok(ignored) => Some(ignored),
+                Err(err) => {
+                    tracing::warn!(%err, "skipping unreadable ignored row");
+                    None
+                }
+            })
+            .collect())
+    }
+
+    pub async fn save_ignored(&self, ignored: Ignored) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO ignored (id, json) VALUES (?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+                    params![ignored.target.id(), serde_json::to_string(&ignored)?],
+                )?;
+                Ok::<_, StoreError>(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_ignored(&self, target: Target) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| {
+                conn.execute("DELETE FROM ignored WHERE id = ?1", params![target.id()])?;
+                Ok::<_, StoreError>(())
+            })
+            .await?;
+        Ok(())
+    }
+}
+
 fn kv_get<T: DeserializeOwned>(
     conn: &rusqlite::Connection,
     key: &str,
@@ -375,6 +430,36 @@ mod tests {
             .map(|i| i.key.0.as_str())
             .collect();
         assert_eq!(keys, ["A-3"]);
+    }
+
+    #[tokio::test]
+    async fn ignored_items_survive_a_schema_bump_and_can_be_removed() {
+        let store = Store::open_in_memory().await.unwrap();
+        let ignored = |target: Target| Ignored {
+            label: target.id(),
+            title: "Title".into(),
+            target,
+            at: Timestamp::UNIX_EPOCH,
+        };
+        let ticket = ignored(Target::Ticket("KAN-1".into()));
+        let mr_id = crate::domain::MrId::new("group/api", 4);
+        let mr = ignored(Target::Mr(mr_id.clone()));
+        store.save_ignored(ticket.clone()).await.unwrap();
+        store.save_ignored(mr.clone()).await.unwrap();
+        store.save_ignored(mr.clone()).await.unwrap();
+        store
+            .conn
+            .call(|conn| conn.pragma_update(None, "user_version", 0))
+            .await
+            .unwrap();
+        let store = Store::init(store.conn).await.unwrap();
+
+        let mut loaded = store.load_ignored().await.unwrap();
+        loaded.sort_by_key(|i| i.target.id());
+        assert_eq!(loaded, [mr, ticket.clone()]);
+
+        store.delete_ignored(Target::Mr(mr_id)).await.unwrap();
+        assert_eq!(store.load_ignored().await.unwrap(), [ticket]);
     }
 
     #[tokio::test]

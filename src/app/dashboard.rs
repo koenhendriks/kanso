@@ -14,6 +14,7 @@ use super::state::{DetailState, Notice, State};
 use crate::claude::Intent;
 use crate::claude::transcript::Activity;
 use crate::domain::filter::is_mine;
+use crate::domain::ignored::Target;
 use crate::domain::notify::{EventKind, Notification};
 use crate::domain::{IssueKey, MergeRequest, MrId, MrState, PipelineStatus, StatusCategory};
 
@@ -138,6 +139,15 @@ pub enum Subject {
     Mr(MrId),
 }
 
+impl Subject {
+    pub fn target(&self) -> Target {
+        match self {
+            Self::Ticket(key) => Target::Ticket(key.clone()),
+            Self::Mr(id) => Target::Mr(id.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub reason: Reason,
@@ -164,6 +174,7 @@ pub fn items(state: &State) -> Vec<Item> {
     items.extend(my_merge_requests(state));
     items.extend(reviews(state));
     items.extend(tickets(state));
+    items.retain(|item| !state.is_ignored(&item.subject.target()));
     items
 }
 
@@ -449,6 +460,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Top => go(state, 0),
         Action::Bottom => go(state, last),
         Action::Open => return open(state, &items[row]),
+        Action::Ignore => return super::ignore::ignore(state, items[row].subject.target()),
         Action::OpenInBrowser => {
             let url = match &items[row].subject {
                 Subject::Mr(id) => state.gitlab.get(id).map(|mr| mr.web_url.clone()),

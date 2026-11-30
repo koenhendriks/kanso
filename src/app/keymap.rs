@@ -64,6 +64,9 @@ pub enum Action {
     Test,
     /// Settings: drop the unsaved changes.
     Discard,
+    /// `i`: keep a ticket or merge request off the lists until Settings
+    /// brings it back.
+    Ignore,
 }
 
 impl Action {
@@ -112,6 +115,7 @@ impl Action {
         ("save", Action::Save),
         ("test", Action::Test),
         ("discard", Action::Discard),
+        ("ignore", Action::Ignore),
     ];
 }
 
@@ -345,6 +349,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('p') => Some(GroupByProject),
+            KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('?') => Some(Help),
@@ -390,6 +395,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('\\') => Some(GoToTicket),
             KeyCode::Char('d') => Some(JumpDescription),
             KeyCode::Char('t') => Some(JumpThreads),
+            KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('a') => Some(Chat),
@@ -436,6 +442,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('S') => Some(ToggleTeam),
             KeyCode::Char('u') => Some(ToggleUnassigned),
             KeyCode::Char('b') => Some(ToggleBacklog),
+            KeyCode::Char('i') => Some(Ignore),
             _ => None,
         },
         Mode::Detail => match key.code {

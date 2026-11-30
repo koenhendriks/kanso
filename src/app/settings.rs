@@ -12,6 +12,7 @@ use super::state::{
 };
 use super::textarea::TextArea;
 use crate::config::settings::{FIELDS, HIDDEN, Kind};
+use crate::domain::ignored::Target;
 
 /// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
 const PAGE: usize = 10;
@@ -61,6 +62,12 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Open => match settings.row() {
             SettingsRow::Field(_) => return change(settings),
             SettingsRow::Prompt(kind) => return vec![Cmd::ReadPrompt(kind)],
+            SettingsRow::Ignored => {
+                settings.pane = SettingsPane::Ignored {
+                    query: TextField::default(),
+                    cursor: 0,
+                };
+            }
         },
         // A prompt starts over from Kanso's own, which is only written once saved.
         Action::Reset => match settings.row() {
@@ -71,6 +78,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                     editor: TextArea::new(kind.default_text().trim_end()),
                 };
             }
+            SettingsRow::Ignored => {}
         },
         Action::Discard => {
             if !settings.changes.is_empty() {
@@ -147,9 +155,12 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         settings.pane = SettingsPane::List;
         return vec![];
     }
+    if matches!(settings.pane, SettingsPane::Ignored { .. }) {
+        return ignored_key(state, key);
+    }
     let index = settings.cursor;
     match &mut settings.pane {
-        SettingsPane::List => {}
+        SettingsPane::List | SettingsPane::Ignored { .. } => {}
         SettingsPane::Prompt { kind, editor } => {
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
@@ -228,6 +239,64 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
+/// Keys in the ignored items: typing searches, the arrows move and `⏎`
+/// brings the selected one back.
+fn ignored_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(SettingsView {
+        pane: SettingsPane::Ignored { query, cursor },
+        ..
+    }) = &state.settings
+    else {
+        return vec![];
+    };
+    let (text, row) = (query.0.value().to_owned(), *cursor);
+    let matching: Vec<Target> = state
+        .ignored_matching(&text)
+        .into_iter()
+        .map(|ignored| ignored.target.clone())
+        .collect();
+    let mut cmds = vec![];
+    let row = match key.code {
+        KeyCode::Down | KeyCode::Tab => row + 1,
+        KeyCode::Up | KeyCode::BackTab => row.saturating_sub(1),
+        KeyCode::Enter => match matching.get(row) {
+            Some(target) => {
+                cmds = super::ignore::unignore(state, target.clone());
+                row
+            }
+            None => row,
+        },
+        _ => {
+            if let Loadable::Ready(SettingsView {
+                pane: SettingsPane::Ignored { query, .. },
+                ..
+            }) = &mut state.settings
+                && let Some(request) = crate::ui::input::request(key)
+            {
+                query.0.handle(request);
+            }
+            0
+        }
+    };
+    // The query or the list changed: stay within what still matches.
+    let text = match &state.settings {
+        Loadable::Ready(SettingsView {
+            pane: SettingsPane::Ignored { query, .. },
+            ..
+        }) => query.0.value().to_owned(),
+        _ => return cmds,
+    };
+    let count = state.ignored_matching(&text).len();
+    if let Loadable::Ready(SettingsView {
+        pane: SettingsPane::Ignored { cursor, .. },
+        ..
+    }) = &mut state.settings
+    {
+        *cursor = row.min(count.saturating_sub(1));
+    }
+    cmds
+}
+
 pub fn paste(state: &mut State, text: &str) {
     if state.view != View::Settings {
         return;
@@ -236,6 +305,10 @@ pub fn paste(state: &mut State, text: &str) {
         match &mut settings.pane {
             SettingsPane::Editing(input) => crate::ui::input::paste(&mut input.0, text),
             SettingsPane::Prompt { editor, .. } => editor.insert_str(text),
+            SettingsPane::Ignored { query, cursor } => {
+                crate::ui::input::paste(&mut query.0, text);
+                *cursor = 0;
+            }
             SettingsPane::List | SettingsPane::Boards { .. } => {}
         }
     }

@@ -2,6 +2,7 @@ mod chat;
 pub(crate) mod claude_task;
 pub mod cmd;
 pub mod dashboard;
+mod ignore;
 pub mod keymap;
 mod launch;
 mod menu;
@@ -91,6 +92,12 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
             }
             Ok(None) => {}
             Err(err) => tracing::warn!(%err, "ignoring unreadable cache"),
+        }
+        match store.load_ignored().await {
+            Ok(list) => list
+                .into_iter()
+                .for_each(|ignored| state.set_ignored(ignored)),
+            Err(err) => tracing::warn!(%err, "could not load ignored items"),
         }
         match store.load_sessions().await {
             Ok(sessions) => {

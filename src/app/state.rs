@@ -11,6 +11,7 @@ use crate::claude::prompt::PromptKind;
 use crate::claude::task::Task;
 use crate::config::RepoConfig;
 use crate::domain::filter::{TextFilter, is_mine};
+use crate::domain::ignored::{Ignored, Target};
 use crate::domain::link::link;
 use crate::domain::markdown::{ImageRef, images_in};
 use crate::domain::mr::{FailedJob, ReviewThread};
@@ -57,6 +58,7 @@ pub enum MenuAction {
     TakeIntoSprint,
     CopyLink,
     CopyParentLink,
+    Ignore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -371,24 +373,29 @@ pub enum SettingsFocus {
     Boards,
     /// Editing a prompt file: keys go to the editor.
     Prompt,
+    /// Searching the ignored items: keys go to the search field.
+    Ignored,
 }
 
 /// A row of the settings screen: a config field (index into
-/// `config::settings::FIELDS`), then the prompt files.
+/// `config::settings::FIELDS`), then the prompt files, then the row that
+/// opens the ignored items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRow {
     Field(usize),
     Prompt(PromptKind),
+    Ignored,
 }
 
 impl SettingsRow {
-    pub const COUNT: usize = crate::config::settings::FIELDS.len() + PromptKind::ALL.len();
+    pub const COUNT: usize = crate::config::settings::FIELDS.len() + PromptKind::ALL.len() + 1;
 
     pub fn at(index: usize) -> Self {
         let fields = crate::config::settings::FIELDS.len();
         match index.checked_sub(fields) {
             None => Self::Field(index),
-            Some(prompt) => Self::Prompt(PromptKind::ALL[prompt.min(PromptKind::ALL.len() - 1)]),
+            Some(prompt) if prompt < PromptKind::ALL.len() => Self::Prompt(PromptKind::ALL[prompt]),
+            Some(_) => Self::Ignored,
         }
     }
 }
@@ -469,6 +476,12 @@ pub enum SettingsPane {
         kind: PromptKind,
         editor: TextArea,
     },
+    /// The ignored items matching `query`, newest first; `cursor` is a row
+    /// of that filtered list.
+    Ignored {
+        query: TextField,
+        cursor: usize,
+    },
 }
 
 impl SettingsPane {
@@ -478,6 +491,7 @@ impl SettingsPane {
             Self::Editing(_) => SettingsFocus::Editing,
             Self::Boards { .. } => SettingsFocus::Boards,
             Self::Prompt { .. } => SettingsFocus::Prompt,
+            Self::Ignored { .. } => SettingsFocus::Ignored,
         }
     }
 }
@@ -573,6 +587,8 @@ pub struct GitlabState {
     /// theirs, or written by someone with a teammate's name. Kept up to
     /// date with the links (`State::relink`).
     pub team: HashSet<MrId>,
+    /// Set aside with `i`: left out of every list here and of the dashboard.
+    pub ignored: BTreeMap<MrId, Ignored>,
 }
 
 impl GitlabState {
@@ -839,7 +855,8 @@ impl GitlabState {
     /// merge request as review-requested after I approve it, so approval
     /// is what separates the last two.
     pub fn my_lists(&self) -> [Vec<&MergeRequest>; 3] {
-        let open = |mr: &&MergeRequest| mr.state == MrState::Opened;
+        let open =
+            |mr: &&MergeRequest| mr.state == MrState::Opened && !self.ignored.contains_key(&mr.id);
         let approved_by_me = |mr: &MergeRequest| {
             self.me
                 .as_ref()
@@ -872,6 +889,7 @@ impl GitlabState {
             .filter_map(|id| self.mrs.get(id))
             .filter(|mr| {
                 mr.state == MrState::Opened
+                    && !self.ignored.contains_key(&mr.id)
                     && !mr.draft
                     && !mr.partial
                     && !mr.approved
@@ -894,7 +912,11 @@ impl GitlabState {
             .collect();
         let team = self.team_needing_approval(&listed);
         let mut sections = Vec::new();
-        let mut merged: Vec<&MergeRequest> = self.merged.iter().collect();
+        let mut merged: Vec<&MergeRequest> = self
+            .merged
+            .iter()
+            .filter(|mr| !self.ignored.contains_key(&mr.id))
+            .collect();
         merged.sort_by_key(|mr| std::cmp::Reverse(mr.merged_at));
         if let Some((id, key)) = &self.pinned
             && !listed
@@ -1220,6 +1242,8 @@ pub struct State {
     pub dashboard: DashboardView,
     /// What the Claude sessions running in tmux are doing, by ticket.
     pub claude: HashMap<IssueKey, crate::claude::transcript::Activity>,
+    /// Tickets set aside with `i`; the merge requests are in `GitlabState`.
+    pub ignored_tickets: BTreeMap<IssueKey, Ignored>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -1265,6 +1289,7 @@ impl State {
             keymap: Default::default(),
             dashboard: DashboardView::default(),
             claude: HashMap::new(),
+            ignored_tickets: BTreeMap::new(),
             spinner: 0,
             dirty: true,
             quit: false,
@@ -1381,6 +1406,63 @@ impl State {
             team
         };
         candidates.into_iter().max_by_key(|s| s.id)
+    }
+
+    /// Everything set aside with `i`, the most recent first.
+    pub fn ignored(&self) -> Vec<&Ignored> {
+        let mut all: Vec<&Ignored> = self
+            .ignored_tickets
+            .values()
+            .chain(self.gitlab.ignored.values())
+            .collect();
+        all.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.label.cmp(&b.label)));
+        all
+    }
+
+    pub fn ignored_matching(&self, query: &str) -> Vec<&Ignored> {
+        self.ignored()
+            .into_iter()
+            .filter(|ignored| ignored.matches(query))
+            .collect()
+    }
+
+    pub fn is_ignored(&self, target: &Target) -> bool {
+        match target {
+            Target::Ticket(key) => self.ignored_tickets.contains_key(key),
+            Target::Mr(id) => self.gitlab.ignored.contains_key(id),
+        }
+    }
+
+    /// Takes it off the board and the merge request lists, keeping their
+    /// cursors on the same item where it is still there.
+    pub fn set_ignored(&mut self, ignored: Ignored) {
+        self.change_ignored(&ignored.target.clone(), Some(ignored));
+    }
+
+    pub fn unignore(&mut self, target: &Target) -> Option<Ignored> {
+        self.change_ignored(target, None)
+    }
+
+    fn change_ignored(&mut self, target: &Target, ignored: Option<Ignored>) -> Option<Ignored> {
+        match target {
+            Target::Ticket(key) => {
+                let before = match ignored {
+                    Some(ignored) => self.ignored_tickets.insert(key.clone(), ignored),
+                    None => self.ignored_tickets.remove(key),
+                };
+                self.rebuild_board();
+                before
+            }
+            Target::Mr(id) => {
+                let selection = self.gitlab.selection();
+                let before = match ignored {
+                    Some(ignored) => self.gitlab.ignored.insert(id.clone(), ignored),
+                    None => self.gitlab.ignored.remove(id),
+                };
+                self.gitlab.reselect(selection);
+                before
+            }
+        }
     }
 
     pub fn in_backlog(&self, key: &IssueKey) -> bool {
@@ -1683,12 +1765,13 @@ impl State {
                     .map(|issue| &issue.key)
                     .collect()
             });
-        let group =
-            |keep: &dyn Fn(&Issue) -> bool| {
-                layout.group(self.issues.values().filter(|i| {
-                    keep(i) && matching.as_ref().is_none_or(|keys| keys.contains(&i.key))
-                }))
-            };
+        let group = |keep: &dyn Fn(&Issue) -> bool| {
+            layout.group(self.issues.values().filter(|i| {
+                keep(i)
+                    && !self.ignored_tickets.contains_key(&i.key)
+                    && matching.as_ref().is_none_or(|keys| keys.contains(&i.key))
+            }))
+        };
         let lane = |kind, id: &str, title: &str, collapsed| Lane {
             kind,
             id: id.to_owned(),

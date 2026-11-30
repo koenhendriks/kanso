@@ -84,6 +84,8 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
         )),
     }
 
+    items.push(item("Ignore", Some('i'), MenuAction::Ignore, false));
+
     state.modal = Some(Modal::Actions(ActionMenu {
         key: key.clone(),
         items,
@@ -257,6 +259,9 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             }],
             None => vec![],
         },
+        MenuAction::Ignore => {
+            super::ignore::ignore(state, crate::domain::ignored::Target::Ticket(key))
+        }
         MenuAction::MoveTo => vec![],
     }
 }
@@ -777,7 +782,8 @@ mod tests {
                 "Start Claude",
                 "Worktree",
                 "Open in Jira",
-                "Copy link"
+                "Copy link",
+                "Ignore"
             ]
         );
 

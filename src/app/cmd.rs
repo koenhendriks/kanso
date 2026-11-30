@@ -16,6 +16,7 @@ use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig, settings};
 use crate::domain::ClaudeSession;
+use crate::domain::ignored::{Ignored, Target};
 use crate::domain::notify::Notification;
 use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
@@ -61,6 +62,9 @@ pub enum Cmd {
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
     SaveLanePrefs(LanePrefs),
+    /// Remembers an item set aside with `i`, or forgets it again.
+    Ignore(Box<Ignored>),
+    Unignore(Target),
     SaveGitlab {
         snapshot: Box<GitlabSnapshot>,
         at: Timestamp,
@@ -634,6 +638,29 @@ impl Executor {
                 tokio::spawn(async move {
                     if let Err(err) = store.save_lane_prefs(prefs).await {
                         tracing::warn!(%err, "could not save lane preferences");
+                    }
+                });
+            }
+            Cmd::Ignore(ignored) => {
+                tracing::info!(item = %ignored.target.id(), "ignored");
+                let Some(store) = self.store.clone() else {
+                    tracing::warn!("no cache database: the ignored item is forgotten on restart");
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_ignored(*ignored).await {
+                        tracing::warn!(%err, "could not save an ignored item");
+                    }
+                });
+            }
+            Cmd::Unignore(target) => {
+                tracing::info!(item = %target.id(), "unignored");
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.delete_ignored(target).await {
+                        tracing::warn!(%err, "could not forget an ignored item");
                     }
                 });
             }

@@ -32,7 +32,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             let [list, side] =
                 Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
                     .areas(area);
-            render_list(frame, list, settings);
+            render_list(frame, list, settings, state.ignored().len());
             side
         } else {
             area
@@ -51,17 +51,18 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     } else {
         Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
     };
-    render_list(frame, list, settings);
+    render_list(frame, list, settings, state.ignored().len());
     match (&settings.pane, settings.row()) {
         (SettingsPane::Boards { boards, cursor }, _) => {
             render_boards(frame, side, boards, *cursor, state.spinner);
         }
+        (_, SettingsRow::Ignored) => render_ignored(frame, side, state, &settings.pane),
         (_, SettingsRow::Prompt(kind)) => render_prompt_side(frame, side, kind),
         (_, SettingsRow::Field(index)) => render_side(frame, side, settings, index, state.spinner),
     }
 }
 
-fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
+fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: usize) {
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
     let mut boxes: Vec<sections::Section> = Vec::new();
     // The section holding the cursor, and its line there.
@@ -125,6 +126,33 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView) {
         title: "Prompts".to_owned(),
         count: None,
         lines: prompts,
+        active: false,
+    });
+    let selected = settings.row() == SettingsRow::Ignored;
+    if selected {
+        cursor_at = Some((boxes.len(), 0));
+    }
+    let (marker, label_style) = if selected {
+        (" ▸ ", theme::bold().fg(theme::accent()))
+    } else {
+        ("   ", Style::new())
+    };
+    let count = match ignored {
+        0 => Span::styled("none", theme::muted()),
+        1 => Span::raw("1 item"),
+        n => Span::raw(format!("{n} items")),
+    };
+    boxes.push(sections::Section {
+        title: "Ignored".to_owned(),
+        count: None,
+        lines: vec![Line::from(vec![
+            Span::styled(marker, theme::bold().fg(theme::accent())),
+            Span::styled(
+                format!("{:<width$}", "Ignored items", width = LABEL - 3),
+                label_style,
+            ),
+            count,
+        ])],
         active: false,
     });
     if let Some((at, _)) = cursor_at {
@@ -222,6 +250,103 @@ fn render_prompt_side(frame: &mut Frame, area: Rect, kind: PromptKind) {
         ),
     ];
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The ignored items beside the list: a preview while the cursor is on
+/// their row, searched and brought back once `⏎` opened them.
+fn render_ignored(frame: &mut Frame, area: Rect, state: &State, pane: &SettingsPane) {
+    let open = match pane {
+        SettingsPane::Ignored { query, cursor } => Some((&query.0, *cursor)),
+        _ => None,
+    };
+    let border = if open.is_some() {
+        theme::selected_border()
+    } else {
+        theme::border()
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(Span::styled(" Ignored ", theme::bold()));
+    let mut inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 1));
+    frame.render_widget(block, area);
+
+    let query = open.map_or("", |(query, _)| query.value());
+    let matching = state.ignored_matching(query);
+    let mut lines: Vec<Line> = Vec::new();
+    match open {
+        Some((field, _)) => {
+            let [search, rest] =
+                Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(inner);
+            input::render(
+                frame,
+                Rect {
+                    height: 1,
+                    ..search
+                },
+                field,
+                true,
+                false,
+                "type to search",
+            );
+            inner = rest;
+        }
+        None => {
+            let enter = if super::glyphs::ascii() {
+                "enter"
+            } else {
+                "⏎"
+            };
+            lines.push(Line::styled(
+                format!(
+                    "Set aside with i: kept off the dashboard, the board and the merge requests. {enter} searches them and brings one back."
+                ),
+                theme::muted(),
+            ));
+            lines.push(Line::default());
+        }
+    }
+    if matching.is_empty() {
+        let text = if state.ignored().is_empty() {
+            "Nothing is ignored."
+        } else {
+            "Nothing matches."
+        };
+        lines.push(Line::styled(text, theme::muted()));
+    }
+    // The selected item's lines, to keep them in view.
+    let mut selected_lines = 0..0;
+    for (row, ignored) in matching.iter().enumerate() {
+        let selected = open.is_some_and(|(_, cursor)| cursor == row);
+        if selected {
+            selected_lines = lines.len()..lines.len() + 2;
+        }
+        let style = if selected {
+            theme::bold().fg(theme::accent())
+        } else {
+            theme::bold()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▸ " } else { "  " }, style),
+            Span::styled(ignored.label.clone(), style),
+            Span::raw(format!("  {}", ignored.title)),
+        ]));
+        lines.push(Line::styled(
+            format!(
+                "  {}, ignored {}",
+                ignored.target.kind(),
+                super::thread::format_time(ignored.at)
+            ),
+            theme::muted(),
+        ));
+    }
+    let offset = super::thread::scroll_to(&lines, selected_lines, inner);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((offset, 0)),
+        inner,
+    );
 }
 
 fn render_side(

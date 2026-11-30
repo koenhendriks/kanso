@@ -1,5 +1,6 @@
 pub mod board;
 pub mod filter;
+pub mod ignored;
 pub mod issue;
 pub mod link;
 pub mod markdown;

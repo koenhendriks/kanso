@@ -31,6 +31,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("c/C", "claude"),
             ("o", "browser"),
             ("p", "by project"),
+            ("i", "ignore"),
             ("[/]", "views"),
             ("r", "refresh"),
             ("q", "quit"),
@@ -49,6 +50,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("P", "per person"),
             ("S", "team/all"),
             ("u/b", "fold"),
+            ("i", "ignore"),
             ("r", "refresh"),
             ("q", "quit"),
             ("?", "help"),
@@ -101,6 +103,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("\\", "ticket"),
             ("p", "by project"),
             ("o", "browser"),
+            ("i", "ignore"),
             ("r", "refresh"),
             ("q", "quit"),
             ("?", "help"),
@@ -114,6 +117,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("t", "threads"),
             ("\\", "ticket"),
             ("o", "browser"),
+            ("i", "ignore"),
             ("h", "back"),
             ("?", "help"),
         ],
@@ -141,6 +145,12 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("⏎", "pick"),
             ("e", "type the id"),
             ("esc", "cancel"),
+        ],
+        Focus::Settings(SettingsFocus::Ignored) => &[
+            ("", "type to search"),
+            ("↑/↓", "move"),
+            ("⏎", "unignore"),
+            ("esc", "back"),
         ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),
@@ -189,9 +199,12 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
         Focus::Filter
         | Focus::Ticket(TicketPane::Chat)
         | Focus::Mr(MrPane::Chat)
-        | Focus::Settings(SettingsFocus::Editing | SettingsFocus::Boards | SettingsFocus::Prompt) => {
-            None
-        }
+        | Focus::Settings(
+            SettingsFocus::Editing
+            | SettingsFocus::Boards
+            | SettingsFocus::Prompt
+            | SettingsFocus::Ignored,
+        ) => None,
         Focus::Dashboard => Some((View::Dashboard, Mode::Board)),
         Focus::Board => Some((View::Board, Mode::Board)),
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),

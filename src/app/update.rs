@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::chat;
 use super::cmd::Cmd;
 use super::dashboard;
+use super::ignore;
 use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
@@ -18,10 +19,11 @@ use super::state::{
 use super::thread;
 use crate::claude::Intent;
 use crate::domain::Scope;
+use crate::domain::ignored::Target;
 use crate::domain::link::ticket_keys;
 use crate::domain::mr::ReviewThread;
 use crate::domain::notify;
-use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
+use crate::domain::{Issue, IssueKey, MergeRequest, MrId, MrState};
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
@@ -89,7 +91,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(
                 state.focus(),
                 Focus::Settings(
-                    SettingsFocus::Editing | SettingsFocus::Boards | SettingsFocus::Prompt
+                    SettingsFocus::Editing
+                        | SettingsFocus::Boards
+                        | SettingsFocus::Prompt
+                        | SettingsFocus::Ignored
                 )
             ) {
                 return settings::key(state, key);
@@ -500,6 +505,12 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         }
         (Mode::Board, Action::Menu) => return menu::open(state, false),
+        (Mode::Board, Action::Ignore) => {
+            return match state.selected_issue().map(|issue| issue.key.clone()) {
+                Some(key) => ignore::ignore(state, Target::Ticket(key)),
+                None => vec![],
+            };
+        }
         (Mode::Board, Action::MoveMenu) => return menu::open(state, true),
         (Mode::Board, Action::StepLeft) => return menu::step(state, Direction::Previous),
         (Mode::Board, Action::StepRight) => return menu::step(state, Direction::Next),
@@ -669,6 +680,12 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
                 .selected()
                 .map(|mr| vec![Cmd::OpenUrl(mr.web_url.clone())])
                 .unwrap_or_default();
+        }
+        Action::Ignore => {
+            return match state.gitlab.selected().map(|mr| mr.id.clone()) {
+                Some(id) => ignore::ignore(state, Target::Mr(id)),
+                None => vec![],
+            };
         }
         _ => {}
     }
@@ -1292,7 +1309,14 @@ fn gitlab_event(state: &mut State, event: GitlabEvent) -> Vec<Cmd> {
             state.armed.gitlab = true;
             let mut cmds = vec![Cmd::SaveGitlab { snapshot, at }];
             if let (Some(before), Some(me)) = (before, &state.gitlab.me) {
-                let changes = notify::gitlab_changes(&before, &state.gitlab.mrs, &me.username);
+                let after: HashMap<MrId, MergeRequest> = state
+                    .gitlab
+                    .mrs
+                    .iter()
+                    .filter(|(id, _)| !state.gitlab.ignored.contains_key(id))
+                    .map(|(id, mr)| (id.clone(), mr.clone()))
+                    .collect();
+                let changes = notify::gitlab_changes(&before, &after, &me.username);
                 if !changes.is_empty() {
                     cmds.push(Cmd::Notify(changes));
                 }
@@ -1417,7 +1441,15 @@ fn sync(state: &mut State, event: SyncEvent) -> Vec<Cmd> {
             state.apply_snapshot((*snapshot).clone());
             state.armed.jira = true;
             let changes = match (before, &state.me) {
-                (Some(before), Some(me)) => notify::jira_changes(&before, &state.issues, me, &own),
+                (Some(before), Some(me)) => {
+                    let after: HashMap<IssueKey, Issue> = state
+                        .issues
+                        .iter()
+                        .filter(|(key, _)| !state.ignored_tickets.contains_key(key))
+                        .map(|(key, issue)| (key.clone(), issue.clone()))
+                        .collect();
+                    notify::jira_changes(&before, &after, me, &own)
+                }
                 _ => vec![],
             };
             // A ticket opened from outside the board stays open meanwhile.
@@ -4432,8 +4464,14 @@ mod tests {
         update(&mut state, key('G'));
         assert_eq!(
             settings(&state).row(),
+            SettingsRow::Ignored,
+            "the ignored items come last"
+        );
+        update(&mut state, key('k'));
+        assert_eq!(
+            settings(&state).row(),
             SettingsRow::Prompt(PromptKind::FailedJob),
-            "the prompts come last"
+            "the prompts before them"
         );
         update(&mut state, key('k'));
         let cmds = update(&mut state, press(KeyCode::Enter));
@@ -4548,5 +4586,88 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn i_keeps_a_ticket_and_a_merge_request_off_every_list() {
+        use crate::domain::ignored::Target;
+        use crate::domain::link::tests::mr;
+        use crate::domain::{MrId, PipelineStatus};
+
+        let mut state = kan_board();
+        let mut red = mr(4, "KAN-2-export", "Export");
+        red.pipeline = Some(PipelineStatus::Failed);
+        update(&mut state, gitlab_snapshot(vec![red]));
+        let id = MrId::new("group/api", 4);
+
+        update(&mut state, alt('1'));
+        assert_eq!(dashboard::entries(&state).len(), 1, "the failed pipeline");
+        let cmds = update(&mut state, key('i'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Ignore(ignored)] if ignored.target == Target::Mr(id.clone())
+                && ignored.label == "api!4"
+                && ignored.title == "Export"
+        ));
+        assert!(dashboard::entries(&state).is_empty());
+        assert!(state.gitlab.rows().iter().all(|mr| mr.id != id));
+        assert_eq!(
+            state.linked_mrs(&"KAN-2".into()).len(),
+            1,
+            "its ticket still knows it"
+        );
+
+        update(&mut state, alt('2'));
+        assert_eq!(selected(&state), Some("KAN-1"));
+        let cmds = update(&mut state, key('i'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Ignore(ignored)] if ignored.target == Target::Ticket("KAN-1".into())
+        ));
+        assert_eq!(selected(&state), Some("KAN-2"), "the cursor stays in place");
+        assert!(!state.select(&"KAN-1".into()), "off the board");
+        assert_eq!(state.ignored().len(), 2);
+    }
+
+    #[test]
+    fn settings_search_the_ignored_items_and_bring_one_back() {
+        use crate::app::state::{SettingsPane, SettingsRow};
+        use crate::domain::ignored::Target;
+
+        let mut state = settings_state();
+        ignore::ignore(&mut state, Target::Ticket("A-1".into()));
+        ignore::ignore(&mut state, Target::Ticket("A-2".into()));
+        assert!(!state.select(&"A-2".into()));
+
+        update(&mut state, key('G'));
+        assert_eq!(settings(&state).row(), SettingsRow::Ignored);
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Ignored));
+        for c in "a-2".chars() {
+            update(&mut state, key(c));
+        }
+        let SettingsPane::Ignored { query, cursor } = &settings(&state).pane else {
+            panic!("not searching");
+        };
+        assert_eq!((query.0.value(), *cursor), ("a-2", 0));
+        assert_eq!(state.ignored_matching("a-2").len(), 1);
+
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Unignore(Target::Ticket(key))] if key.0 == "A-2"
+        ));
+        assert!(state.select(&"A-2".into()), "back on the board");
+        assert!(state.is_ignored(&Target::Ticket("A-1".into())));
+        let SettingsPane::Ignored { cursor, .. } = &settings(&state).pane else {
+            panic!("still searching");
+        };
+        assert_eq!(
+            *cursor, 0,
+            "nothing matches now, the cursor stays at the top"
+        );
+
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
     }
 }
