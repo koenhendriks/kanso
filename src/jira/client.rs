@@ -4,7 +4,8 @@ use reqwest::{StatusCode, header};
 use secrecy::{ExposeSecret, SecretString};
 use serde::de::DeserializeOwned;
 
-use super::dto;
+use super::{adf, dto};
+use crate::domain::issue::NewIssue;
 
 const PAGE_SIZE: u32 = 100;
 /// Guards against a server that keeps handing out page tokens.
@@ -56,9 +57,10 @@ fn network_message(err: &reqwest::Error) -> &'static str {
 fn error_message(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let mut messages: Vec<String> = value
-        .get("errorMessages")?
-        .as_array()?
-        .iter()
+        .get("errorMessages")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
         .filter_map(|m| m.as_str().map(str::to_owned))
         .collect();
     if let Some(errors) = value.get("errors").and_then(|e| e.as_object()) {
@@ -113,11 +115,14 @@ impl JiraClient {
             .send()
             .await
             .map_err(JiraError::Network)?;
-        let bytes = Self::check(response, path)
-            .await?
-            .bytes()
-            .await
-            .map_err(JiraError::Network)?;
+        Self::decode(Self::check(response, path).await?, path).await
+    }
+
+    async fn decode<T: DeserializeOwned>(
+        response: reqwest::Response,
+        path: &str,
+    ) -> Result<T, JiraError> {
+        let bytes = response.bytes().await.map_err(JiraError::Network)?;
         serde_json::from_slice(&bytes).map_err(|source| JiraError::Decode {
             path: path.to_owned(),
             source,
@@ -130,6 +135,26 @@ impl JiraClient {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<(), JiraError> {
+        self.request(method, path, body).await.map(drop)
+    }
+
+    /// Like `send`, for writes whose answer Kanso needs.
+    #[allow(dead_code)]
+    async fn send_for<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T, JiraError> {
+        Self::decode(self.request(method, path, body).await?, path).await
+    }
+
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<reqwest::Response, JiraError> {
         let response = self
             .http
             .request(method, format!("{}{path}", self.host))
@@ -139,7 +164,51 @@ impl JiraClient {
             .send()
             .await
             .map_err(JiraError::Network)?;
-        Self::check(response, path).await.map(drop)
+        Self::check(response, path).await
+    }
+
+    /// Follows a list paged with `startAt` until its `total` is reached or a
+    /// page comes back empty; `items` takes a page apart into its entries and
+    /// that total.
+    #[allow(dead_code)]
+    async fn offset_pages<P: DeserializeOwned, T>(
+        &self,
+        path: &str,
+        items: impl Fn(P) -> (Vec<T>, Option<usize>),
+    ) -> Result<Vec<T>, JiraError> {
+        let page_size = PAGE_SIZE.to_string();
+        let mut all = Vec::new();
+        for _ in 0..MAX_PAGES {
+            // Advancing by what arrived rather than by the page size asked
+            // for keeps working when Jira caps pages lower.
+            let start = all.len().to_string();
+            let page: P = self
+                .get(
+                    path,
+                    &[
+                        ("startAt", start.as_str()),
+                        ("maxResults", page_size.as_str()),
+                    ],
+                )
+                .await?;
+            let (found, total) = items(page);
+            let short = found.len() < PAGE_SIZE as usize;
+            let empty = found.is_empty();
+            all.extend(found);
+            let done = match total {
+                Some(total) => all.len() >= total,
+                None => short,
+            };
+            if empty || done {
+                return Ok(all);
+            }
+        }
+        tracing::warn!(
+            path,
+            pages = MAX_PAGES,
+            "Jira list stopped at the page limit"
+        );
+        Ok(all)
     }
 
     async fn check(
@@ -222,6 +291,74 @@ impl JiraClient {
             &serde_json::json!({ "issues": [key] }),
         )
         .await
+    }
+
+    #[allow(dead_code)]
+    pub async fn issue_types(
+        &self,
+        project_key: &str,
+    ) -> Result<Vec<dto::CreateIssueType>, JiraError> {
+        self.offset_pages(
+            &format!("/rest/api/3/issue/createmeta/{project_key}/issuetypes"),
+            |page: dto::CreateMetaIssueTypes| (page.issue_types, page.total),
+        )
+        .await
+    }
+
+    /// Every field the create screen of this issue type has; see
+    /// `map::fields_to_fill` for the ones Kanso cannot fill.
+    #[allow(dead_code)]
+    pub async fn create_fields(
+        &self,
+        project_key: &str,
+        issue_type_id: &str,
+    ) -> Result<Vec<dto::CreateField>, JiraError> {
+        self.offset_pages(
+            &format!("/rest/api/3/issue/createmeta/{project_key}/issuetypes/{issue_type_id}"),
+            |page: dto::CreateMetaFields| {
+                let fields = if page.fields.is_empty() {
+                    page.results
+                } else {
+                    page.fields
+                };
+                (fields, page.total)
+            },
+        )
+        .await
+    }
+
+    /// Creates the ticket and returns its key.
+    #[allow(dead_code)]
+    pub async fn create_issue(&self, new: &NewIssue) -> Result<String, JiraError> {
+        let mut fields = serde_json::json!({
+            "project": { "key": new.project_key },
+            "issuetype": { "id": new.issue_type_id },
+            "summary": new.summary,
+        });
+        if let Some(md) = new
+            .description_md
+            .as_deref()
+            .filter(|md| !md.trim().is_empty())
+        {
+            fields["description"] = adf::from_markdown(md);
+        }
+        if let Some(account_id) = &new.assignee_account_id {
+            fields["assignee"] = serde_json::json!({ "accountId": account_id });
+        }
+        if !new.labels.is_empty() {
+            fields["labels"] = serde_json::json!(new.labels);
+        }
+        if let Some(parent) = &new.parent_key {
+            fields["parent"] = serde_json::json!({ "key": parent });
+        }
+        let created: dto::CreatedIssue = self
+            .send_for(
+                reqwest::Method::POST,
+                "/rest/api/3/issue",
+                &serde_json::json!({ "fields": fields }),
+            )
+            .await?;
+        Ok(created.key)
     }
 
     pub async fn myself(&self) -> Result<dto::User, JiraError> {
@@ -520,6 +657,162 @@ mod tests {
         client.transition("A-1", "21").await.unwrap();
         let err = client.transition("A-2", "21").await.unwrap_err();
         assert_eq!(err.to_string(), "Jira refused: Resolution is required.");
+    }
+
+    #[tokio::test]
+    async fn issue_types_follow_start_at_pages() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/createmeta/KAN/issuetypes"))
+            .and(query_param("startAt", "0"))
+            .and(query_param("maxResults", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issueTypes": [
+                    {"id": "10000", "name": "Epic", "subtask": false, "hierarchyLevel": 1},
+                    {"id": "10001", "name": "Story", "subtask": false, "hierarchyLevel": 0}
+                ],
+                "maxResults": 2, "startAt": 0, "total": 3
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/createmeta/KAN/issuetypes"))
+            .and(query_param("startAt", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issueTypes": [{"id": "10002", "name": "Bug", "subtask": false, "hierarchyLevel": 0}],
+                "maxResults": 2, "startAt": 2, "total": 3
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let types = client(&server).await.issue_types("KAN").await.unwrap();
+        let names: Vec<_> = types.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Epic", "Story", "Bug"]);
+    }
+
+    #[tokio::test]
+    async fn create_fields_read_fields_or_results() {
+        let field = |id: &str, name: &str| json!({"fieldId": id, "key": id, "name": name, "required": true, "hasDefaultValue": false, "operations": ["set"], "schema": {"type": "string"}});
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/createmeta/KAN/issuetypes/10001"))
+            .and(query_param("startAt", "0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "fields": [field("summary", "Summary"), field("customfield_10001", "Team")],
+                "maxResults": 100, "startAt": 0, "total": 2
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/issue/createmeta/KAN/issuetypes/10002"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [field("components", "Component/s")]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client(&server).await;
+        let story = client.create_fields("KAN", "10001").await.unwrap();
+        let ids: Vec<_> = story.iter().map(|f| f.field_id.as_str()).collect();
+        assert_eq!(ids, ["summary", "customfield_10001"]);
+        let bug = client.create_fields("KAN", "10002").await.unwrap();
+        assert_eq!(bug[0].name, "Component/s");
+    }
+
+    #[tokio::test]
+    async fn create_issue_posts_fields_and_returns_the_key() {
+        use wiremock::matchers::body_json;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue"))
+            .and(body_json(json!({"fields": {
+                "project": {"key": "KAN"},
+                "issuetype": {"id": "10001"},
+                "summary": "Export invoices",
+                "description": {"type": "doc", "version": 1, "content": [
+                    {"type": "paragraph", "content": [
+                        {"type": "text", "text": "As "},
+                        {"type": "text", "text": "csv", "marks": [{"type": "strong"}]}
+                    ]}
+                ]},
+                "assignee": {"accountId": "me-123"},
+                "labels": ["kanso", "export"],
+                "parent": {"key": "KAN-1"}
+            }})))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "id": "10050", "key": "KAN-42", "self": "https://example.atlassian.net/rest/api/3/issue/10050"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue"))
+            .and(body_json(json!({"fields": {
+                "project": {"key": "KAN"},
+                "issuetype": {"id": "10002"},
+                "summary": "Bare"
+            }})))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(json!({"id": "10051", "key": "KAN-43"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = client(&server).await;
+        let key = client
+            .create_issue(&NewIssue {
+                project_key: "KAN".into(),
+                issue_type_id: "10001".into(),
+                summary: "Export invoices".into(),
+                description_md: Some("As **csv**".into()),
+                assignee_account_id: Some("me-123".into()),
+                labels: vec!["kanso".into(), "export".into()],
+                parent_key: Some("KAN-1".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(key, "KAN-42");
+        let key = client
+            .create_issue(&NewIssue {
+                project_key: "KAN".into(),
+                issue_type_id: "10002".into(),
+                summary: "Bare".into(),
+                description_md: Some("  \n".into()),
+                ..NewIssue::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(key, "KAN-43");
+    }
+
+    #[tokio::test]
+    async fn create_issue_reports_what_jira_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/rest/api/3/issue"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "errors": {"customfield_10001": "Team is required.", "components": "Component/s is required."}
+            })))
+            .mount(&server)
+            .await;
+
+        let new = NewIssue {
+            project_key: "KAN".into(),
+            issue_type_id: "10001".into(),
+            summary: "s".into(),
+            ..NewIssue::default()
+        };
+        let err = client(&server).await.create_issue(&new).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Jira refused: Component/s is required.; Team is required."
+        );
     }
 
     #[tokio::test]

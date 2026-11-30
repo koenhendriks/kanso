@@ -2,6 +2,7 @@ use jiff::Timestamp;
 
 use super::{adf, dto};
 use crate::config::JiraConfig;
+use crate::domain::issue::IssueType;
 use crate::domain::{
     BoardLayout, ColumnDef, Comment, Comments, Issue, IssueKey, JiraMrRef, Me, MrId, MrState,
     Parent, Person, Status, StatusCategory, Transition,
@@ -123,6 +124,43 @@ pub fn transition(raw: dto::Transition) -> Transition {
     }
 }
 
+#[allow(dead_code)]
+pub fn issue_type(raw: dto::CreateIssueType) -> IssueType {
+    IssueType {
+        hierarchy_level: raw
+            .hierarchy_level
+            .unwrap_or(if raw.subtask { -1 } else { 0 }),
+        id: raw.id,
+        name: raw.name,
+        subtask: raw.subtask,
+    }
+}
+
+/// The fields `JiraClient::create_issue` can set; keep the two in step.
+const FILLED_BY_KANSO: [&str; 8] = [
+    "project",
+    "issuetype",
+    "summary",
+    "description",
+    "assignee",
+    "reporter",
+    "labels",
+    "parent",
+];
+
+/// Names of the fields Jira requires on create that have no default and that
+/// Kanso does not fill: a ticket of that type has to be finished in Jira.
+#[allow(dead_code)]
+pub fn fields_to_fill(fields: Vec<dto::CreateField>) -> Vec<String> {
+    fields
+        .into_iter()
+        .filter(|f| {
+            f.required && !f.has_default_value && !FILLED_BY_KANSO.contains(&f.field_id.as_str())
+        })
+        .map(|f| f.name)
+        .collect()
+}
+
 fn status(raw: dto::IssueStatus) -> Status {
     let category = match raw.status_category.key.as_str() {
         "done" => StatusCategory::Done,
@@ -223,6 +261,48 @@ mod tests {
                 url: "https://example.atlassian.net/browse/KAN-1".into(),
             })
         );
+    }
+
+    #[test]
+    fn issue_types_keep_their_place_in_the_hierarchy() {
+        let types: dto::CreateMetaIssueTypes = serde_json::from_value(serde_json::json!({
+            "issueTypes": [
+                {"id": "10000", "name": "Epic", "subtask": false, "hierarchyLevel": 1},
+                {"id": "10001", "name": "Story", "subtask": false, "hierarchyLevel": 0},
+                {"id": "10003", "name": "Sub-task", "subtask": true}
+            ],
+            "maxResults": 50, "startAt": 0, "total": 3
+        }))
+        .unwrap();
+        let types: Vec<IssueType> = types.issue_types.into_iter().map(issue_type).collect();
+        let levels: Vec<(&str, i32, bool)> = types
+            .iter()
+            .map(|t| (t.name.as_str(), t.hierarchy_level, t.subtask))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                ("Epic", 1, false),
+                ("Story", 0, false),
+                ("Sub-task", -1, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn only_required_fields_kanso_cannot_fill_are_named() {
+        let page: dto::CreateMetaFields = serde_json::from_value(serde_json::json!({
+            "fields": [
+                {"fieldId": "summary", "key": "summary", "name": "Summary", "required": true, "hasDefaultValue": false},
+                {"fieldId": "reporter", "key": "reporter", "name": "Reporter", "required": true, "hasDefaultValue": false},
+                {"fieldId": "priority", "key": "priority", "name": "Priority", "required": true, "hasDefaultValue": true},
+                {"fieldId": "customfield_10001", "key": "customfield_10001", "name": "Team", "required": true, "hasDefaultValue": false},
+                {"fieldId": "components", "key": "components", "name": "Component/s", "required": true},
+                {"fieldId": "duedate", "key": "duedate", "name": "Due date", "required": false, "hasDefaultValue": false}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(fields_to_fill(page.fields), ["Team", "Component/s"]);
     }
 
     #[test]

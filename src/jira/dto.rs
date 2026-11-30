@@ -241,4 +241,54 @@ pub struct TransitionField {
     pub has_default_value: bool,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateMetaIssueTypes {
+    #[serde(default)]
+    pub issue_types: Vec<CreateIssueType>,
+    pub total: Option<usize>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateIssueType {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub subtask: bool,
+    pub hierarchy_level: Option<i32>,
+}
+
+/// Atlassian's schema lists the fields under both `fields` and `results`, and
+/// documents only `fields`; both are read so either one works.
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+pub struct CreateMetaFields {
+    #[serde(default)]
+    pub fields: Vec<CreateField>,
+    #[serde(default)]
+    pub results: Vec<CreateField>,
+    pub total: Option<usize>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateField {
+    pub field_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub has_default_value: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+pub struct CreatedIssue {
+    pub key: String,
+}
+
 pub const ISSUE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description,parent";

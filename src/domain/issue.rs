@@ -120,6 +120,34 @@ pub struct Transition {
     pub needs_input: bool,
 }
 
+/// An issue type a project can create.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueType {
+    pub id: String,
+    pub name: String,
+    pub subtask: bool,
+    /// Jira's hierarchy: -1 for subtasks, 0 for stories, tasks and bugs, 1
+    /// for epics, higher for the levels Premium adds above epics.
+    pub hierarchy_level: i32,
+}
+
+/// What Kanso fills in when it creates a ticket. Fields a project requires
+/// beyond these are reported by `JiraClient::create_fields` and
+/// `jira::map::fields_to_fill`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewIssue {
+    pub project_key: String,
+    pub issue_type_id: String,
+    pub summary: String,
+    pub description_md: Option<String>,
+    pub assignee_account_id: Option<String>,
+    pub labels: Vec<String>,
+    /// The epic, or for a subtask the story, it belongs to.
+    pub parent_key: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Me {
     pub account_id: String,
