@@ -485,6 +485,20 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if action == Action::Back && drop_kept_filter(state) {
         return vec![];
     }
+    // `O` and `y` work on the merge request in view, wherever it shows;
+    // a ticket on the dashboard copies its own link (dashboard::act).
+    if action == Action::OpenMr && state.view != View::MergeRequests {
+        return open_mr_in_view(state);
+    }
+    if action == Action::CopyLink && state.focus() != Focus::Dashboard {
+        return match state.mr_in_view() {
+            Some(mr) => vec![copy_mr_link(mr)],
+            None => {
+                state.notice = Some(Notice::info("No merge request here"));
+                vec![]
+            }
+        };
+    }
     // In the Claude view, `c` opens the selected session.
     if state.view == View::Claude && !matches!(action, Action::Help | Action::Suspend) {
         return claude_view::act(state, action);
@@ -533,19 +547,6 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             return match state.selected_key().cloned() {
                 Some(key) => claude_view::show_item(state, key),
                 None => vec![],
-            };
-        }
-        (_, Action::OpenMr) => {
-            let first = state.selected_key().and_then(|key| {
-                let id = state.linked_mrs(key).first()?.id.clone();
-                Some((key.clone(), id))
-            });
-            return match first {
-                Some((key, id)) => show_mr(state, &key, id),
-                None => {
-                    state.notice = Some(Notice::info("This ticket has no merge request"));
-                    vec![]
-                }
             };
         }
         (_, Action::OpenInBrowser) => {
@@ -733,6 +734,20 @@ pub(super) fn group_by_project(state: &mut State) -> Vec<Cmd> {
     vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())]
 }
 
+/// `O`: the merge request in view, in the Merge requests view.
+fn open_mr_in_view(state: &mut State) -> Vec<Cmd> {
+    let Some(id) = state.mr_in_view().map(|mr| mr.id.clone()) else {
+        state.notice = Some(Notice::info("No merge request here"));
+        return vec![];
+    };
+    let ticket = state
+        .ticket_of(&id)
+        .cloned()
+        .unwrap_or_else(|| IssueKey(id.0.clone()));
+    state.dashboard.panel = None;
+    show_mr(state, &ticket, id)
+}
+
 /// `y`: the merge request's title, linking to it.
 pub(super) fn copy_mr_link(mr: &crate::domain::MergeRequest) -> Cmd {
     let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
@@ -746,14 +761,6 @@ pub(super) fn copy_mr_link(mr: &crate::domain::MergeRequest) -> Cmd {
 fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::GroupByProject => return group_by_project(state),
-        Action::CopyLink => {
-            return state
-                .gitlab
-                .selected()
-                .map(copy_mr_link)
-                .into_iter()
-                .collect();
-        }
         Action::Refresh => {
             let limit = state.gitlab.merged_limit.max(MERGED_PAGE);
             let mut cmds = vec![Cmd::Refresh];
@@ -4393,6 +4400,45 @@ mod tests {
             expected,
             "the dashboard"
         );
+
+        // O on the dashboard shows it in the Merge requests view.
+        update(&mut state, key('O'));
+        assert_eq!(state.view, View::MergeRequests);
+        assert_eq!(state.gitlab.selected().unwrap().title, "Export invoices");
+
+        // The ticket's menu on the board, and its detail.
+        update(&mut state, alt('2'));
+        assert!(state.select(&"KAN-1".into()));
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        update(&mut state, enter());
+        let Some(Modal::Actions(menu)) = &state.modal else {
+            panic!("the menu is open");
+        };
+        assert!(
+            menu.items
+                .iter()
+                .any(|i| i.key == Some('m') && i.label == "Copy merge request link (!4)")
+        );
+        assert_eq!(copied(update(&mut state, key('m'))), expected, "the menu");
+        state.open_detail(None);
+        assert_eq!(copied(update(&mut state, key('y'))), expected, "the detail");
+        update(&mut state, key('O'));
+        assert_eq!(state.view, View::MergeRequests, "O in the detail");
+
+        // Opening the palette over it lists what is in view first.
+        update(&mut state, ctrl('k'));
+        let Some(Modal::Palette(open)) = &state.modal else {
+            panic!("the palette is open");
+        };
+        let shown = palette::results(&state, open.query.0.value());
+        assert_eq!(shown[0].kind, palette::Kind::InView);
+        assert_eq!(
+            shown[0].target,
+            palette::Target::Mr {
+                id: crate::domain::MrId::new("group/api", 4)
+            }
+        );
+        assert_eq!(shown[1].kind, palette::Kind::InView, "its ticket");
     }
 
     #[test]

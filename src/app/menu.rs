@@ -71,18 +71,34 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
     }
     match mrs.as_slice() {
         [] => {}
-        [only] => items.push(item(
-            &format!("Open merge request {}", only.reference()),
-            Some('O'),
-            MenuAction::OpenMr,
-            false,
-        )),
-        _ => items.push(item(
-            "Open merge request",
-            Some('O'),
-            MenuAction::OpenMr,
-            true,
-        )),
+        [only] => {
+            items.push(item(
+                &format!("Open merge request {}", only.reference()),
+                Some('O'),
+                MenuAction::OpenMr,
+                false,
+            ));
+            items.push(item(
+                &format!("Copy merge request link ({})", only.reference()),
+                Some('m'),
+                MenuAction::CopyMrLink,
+                false,
+            ));
+        }
+        _ => {
+            items.push(item(
+                "Open merge request",
+                Some('O'),
+                MenuAction::OpenMr,
+                true,
+            ));
+            items.push(item(
+                "Copy merge request link",
+                Some('m'),
+                MenuAction::CopyMrLink,
+                true,
+            ));
+        }
     }
 
     let sessions: usize = super::claude_view::item_keys(state, &key)
@@ -167,19 +183,19 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
 
     match (&mut menu.submenu, key.code) {
         (
-            Some(Submenu::Move { cursor } | Submenu::Mrs { cursor }),
+            Some(Submenu::Move { cursor } | Submenu::Mrs { cursor, .. }),
             KeyCode::Char('j') | KeyCode::Down,
         ) => {
             *cursor = (*cursor + 1).min(submenu_len.saturating_sub(1));
         }
         (
-            Some(Submenu::Move { cursor } | Submenu::Mrs { cursor }),
+            Some(Submenu::Move { cursor } | Submenu::Mrs { cursor, .. }),
             KeyCode::Char('k') | KeyCode::Up,
         ) => {
             *cursor = cursor.saturating_sub(1);
         }
         (Some(_), KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => menu.submenu = None,
-        (Some(Submenu::Move { cursor } | Submenu::Mrs { cursor }), KeyCode::Char(c))
+        (Some(Submenu::Move { cursor } | Submenu::Mrs { cursor, .. }), KeyCode::Char(c))
             if c.is_ascii_digit() =>
         {
             let index = c.to_digit(10).unwrap_or(0) as usize;
@@ -220,7 +236,14 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
     let several_mrs = state.linked_mrs(&key).len() > 1;
     let submenu = match action {
         MenuAction::MoveTo => Some(Submenu::Move { cursor: 0 }),
-        MenuAction::OpenMr if several_mrs => Some(Submenu::Mrs { cursor: 0 }),
+        MenuAction::OpenMr if several_mrs => Some(Submenu::Mrs {
+            cursor: 0,
+            copy: false,
+        }),
+        MenuAction::CopyMrLink if several_mrs => Some(Submenu::Mrs {
+            cursor: 0,
+            copy: true,
+        }),
         _ => None,
     };
     if let Some(submenu) = submenu {
@@ -266,6 +289,11 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             }],
             None => vec![],
         },
+        MenuAction::CopyMrLink => state
+            .linked_mrs(&key)
+            .first()
+            .map(|mr| vec![super::update::copy_mr_link(mr)])
+            .unwrap_or_default(),
         MenuAction::CopyParentLink => match state.issue(&key).and_then(|i| i.parent.as_ref()) {
             Some(parent) => vec![Cmd::Copy {
                 text: parent.url.clone(),
@@ -429,12 +457,18 @@ fn choose_in_submenu(state: &mut State) -> Vec<Cmd> {
     };
     let key = menu.key.clone();
     match menu.submenu {
-        Some(Submenu::Mrs { cursor }) => {
+        Some(Submenu::Mrs { cursor, copy }) => {
+            let copied = state
+                .linked_mrs(&key)
+                .get(cursor)
+                .filter(|_| copy)
+                .map(|mr| super::update::copy_mr_link(mr));
             let id = state.linked_mrs(&key).get(cursor).map(|mr| mr.id.clone());
             state.modal = None;
-            match id {
-                Some(id) => super::update::show_mr(state, &key, id),
-                None => vec![],
+            match (copied, id) {
+                (Some(cmd), _) => vec![cmd],
+                (None, Some(id)) => super::update::show_mr(state, &key, id),
+                (None, None) => vec![],
             }
         }
         Some(Submenu::Move { cursor }) => {

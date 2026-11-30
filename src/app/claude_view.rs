@@ -280,7 +280,7 @@ fn show_tmux(state: &mut State, name: &str) -> Vec<Cmd> {
 /// in the view through `claude attach`, in a session of Kanso's tmux
 /// server, and keeps running when that ends; another runs in a terminal
 /// Kanso cannot show.
-fn open_other(state: &mut State, other: &OtherSession) -> Vec<Cmd> {
+pub fn open_other(state: &mut State, other: &OtherSession) -> Vec<Cmd> {
     let Some(name) = other.attach_name() else {
         state.notice = Some(Notice::info(match &other.tty {
             Some(tty) => format!(
@@ -566,30 +566,6 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 }
             };
         }
-        // The merge request the session works on, or its ticket's first.
-        Action::OpenMr => {
-            let key = match (&session, &other) {
-                (Some(session), _) => Some(session.key.clone()),
-                (None, Some(other)) => other.ticket.clone(),
-                (None, None) => None,
-            };
-            let found = key.and_then(|key| {
-                if key.0.contains('!') {
-                    let id = MrId(key.0.clone());
-                    let ticket = state.ticket_of(&id).cloned().unwrap_or(key);
-                    return Some((ticket, id));
-                }
-                let id = state.linked_mrs(&key).first()?.id.clone();
-                Some((key, id))
-            });
-            return match found {
-                Some((ticket, id)) => super::update::show_mr(state, &ticket, id),
-                None => {
-                    state.notice = Some(Notice::info("No merge request is linked to this session"));
-                    vec![]
-                }
-            };
-        }
         _ => {}
     }
     vec![]
@@ -750,7 +726,16 @@ mod tests {
                 .is_some_and(|n| n.text.contains("No merge request"))
         );
 
+        // The job session works on api!4; y copies its link, O shows it.
+        let mut job_mr = crate::domain::link::tests::mr(4, "KAN-4-fix", "Fix the export");
+        job_mr.id = MrId("api!4".into());
+        state.gitlab.mrs.insert(job_mr.id.clone(), job_mr);
         state.claude_view.selected = Some("job".into());
+        let cmds = update(&mut state, key('y'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::CopyLink { title, .. }] if title == "Fix the export"
+        ));
         update(&mut state, key('O'));
         assert_eq!(state.view, View::MergeRequests);
         assert_eq!(

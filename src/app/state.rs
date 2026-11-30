@@ -58,6 +58,8 @@ pub enum MenuAction {
     TakeIntoSprint,
     CopyLink,
     CopyParentLink,
+    /// Its merge request's title, linking to it, as rich text.
+    CopyMrLink,
     Ignore,
     ClaudeSessions,
 }
@@ -73,8 +75,15 @@ pub struct MenuItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submenu {
-    Move { cursor: usize },
-    Mrs { cursor: usize },
+    Move {
+        cursor: usize,
+    },
+    /// The ticket's merge requests, to open one or, with `copy`, to copy
+    /// its link.
+    Mrs {
+        cursor: usize,
+        copy: bool,
+    },
 }
 
 /// The dropdown Enter opens on a ticket.
@@ -1523,6 +1532,58 @@ impl State {
             }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) => Focus::Board,
+        }
+    }
+
+    /// The merge request what has the keys is about, for `O` and `y`: the
+    /// one selected, the one a selected thread or failed job belongs to,
+    /// or the first of the selected ticket's or Claude session's ticket.
+    pub fn mr_in_view(&self) -> Option<&MergeRequest> {
+        self.mr_for(self.focus())
+    }
+
+    fn mr_for(&self, focus: Focus) -> Option<&MergeRequest> {
+        let first_of = |key: &IssueKey| self.linked_mrs(key).into_iter().next();
+        let of_key = |key: &IssueKey| {
+            if key.0.contains('!') {
+                self.gitlab.get(&MrId(key.0.clone()))
+            } else {
+                first_of(key)
+            }
+        };
+        match focus {
+            Focus::Filter(view) => self.mr_for(view.list_focus()),
+            Focus::Mr(_) => self.gitlab.selected(),
+            Focus::Dashboard => match super::dashboard::selected(self)?.subject {
+                super::dashboard::Subject::Mr(id) => self.gitlab.get(&id),
+                super::dashboard::Subject::Ticket(key) => first_of(&key),
+            },
+            Focus::Board => first_of(self.selected_key()?),
+            Focus::Ticket(pane) => {
+                let key = self.selected_key()?;
+                let index = match pane {
+                    TicketPane::Picking { cursor } => match self.ticket_rows(key).get(cursor) {
+                        Some(TicketRow::Item(index)) => Some(*index),
+                        _ => None,
+                    },
+                    TicketPane::Item(view) => Some(view.index()),
+                    TicketPane::Ticket | TicketPane::Chat => None,
+                };
+                match index.and_then(|index| self.ticket_items(key).get(index).copied()) {
+                    Some(ReviewItem::Thread(mr, _) | ReviewItem::Job(mr, _)) => Some(mr),
+                    None => first_of(key),
+                }
+            }
+            Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
+                use super::claude_view::{Row, cursor, rows};
+                let rows = rows(self, jiff::Timestamp::now());
+                match rows.get(cursor(self, &rows)?)? {
+                    Row::Session { session, .. } => of_key(&session.key),
+                    Row::Other(other) => first_of(other.ticket.as_ref()?),
+                    Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
+                }
+            }
+            Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) => None,
         }
     }
 

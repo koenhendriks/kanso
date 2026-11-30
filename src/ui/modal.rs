@@ -164,7 +164,7 @@ fn render_menu(frame: &mut Frame, state: &State, menu: &ActionMenu, anchor: Opti
     };
     let lines = match submenu {
         Submenu::Move { cursor } => move_lines(state, &menu.key, cursor),
-        Submenu::Mrs { cursor } => state
+        Submenu::Mrs { cursor, .. } => state
             .linked_mrs(&menu.key)
             .iter()
             .enumerate()
@@ -191,7 +191,8 @@ fn render_menu(frame: &mut Frame, state: &State, menu: &ActionMenu, anchor: Opti
     );
     let title = match submenu {
         Submenu::Move { .. } => " Move to ",
-        Submenu::Mrs { .. } => " Merge requests ",
+        Submenu::Mrs { copy: false, .. } => " Merge requests ",
+        Submenu::Mrs { copy: true, .. } => " Copy link to ",
     };
     frame.render_widget(Clear, sub);
     frame.render_widget(

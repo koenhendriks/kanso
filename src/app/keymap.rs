@@ -363,6 +363,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('O') => Some(OpenMr),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
@@ -390,6 +391,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('\\') => Some(GoToTicket),
             KeyCode::Char('O') => Some(OpenMr),
+            KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),
@@ -504,6 +506,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             // Into the review threads of the ticket's merge requests.
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Enter => Some(Open),
+            KeyCode::Char('y') => Some(CopyLink),
             _ => None,
         },
     }

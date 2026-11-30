@@ -158,6 +158,9 @@ impl Command {
 /// The groups results are listed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// What the screen behind the palette has selected, so its actions
+    /// are a key away.
+    InView,
     Recent,
     Command,
     Ticket,
@@ -173,6 +176,7 @@ pub enum Kind {
 impl Kind {
     pub fn title(self) -> &'static str {
         match self {
+            Self::InView => "In view",
             Self::Recent => "Recent",
             Self::Command => "Commands",
             Self::Ticket => "Tickets",
@@ -251,6 +255,8 @@ pub enum Do {
     UnassignMe,
     TakeIntoSprint,
     CopyLink,
+    /// The link of its merge request (a ticket's first), as rich text.
+    CopyMrLink,
     OpenMr,
     GoToTicket,
     Reply,
@@ -286,15 +292,25 @@ pub fn results(state: &State, query: &str) -> Vec<Entry> {
         if kinds.is_some() {
             return all.into_iter().filter(wanted).take(SHOWN).collect();
         }
-        let mut list: Vec<Entry> = state
+        let here = in_view(state);
+        let tagged = |targets: &[Target], kind: Kind| -> Vec<Entry> {
+            targets
+                .iter()
+                .filter_map(|target| all.iter().find(|e| e.target == *target))
+                .map(|entry| Entry {
+                    kind,
+                    ..entry.clone()
+                })
+                .collect()
+        };
+        let mut list = tagged(&here, Kind::InView);
+        let recent: Vec<Target> = state
             .palette_recents
             .iter()
-            .filter_map(|target| all.iter().find(|e| e.target == *target))
-            .map(|entry| Entry {
-                kind: Kind::Recent,
-                ..entry.clone()
-            })
+            .filter(|target| !here.contains(target))
+            .cloned()
             .collect();
+        list.extend(tagged(&recent, Kind::Recent));
         list.extend(all.into_iter().filter(|e| e.kind == Kind::Command));
         return list;
     }
@@ -749,6 +765,7 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             ]);
             if !state.linked_mrs(key).is_empty() {
                 list.push((Do::OpenMr, "Its merge request", "O"));
+                list.push((Do::CopyMrLink, "Copy its merge request's link", "m"));
             }
             list.extend([
                 (Do::Browser, "Open in Jira", "o"),
@@ -781,18 +798,39 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             (Do::Resolve, "Resolve", "x"),
             (Do::Claude, "Start Claude on it", "c"),
             (Do::Browser, "Open in GitLab", "o"),
+            (Do::OpenMr, "Its merge request", "O"),
+            (Do::CopyMrLink, "Copy the merge request's link", "y"),
         ],
         Target::Job { .. } => vec![
             (Do::OpenLog, "Open its log", "⏎"),
             (Do::Claude, "Start Claude to fix it", "c"),
             (Do::Browser, "Open in GitLab", "o"),
+            (Do::OpenMr, "Its merge request", "O"),
+            (Do::CopyMrLink, "Copy the merge request's link", "y"),
         ],
-        Target::Session { .. } => vec![
-            (Do::Open, "Open in the Claude view", "⏎"),
-            (Do::Finish, "Finish (stops it when it runs)", "x"),
-            (Do::GoToTicket, "Its ticket", "\\"),
-        ],
-        Target::Other { .. } => vec![(Do::Open, "Where it runs", "⏎")],
+        Target::Session { .. } => {
+            let mut list = vec![
+                (Do::Open, "Open in the Claude view", "⏎"),
+                (Do::Finish, "Finish (stops it when it runs)", "x"),
+                (Do::GoToTicket, "Its ticket", "\\"),
+            ];
+            if mr_of(state, target).is_some() {
+                list.push((Do::OpenMr, "Its merge request", "O"));
+                list.push((Do::CopyMrLink, "Copy its merge request's link", "y"));
+            }
+            list
+        }
+        Target::Other { pid } => {
+            let background = state
+                .other_sessions
+                .iter()
+                .any(|other| other.pid == *pid && other.attach_name().is_some());
+            vec![if background {
+                (Do::Open, "Open in the Claude view", "⏎")
+            } else {
+                (Do::Open, "Where it runs", "⏎")
+            }]
+        }
         Target::Setting { .. } => vec![(Do::Open, "Open in Settings", "⏎")],
         Target::Ignored { .. } => vec![(Do::Unignore, "Bring back", "⏎")],
         Target::Create { .. } => vec![(Do::Run, "Write the ticket", "⏎")],
@@ -980,6 +1018,177 @@ fn write_ticket(state: &mut State, target: &Target, type_id: &str) -> Vec<Cmd> {
     vec![cmd]
 }
 
+/// What the screen behind the palette has selected, the most specific
+/// first: a thread or failed job, the merge request, the ticket, a Claude
+/// session; with what they belong to.
+fn in_view(state: &State) -> Vec<Target> {
+    use super::state::{ClaudeFocus, Focus, ItemView, PanelRow, ReviewItem, TicketPane, TicketRow};
+
+    let mut targets: Vec<Target> = Vec::new();
+    let item_target = |mr: &MergeRequest, item: Option<ReviewItem>| {
+        let index = item.and_then(|item| {
+            state
+                .gitlab
+                .items(mr)
+                .iter()
+                .position(|candidate| match (candidate, &item) {
+                    (ReviewItem::Thread(_, a), ReviewItem::Thread(_, b)) => std::ptr::eq(*a, *b),
+                    (ReviewItem::Job(_, a), ReviewItem::Job(_, b)) => std::ptr::eq(*a, *b),
+                    _ => false,
+                })
+        })?;
+        Some(match state.gitlab.items(mr).get(index)? {
+            ReviewItem::Thread(..) => Target::Thread {
+                mr: mr.id.clone(),
+                index,
+            },
+            ReviewItem::Job(..) => Target::Job {
+                mr: mr.id.clone(),
+                index,
+            },
+        })
+    };
+    let mut focus = state.focus();
+    if let Focus::Filter(view) = focus {
+        focus = view.list_focus();
+    }
+    match focus {
+        Focus::Mr(pane) => {
+            if let Some(mr) = state.gitlab.selected() {
+                let items = state.gitlab.items(mr);
+                let item = match pane {
+                    MrPane::Panel { cursor, .. } => match state.gitlab.panel_rows().get(cursor) {
+                        Some(PanelRow::Item(index)) => items.get(*index).copied(),
+                        _ => None,
+                    },
+                    MrPane::Item(ItemView::Thread { index, .. } | ItemView::Job { index, .. }) => {
+                        items.get(index).copied()
+                    }
+                    _ => None,
+                };
+                targets.extend(item_target(mr, item));
+            }
+        }
+        Focus::Ticket(pane) => {
+            if let Some(key) = state.selected_key() {
+                let items = state.ticket_items(key);
+                let index = match pane {
+                    TicketPane::Picking { cursor } => match state.ticket_rows(key).get(cursor) {
+                        Some(TicketRow::Item(index)) => Some(*index),
+                        _ => None,
+                    },
+                    TicketPane::Item(view) => Some(view.index()),
+                    TicketPane::Ticket | TicketPane::Chat => None,
+                };
+                if let Some(item @ (ReviewItem::Thread(mr, _) | ReviewItem::Job(mr, _))) =
+                    index.and_then(|index| items.get(index).copied())
+                {
+                    targets.extend(item_target(mr, Some(item)));
+                }
+            }
+        }
+        Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
+            let rows = claude_view::rows(state, jiff::Timestamp::now());
+            match claude_view::cursor(state, &rows).and_then(|row| rows.get(row)) {
+                Some(claude_view::Row::Session { session, .. }) => {
+                    targets.push(Target::Session {
+                        id: session.session_id.clone(),
+                    });
+                }
+                Some(claude_view::Row::Other(other)) => {
+                    targets.push(Target::Other { pid: other.pid });
+                }
+                _ => {}
+            }
+        }
+        Focus::Claude(ClaudeFocus::Session) => {
+            if let Some(id) = state.claude_view.pane.session_id() {
+                targets.push(Target::Session { id: id.to_owned() });
+            }
+        }
+        Focus::Settings(_) => {
+            if let super::state::Loadable::Ready(settings) = &state.settings {
+                targets.push(Target::Setting {
+                    row: settings.cursor,
+                });
+            }
+        }
+        Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
+    }
+    // The merge request and the ticket of what is selected, in every view.
+    let mr = state.mr_in_view().map(|mr| mr.id.clone());
+    let mut ticket = match focus {
+        Focus::Board | Focus::Ticket(_) => state.selected_key().cloned(),
+        Focus::Dashboard => match super::dashboard::selected(state).map(|e| e.subject) {
+            Some(super::dashboard::Subject::Ticket(key)) => Some(key),
+            _ => None,
+        },
+        _ => None,
+    };
+    if ticket.is_none() {
+        ticket = targets.iter().find_map(|target| match target {
+            Target::Session { id } => state.sessions.get(id).map(|s| s.key.clone()),
+            Target::Other { pid } => state
+                .other_sessions
+                .iter()
+                .find(|o| o.pid == *pid)
+                .and_then(|o| o.ticket.clone()),
+            _ => None,
+        });
+        if ticket.as_ref().is_some_and(|key| key.0.contains('!')) {
+            ticket = ticket.and_then(|key| state.ticket_of(&MrId(key.0)).cloned());
+        }
+    }
+    if ticket.is_none() {
+        ticket = mr.as_ref().and_then(|id| state.ticket_of(id).cloned());
+    }
+    let ticket_first = matches!(focus, Focus::Board | Focus::Ticket(TicketPane::Ticket))
+        || matches!(
+            super::dashboard::selected(state).map(|e| e.subject),
+            Some(super::dashboard::Subject::Ticket(_))
+        ) && focus == Focus::Dashboard;
+    let mr_target = mr.map(|id| Target::Mr { id });
+    let ticket_target = ticket.map(|key| Target::Ticket { key });
+    let (first, second) = if ticket_first {
+        (ticket_target, mr_target)
+    } else {
+        (mr_target, ticket_target)
+    };
+    for target in [first, second].into_iter().flatten() {
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+/// The merge request an entry is about, or belongs to: a ticket's first,
+/// a session's (or its ticket's first), a thread's or failed job's.
+fn mr_of(state: &State, target: &Target) -> Option<MrId> {
+    let of_key = |key: &IssueKey| {
+        if key.0.contains('!') {
+            Some(MrId(key.0.clone()))
+        } else {
+            state.linked_mrs(key).first().map(|mr| mr.id.clone())
+        }
+    };
+    match target {
+        Target::Mr { id } | Target::Thread { mr: id, .. } | Target::Job { mr: id, .. } => {
+            Some(id.clone())
+        }
+        Target::Ticket { key } => of_key(key),
+        Target::Session { id } => of_key(&state.sessions.get(id)?.key),
+        Target::Other { pid } => {
+            let other = state.other_sessions.iter().find(|o| o.pid == *pid)?;
+            of_key(other.ticket.as_ref()?)
+        }
+        Target::Command { .. }
+        | Target::Setting { .. }
+        | Target::Ignored { .. }
+        | Target::Create { .. } => None,
+    }
+}
+
 /// Does `what` to `target`, closing the palette and remembering the target.
 pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
     // One found in all of GitLab is kept, so it can be shown.
@@ -999,6 +1208,23 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
     }
     state.modal = None;
     let mut cmds = vec![remember(state, target)];
+    if matches!(what, Do::OpenMr | Do::CopyMrLink) {
+        let Some(id) = mr_of(state, target) else {
+            state.notice = Some(Notice::info("No merge request is linked to this"));
+            return cmds;
+        };
+        cmds.extend(match (what, state.gitlab.get(&id)) {
+            (Do::CopyMrLink, Some(mr)) => vec![update::copy_mr_link(mr)],
+            _ => {
+                let ticket = state
+                    .ticket_of(&id)
+                    .cloned()
+                    .unwrap_or_else(|| IssueKey(id.0.clone()));
+                update::show_mr(state, &ticket, id)
+            }
+        });
+        return cmds;
+    }
     cmds.extend(match target {
         Target::Command { command } => command_run(state, *command),
         Target::Ticket { key } => ticket(state, key, what),
@@ -1008,16 +1234,13 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         }
         Target::Session { id } => session(state, id, what),
         Target::Other { pid } => {
-            let tty = state
-                .other_sessions
-                .iter()
-                .find(|o| o.pid == *pid)
-                .and_then(|o| o.tty.clone());
-            state.notice = Some(Notice::info(match tty {
-                Some(tty) => format!("Started outside Kanso; it runs in the terminal on {tty}"),
-                None => "Started outside Kanso; Kanso cannot show it".to_owned(),
-            }));
-            vec![]
+            match state.other_sessions.iter().find(|o| o.pid == *pid).cloned() {
+                Some(other) => {
+                    state.view = View::Claude;
+                    claude_view::open_other(state, &other)
+                }
+                None => vec![],
+            }
         }
         Target::Setting { row } => {
             state.view = View::Settings;
@@ -1101,10 +1324,6 @@ fn ticket(state: &mut State, key: &IssueKey, what: Do) -> Vec<Cmd> {
             cmds.extend(menu::activate(state, action));
             cmds
         }
-        Do::OpenMr => match state.linked_mrs(key).first().map(|mr| mr.id.clone()) {
-            Some(id) => update::show_mr(state, key, id),
-            None => vec![],
-        },
         Do::Browser => url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default(),
         Do::CopyLink => url
             .map(|text| {
@@ -1309,15 +1528,25 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_query_lists_the_recent_first_then_the_commands() {
+    fn an_empty_query_lists_what_is_in_view_the_recent_then_the_commands() {
         let mut state = state();
         state.palette_recents = vec![Target::Ticket {
             key: "KAN-2".into(),
         }];
+        let selected = state.selected_key().cloned().expect("a card is selected");
         let list = results(&state, "");
-        assert_eq!(list[0].kind, Kind::Recent);
-        assert_eq!(list[0].title, "KAN-2");
-        assert!(list[1..].iter().all(|e| e.kind == Kind::Command));
+        let in_view: Vec<&Entry> = list.iter().take_while(|e| e.kind == Kind::InView).collect();
+        assert_eq!(in_view[0].title, selected.0, "the selected ticket");
+        let rest = &list[in_view.len()..];
+        if selected.0 != "KAN-2" {
+            assert_eq!(rest[0].kind, Kind::Recent);
+            assert_eq!(rest[0].title, "KAN-2");
+        }
+        assert!(
+            rest.iter()
+                .skip_while(|e| e.kind == Kind::Recent)
+                .all(|e| e.kind == Kind::Command)
+        );
     }
 
     #[test]
