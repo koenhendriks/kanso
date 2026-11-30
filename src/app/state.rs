@@ -239,6 +239,8 @@ pub enum Modal {
     Launch(LaunchProgress),
     /// `?`: every key of the screen under it; any key closes it.
     Help,
+    /// Ctrl+K: search everything, and act on what is found.
+    Palette(Box<super::palette::Palette>),
     /// A reply to the open review thread, being written (`r`).
     Reply {
         target: Box<super::thread::ThreadTarget>,
@@ -1326,6 +1328,8 @@ pub struct State {
     pub claude: HashMap<String, crate::claude::transcript::Activity>,
     /// Tickets set aside with `i`; the merge requests are in `GitlabState`.
     pub ignored_tickets: BTreeMap<IssueKey, Ignored>,
+    /// What the palette was last used on, the latest first.
+    pub palette_recents: Vec<super::palette::Target>,
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
@@ -1374,6 +1378,7 @@ impl State {
             other_sessions: Vec::new(),
             claude: HashMap::new(),
             ignored_tickets: BTreeMap::new(),
+            palette_recents: Vec::new(),
             spinner: 0,
             dirty: true,
             quit: false,

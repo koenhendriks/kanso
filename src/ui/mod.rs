@@ -10,6 +10,7 @@ mod keys;
 mod merge_requests;
 mod modal;
 mod mr;
+mod palette;
 mod sections;
 mod settings;
 pub mod statusbar;

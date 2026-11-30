@@ -212,7 +212,7 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
-fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
+pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
     let Some(Modal::Actions(menu)) = &state.modal else {
         return vec![];
     };

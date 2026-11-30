@@ -305,6 +305,26 @@ impl Store {
         Ok(prefs.unwrap_or_default())
     }
 
+    /// A small value kept under `key`, such as the palette's recents.
+    pub async fn load_value<T: DeserializeOwned + Send + 'static>(
+        &self,
+        key: &'static str,
+    ) -> Result<Option<T>, StoreError> {
+        let value = self.conn.call(move |conn| kv_get::<T>(conn, key)).await?;
+        Ok(value)
+    }
+
+    pub async fn save_value<T: Serialize + Send + 'static>(
+        &self,
+        key: &'static str,
+        value: T,
+    ) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| kv_set(conn, key, &value))
+            .await?;
+        Ok(())
+    }
+
     pub async fn save_lane_prefs(&self, prefs: LanePrefs) -> Result<(), StoreError> {
         self.conn
             .call(move |conn| kv_set(conn, "ui.lanes", &prefs))

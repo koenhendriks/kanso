@@ -72,6 +72,8 @@ pub enum Action {
     /// `x` in the Claude view: mark a session finished, stopping it when
     /// it runs, or not finished any more.
     Finish,
+    /// Ctrl+K: search everything and act on it.
+    Palette,
 }
 
 impl Action {
@@ -123,6 +125,7 @@ impl Action {
         ("ignore", Action::Ignore),
         ("sessions", Action::Sessions),
         ("finish", Action::Finish),
+        ("palette", Action::Palette),
     ];
 }
 
@@ -333,6 +336,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('z') => Some(Suspend),
             KeyCode::Char('d') => Some(HalfPageDown),
             KeyCode::Char('u') => Some(HalfPageUp),
+            KeyCode::Char('k') => Some(Palette),
             _ => None,
         };
     }

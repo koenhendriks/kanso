@@ -100,7 +100,7 @@ pub fn ticket(state: &State, key: &IssueKey) -> Result<Task, String> {
 
 /// Reviewing someone else's merge request, picking up feedback on my own,
 /// or the one thread or failed job `item` points at.
-fn merge_request(state: &State, mr: &MergeRequest, item: Option<ReviewItem>) -> Task {
+pub(super) fn merge_request(state: &State, mr: &MergeRequest, item: Option<ReviewItem>) -> Task {
     let ticket = state
         .ticket_of(&mr.id)
         .and_then(|key| state.issue(key))

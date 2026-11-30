@@ -8,6 +8,7 @@ pub mod keymap;
 mod launch;
 mod menu;
 pub mod msg;
+pub mod palette;
 mod settings;
 pub mod state;
 pub mod textarea;
@@ -98,6 +99,11 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
             }
             Ok(None) => {}
             Err(err) => tracing::warn!(%err, "ignoring unreadable cache"),
+        }
+        match store.load_value(cmd::RECENTS_KEY).await {
+            Ok(recents) => state.palette_recents = recents.unwrap_or_default(),
+            // Recents from an older Kanso may not read; they are only a convenience.
+            Err(err) => tracing::debug!(%err, "palette recents not read"),
         }
         match store.load_ignored().await {
             Ok(list) => list

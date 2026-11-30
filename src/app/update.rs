@@ -11,6 +11,7 @@ use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
+use super::palette;
 use super::settings;
 use super::state::{
     BoardFilter, ClaudeFocus, DetailState, Direction, Focus, ItemView, LaneKind, Loadable,
@@ -75,6 +76,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Reply { .. })) {
                 return thread::reply_key(state, key);
+            }
+            if matches!(state.modal, Some(Modal::Palette(_))) {
+                return palette::key(state, key);
             }
             if state.modal == Some(Modal::Help) {
                 state.modal = None;
@@ -157,6 +161,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Reply { .. })) {
                 thread::reply_paste(state, &text);
+                state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::Palette(_))) {
+                palette::paste(state, &text);
                 state.dirty = true;
             }
             if state.modal.is_none() {
@@ -426,7 +434,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
     }
 }
 
-fn act(state: &mut State, action: Action) -> Vec<Cmd> {
+pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     let switch = match action {
         Action::SwitchView(number) => Some(View::from_number(number)),
         Action::PreviousView => Some(Some(state.view.step(-1))),
@@ -440,6 +448,10 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         return shown(state);
     }
     if action == Action::Quit && settings::stop_quit(state) {
+        return vec![];
+    }
+    if action == Action::Palette {
+        palette::open(state);
         return vec![];
     }
     // In the Claude view, `c` opens the selected session.
@@ -1300,6 +1312,27 @@ pub(super) fn show_mr(state: &mut State, ticket: &IssueKey, id: MrId) -> Vec<Cmd
         .unwrap_or(0);
     state.view = View::MergeRequests;
     fetch_selected_mr_detail(state)
+}
+
+/// A review thread or failed job of a merge request, opened in the Merge
+/// requests view as its panel opens one; `index` counts the merge
+/// request's threads, then its failed jobs.
+pub(super) fn open_mr_item(state: &mut State, id: &MrId, index: usize) -> Vec<Cmd> {
+    let ticket = state
+        .ticket_of(id)
+        .cloned()
+        .unwrap_or_else(|| IssueKey(id.0.clone()));
+    let mut cmds = show_mr(state, &ticket, id.clone());
+    let opened = open_item(
+        &state.gitlab.selected_items(),
+        &state.gitlab.job_logs,
+        index,
+    );
+    if let Some((view, fetch)) = opened {
+        state.gitlab.pane = MrPane::Item(view);
+        cmds.extend(fetch_job_log(state, fetch));
+    }
+    cmds
 }
 
 /// After the list changed under the cursor: a sync drops details of merge

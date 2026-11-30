@@ -315,7 +315,11 @@ pub fn processes(state: &mut State, found: Vec<OtherSession>) {
 /// finished. One running on Kanso's tmux server is stopped too, after a
 /// second `x` (`confirmed` names the session the first was on); its
 /// transcript stays, so `⏎` can still continue it.
-fn finish(state: &mut State, session: &ClaudeSession, confirmed: Option<&str>) -> Vec<Cmd> {
+pub(super) fn finish(
+    state: &mut State,
+    session: &ClaudeSession,
+    confirmed: Option<&str>,
+) -> Vec<Cmd> {
     let id = session.session_id.clone();
     let label = session.label.clone();
     let mut cmds = Vec::new();

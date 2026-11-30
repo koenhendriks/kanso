@@ -74,6 +74,8 @@ pub enum Cmd {
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
     SaveLanePrefs(LanePrefs),
+    /// What the palette was last used on.
+    SaveRecents(Vec<super::palette::Target>),
     /// Remembers an item set aside with `i`, or forgets it again.
     Ignore(Box<Ignored>),
     Unignore(Target),
@@ -155,6 +157,9 @@ pub enum Cmd {
         text: String,
     },
 }
+
+/// Where the palette's recents are kept in the store.
+pub const RECENTS_KEY: &str = "ui.palette_recents";
 
 pub struct Executor {
     pub store: Option<Store>,
@@ -732,6 +737,16 @@ impl Executor {
                         changed
                     });
                 }
+            }
+            Cmd::SaveRecents(recents) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(RECENTS_KEY, recents).await {
+                        tracing::warn!(%err, "could not save the palette's recents");
+                    }
+                });
             }
             Cmd::SaveLanePrefs(prefs) => {
                 let Some(store) = self.store.clone() else {

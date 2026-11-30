@@ -84,7 +84,7 @@ pub fn prompt_paste(state: &mut State, text: &str) {
     }
 }
 
-fn begin(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
+pub(super) fn begin(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
     if matches!(intent, Intent::Claude { .. })
         && task.resumable()
         && state.sessions.resumable(&task.key, task.kind).is_some()

@@ -1,0 +1,1176 @@
+//! Ctrl+K: the command palette. One search over everything Kanso knows
+//! (tickets, merge requests, reviews, Claude sessions, review threads,
+//! failed jobs, settings, ignored items and commands) and what can be done
+//! with each. `results` and `actions` are pure; `run` does an action
+//! through the same functions the views' own keys use.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use serde::{Deserialize, Serialize};
+
+use super::cmd::Cmd;
+use super::keymap::Action;
+use super::state::{
+    BoardFilter, DetailState, MenuAction, Modal, MrPane, Notice, SettingsRow, State, TextField,
+    View,
+};
+use super::{chat, claude_task, claude_view, ignore, launch, menu, settings, thread, update};
+use crate::claude::Intent;
+use crate::claude::prompt::PromptKind;
+use crate::config::settings::FIELDS;
+use crate::domain::ignored::Target as Ignorable;
+use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
+
+/// Results listed at most.
+const SHOWN: usize = 50;
+/// Recently used results remembered.
+pub const RECENTS: usize = 20;
+
+/// What a result is about. Kept in the recents, so it names things by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Target {
+    Command {
+        command: Command,
+    },
+    Ticket {
+        key: IssueKey,
+    },
+    Mr {
+        id: MrId,
+    },
+    Session {
+        id: String,
+    },
+    /// A Claude session Kanso did not start, by process id.
+    Other {
+        pid: u32,
+    },
+    /// A review thread or failed job: `index` counts the merge request's
+    /// threads, then its failed jobs.
+    Thread {
+        mr: MrId,
+        index: usize,
+    },
+    Job {
+        mr: MrId,
+        index: usize,
+    },
+    /// A row of the settings screen (`SettingsRow::at`).
+    Setting {
+        row: usize,
+    },
+    Ignored {
+        target: Ignorable,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    Dashboard,
+    Board,
+    MergeRequests,
+    Claude,
+    Settings,
+    Refresh,
+    Scope,
+    Team,
+    ByPerson,
+    Preview,
+    FoldUnassigned,
+    FoldBacklog,
+    GroupByProject,
+    Help,
+    Suspend,
+    Quit,
+}
+
+impl Command {
+    pub const ALL: [Self; 16] = [
+        Self::Dashboard,
+        Self::Board,
+        Self::MergeRequests,
+        Self::Claude,
+        Self::Settings,
+        Self::Refresh,
+        Self::Scope,
+        Self::Team,
+        Self::ByPerson,
+        Self::Preview,
+        Self::FoldUnassigned,
+        Self::FoldBacklog,
+        Self::GroupByProject,
+        Self::Help,
+        Self::Suspend,
+        Self::Quit,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Dashboard => "Go to the Dashboard",
+            Self::Board => "Go to the Board",
+            Self::MergeRequests => "Go to Merge requests",
+            Self::Claude => "Go to Claude sessions",
+            Self::Settings => "Go to Settings",
+            Self::Refresh => "Refresh from Jira and GitLab",
+            Self::Scope => "Board: mine + unassigned, mine or all",
+            Self::Team => "Board: the team's sprint or all sprints",
+            Self::ByPerson => "Board: a lane per person",
+            Self::Preview => "Board: preview pane",
+            Self::FoldUnassigned => "Board: fold the Unassigned lane",
+            Self::FoldBacklog => "Board: fold the Backlog lane",
+            Self::GroupByProject => "Merge requests: group by project",
+            Self::Help => "Show the keys of this screen",
+            Self::Suspend => "Suspend Kanso",
+            Self::Quit => "Quit Kanso",
+        }
+    }
+
+    /// The key that does the same outside the palette.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Dashboard => "alt+1",
+            Self::Board => "alt+2",
+            Self::MergeRequests => "alt+3",
+            Self::Claude => "alt+4",
+            Self::Settings => "alt+5",
+            Self::Refresh => "r",
+            Self::Scope => "m",
+            Self::Team => "S",
+            Self::ByPerson => "P",
+            Self::Preview => "p",
+            Self::FoldUnassigned => "u",
+            Self::FoldBacklog => "b",
+            Self::GroupByProject => "p",
+            Self::Help => "?",
+            Self::Suspend => "ctrl-z",
+            Self::Quit => "q",
+        }
+    }
+}
+
+/// The groups results are listed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Recent,
+    Command,
+    Ticket,
+    MergeRequest,
+    Review,
+    Session,
+    Thread,
+    Job,
+    Setting,
+    Ignored,
+}
+
+impl Kind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Recent => "Recent",
+            Self::Command => "Commands",
+            Self::Ticket => "Tickets",
+            Self::MergeRequest => "Merge requests",
+            Self::Review => "Reviews",
+            Self::Session => "Claude sessions",
+            Self::Thread => "Review threads",
+            Self::Job => "Failed jobs",
+            Self::Setting => "Settings",
+            Self::Ignored => "Ignored",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub kind: Kind,
+    pub target: Target,
+    /// `SHOP-142`, `api!482`, a command's name, ...
+    pub title: String,
+    pub text: String,
+    /// Status, author, pipeline: shown dimmed.
+    pub detail: String,
+}
+
+/// The palette, while it is open.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Palette {
+    pub query: TextField,
+    pub cursor: usize,
+    pub stage: Stage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Stage {
+    #[default]
+    Results,
+    /// What can be done with one result (`Tab`).
+    Actions { entry: Box<Entry>, cursor: usize },
+}
+
+/// What can be done with a result. The first of `actions` is what `⏎`
+/// does on the result itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Do {
+    Run,
+    Open,
+    OpenLog,
+    Browser,
+    Claude,
+    EditPrompt,
+    Sessions,
+    Chat,
+    Worktree,
+    MoveTo,
+    AssignMe,
+    UnassignMe,
+    TakeIntoSprint,
+    CopyLink,
+    OpenMr,
+    GoToTicket,
+    Reply,
+    Resolve,
+    Finish,
+    Ignore,
+    Unignore,
+}
+
+/// Narrows the search to some kinds: `>` commands, `#` tickets, `!` merge
+/// requests (reviews and failed jobs too), `@` Claude sessions, `?` threads.
+fn prefix(query: &str) -> (Option<&'static [Kind]>, &str) {
+    let query = query.trim_start();
+    let kinds: &'static [Kind] = match query.chars().next() {
+        Some('>') => &[Kind::Command],
+        Some('#') => &[Kind::Ticket],
+        Some('!') => &[Kind::MergeRequest, Kind::Review, Kind::Job],
+        Some('@') => &[Kind::Session],
+        Some('?') => &[Kind::Thread],
+        _ => return (None, query.trim()),
+    };
+    (Some(kinds), query[1..].trim())
+}
+
+/// The results for `query`, in the order they are listed: grouped by
+/// kind, the group with the best match first, the best first within each.
+/// An empty query lists what was used recently, then the commands.
+pub fn results(state: &State, query: &str) -> Vec<Entry> {
+    let (kinds, text) = prefix(query);
+    let all = candidates(state);
+    let wanted = |entry: &Entry| kinds.is_none_or(|kinds| kinds.contains(&entry.kind));
+    if text.is_empty() {
+        if kinds.is_some() {
+            return all.into_iter().filter(wanted).take(SHOWN).collect();
+        }
+        let mut list: Vec<Entry> = state
+            .palette_recents
+            .iter()
+            .filter_map(|target| all.iter().find(|e| e.target == *target))
+            .map(|entry| Entry {
+                kind: Kind::Recent,
+                ..entry.clone()
+            })
+            .collect();
+        list.extend(all.into_iter().filter(|e| e.kind == Kind::Command));
+        return list;
+    }
+
+    // Words must appear as typed, in any order: fuzzy letters spread over
+    // long summaries match far too much for a search over everything.
+    let pattern = Pattern::new(
+        text,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Substring,
+    );
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buf = Vec::new();
+    let lowered = text.to_lowercase();
+    let mut scored: Vec<(u32, Entry)> = all
+        .into_iter()
+        .filter(wanted)
+        .filter_map(|entry| {
+            let haystack = format!("{} {} {}", entry.title, entry.text, entry.detail);
+            let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
+            // A key or reference typed in full goes first.
+            let title = entry.title.to_lowercase();
+            let exact =
+                if title == lowered || title.ends_with(&lowered) && lowered.contains(['-', '!']) {
+                    10_000
+                } else if title.starts_with(&lowered) {
+                    1_000
+                } else {
+                    0
+                };
+            Some((score + exact, entry))
+        })
+        .collect();
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    scored.truncate(SHOWN);
+
+    // Groups in the order of their best result, each keeping its order.
+    let mut order: Vec<Kind> = Vec::new();
+    for (_, entry) in &scored {
+        if !order.contains(&entry.kind) {
+            order.push(entry.kind);
+        }
+    }
+    let mut list: Vec<Entry> = scored.into_iter().map(|(_, entry)| entry).collect();
+    list.sort_by_key(|entry| order.iter().position(|k| *k == entry.kind));
+    list
+}
+
+fn short(project: &str) -> &str {
+    project.rsplit('/').next().unwrap_or(project)
+}
+
+fn mr_title(mr: &MergeRequest) -> String {
+    format!("{}{}", short(&mr.project), mr.reference())
+}
+
+fn mr_detail(mr: &MergeRequest) -> String {
+    let mut parts = Vec::new();
+    match mr.state {
+        MrState::Merged => parts.push("merged".to_owned()),
+        MrState::Closed => parts.push("closed".to_owned()),
+        MrState::Opened => {
+            if mr.draft {
+                parts.push("draft".to_owned());
+            }
+            if let Some(pipeline) = mr.pipeline {
+                parts.push(format!("pipeline {}", pipeline.label()));
+            }
+        }
+    }
+    if !mr.authored_by_me && !mr.author.name.is_empty() {
+        parts.push(format!("by {}", mr.author.name));
+    }
+    parts.join(", ")
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    line.trim().chars().take(100).collect()
+}
+
+/// Everything the palette can find, before the query narrows it.
+fn candidates(state: &State) -> Vec<Entry> {
+    let mut all: Vec<Entry> = Command::ALL
+        .into_iter()
+        .map(|command| Entry {
+            kind: Kind::Command,
+            target: Target::Command { command },
+            title: command.title().to_owned(),
+            text: String::new(),
+            detail: command.key().to_owned(),
+        })
+        .collect();
+
+    let mut issues: Vec<_> = state
+        .issues
+        .values()
+        .chain(state.outside.values().filter_map(|issue| match issue {
+            super::state::Loadable::Ready(issue) => Some(issue),
+            _ => None,
+        }))
+        .filter(|issue| !state.ignored_tickets.contains_key(&issue.key))
+        .collect();
+    issues.sort_by_key(|issue| std::cmp::Reverse(issue.updated));
+    all.extend(issues.into_iter().map(|issue| {
+        let assignee = issue
+            .assignee
+            .as_ref()
+            .map_or_else(|| "unassigned".to_owned(), |p| p.display_name.clone());
+        Entry {
+            kind: Kind::Ticket,
+            target: Target::Ticket {
+                key: issue.key.clone(),
+            },
+            title: issue.key.0.clone(),
+            text: issue.summary.clone(),
+            detail: format!("{}, {}, {assignee}", issue.issue_type, issue.status.name),
+        }
+    }));
+
+    let gitlab = &state.gitlab;
+    let mut mrs: Vec<&MergeRequest> = gitlab
+        .mrs
+        .values()
+        .chain(
+            gitlab
+                .merged
+                .iter()
+                .filter(|m| !gitlab.mrs.contains_key(&m.id)),
+        )
+        .filter(|mr| !gitlab.ignored.contains_key(&mr.id))
+        .collect();
+    mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+    for mr in &mrs {
+        let review = !mr.authored_by_me
+            && mr.state == MrState::Opened
+            && (mr.review_requested || gitlab.team.contains(&mr.id));
+        all.push(Entry {
+            kind: if review {
+                Kind::Review
+            } else {
+                Kind::MergeRequest
+            },
+            target: Target::Mr { id: mr.id.clone() },
+            title: mr_title(mr),
+            text: mr.title.clone(),
+            detail: mr_detail(mr),
+        });
+    }
+
+    let mut sessions: Vec<_> = state.sessions.iter().collect();
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.last_used_at));
+    for session in sessions {
+        let status = if session.finished_at.is_some() {
+            "finished"
+        } else if state.session_running(session) {
+            "running"
+        } else {
+            "ended"
+        };
+        all.push(Entry {
+            kind: Kind::Session,
+            target: Target::Session {
+                id: session.session_id.clone(),
+            },
+            title: if session.label.is_empty() {
+                session.key.0.clone()
+            } else {
+                session.label.clone()
+            },
+            text: claude_view::item_title(state, &session.key).unwrap_or_default(),
+            detail: format!("{}, {status}", session.doing()),
+        });
+    }
+    for other in &state.other_sessions {
+        all.push(Entry {
+            kind: Kind::Session,
+            target: Target::Other { pid: other.pid },
+            title: other
+                .ticket
+                .as_ref()
+                .map_or_else(|| "claude".to_owned(), |k| k.0.clone()),
+            text: other.cwd.display().to_string(),
+            detail: "not started by Kanso".to_owned(),
+        });
+    }
+
+    // Threads and failed jobs of the merge requests whose details are loaded.
+    for mr in &mrs {
+        let Some(DetailState::Ready(detail)) = gitlab.detail(&mr.id) else {
+            continue;
+        };
+        if mr.state != MrState::Opened {
+            continue;
+        }
+        for (index, t) in detail.threads.iter().enumerate() {
+            all.push(Entry {
+                kind: Kind::Thread,
+                target: Target::Thread {
+                    mr: mr.id.clone(),
+                    index,
+                },
+                title: mr_title(mr),
+                text: first_line(&t.body),
+                detail: match &t.location {
+                    Some(location) => format!("{}, {location}", t.author),
+                    None => t.author.clone(),
+                },
+            });
+        }
+        for (offset, job) in detail.failed_jobs.iter().enumerate() {
+            all.push(Entry {
+                kind: Kind::Job,
+                target: Target::Job {
+                    mr: mr.id.clone(),
+                    index: detail.threads.len() + offset,
+                },
+                title: mr_title(mr),
+                text: format!("{} failed", job.name),
+                detail: format!("stage {}, pipeline failed", job.stage),
+            });
+        }
+    }
+
+    for (row, field) in FIELDS.iter().enumerate() {
+        all.push(Entry {
+            kind: Kind::Setting,
+            target: Target::Setting { row },
+            title: field.label.to_owned(),
+            text: field.help.to_owned(),
+            detail: field.section.to_owned(),
+        });
+    }
+    for (offset, kind) in PromptKind::ALL.into_iter().enumerate() {
+        all.push(Entry {
+            kind: Kind::Setting,
+            target: Target::Setting {
+                row: FIELDS.len() + offset,
+            },
+            title: format!("{} prompt", kind.title()),
+            text: kind.used_for().to_owned(),
+            detail: format!("prompts/{}", kind.file_name()),
+        });
+    }
+    all.push(Entry {
+        kind: Kind::Setting,
+        target: Target::Setting {
+            row: super::state::SettingsRow::COUNT - 1,
+        },
+        title: "Ignored items".to_owned(),
+        text: "What i set aside, to search and bring back".to_owned(),
+        detail: "Settings".to_owned(),
+    });
+
+    for ignored in state.ignored() {
+        all.push(Entry {
+            kind: Kind::Ignored,
+            target: Target::Ignored {
+                target: ignored.target.clone(),
+            },
+            title: ignored.label.clone(),
+            text: ignored.title.clone(),
+            detail: format!("ignored {}", ignored.target.kind()),
+        });
+    }
+    all
+}
+
+/// What can be done with `target`, the default first, with the key that
+/// does the same in the views.
+pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
+    match target {
+        Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
+        Target::Ticket { key } => {
+            let on_board = on_board(state, key);
+            let mut list = vec![(Do::Open, "Open details", "⏎")];
+            if on_board {
+                list.push((Do::MoveTo, "Move to…", "t"));
+                let mine = state
+                    .issue(key)
+                    .and_then(|i| i.assignee.as_ref())
+                    .zip(state.me.as_ref())
+                    .is_some_and(|(a, me)| a.account_id == me.account_id);
+                if state.me.is_some() {
+                    list.push(if mine {
+                        (Do::UnassignMe, "Unassign me", "")
+                    } else {
+                        (Do::AssignMe, "Assign to me", "")
+                    });
+                }
+                if state.in_backlog(key) && state.current_sprint().is_some() {
+                    list.push((Do::TakeIntoSprint, "Take into the sprint", ""));
+                }
+            }
+            list.extend([
+                (Do::Claude, "Start Claude", "c"),
+                (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
+                (Do::Sessions, "Claude sessions", "s"),
+                (Do::Chat, "Chat with Claude", "a"),
+                (Do::Worktree, "Worktree", "w"),
+            ]);
+            if !state.linked_mrs(key).is_empty() {
+                list.push((Do::OpenMr, "Its merge request", "O"));
+            }
+            list.extend([
+                (Do::Browser, "Open in Jira", "o"),
+                (Do::CopyLink, "Copy link", "y"),
+                (Do::Ignore, "Ignore", "i"),
+            ]);
+            list
+        }
+        Target::Mr { id } => {
+            let mut list = vec![
+                (Do::Open, "Open in Merge requests", "⏎"),
+                (Do::Browser, "Open in GitLab", "o"),
+            ];
+            if state.ticket_of(id).is_some() {
+                list.push((Do::GoToTicket, "Its ticket", "\\"));
+            }
+            list.extend([
+                (Do::Claude, "Start Claude", "c"),
+                (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
+                (Do::Chat, "Chat with Claude", "a"),
+                (Do::Sessions, "Claude sessions", "s"),
+                (Do::Ignore, "Ignore", "i"),
+            ]);
+            list
+        }
+        Target::Thread { .. } => vec![
+            (Do::Open, "Open the thread", "⏎"),
+            (Do::Reply, "Reply", "r"),
+            (Do::Resolve, "Resolve", "x"),
+            (Do::Claude, "Start Claude on it", "c"),
+            (Do::Browser, "Open in GitLab", "o"),
+        ],
+        Target::Job { .. } => vec![
+            (Do::OpenLog, "Open its log", "⏎"),
+            (Do::Claude, "Start Claude to fix it", "c"),
+            (Do::Browser, "Open in GitLab", "o"),
+        ],
+        Target::Session { .. } => vec![
+            (Do::Open, "Open in the Claude view", "⏎"),
+            (Do::Finish, "Finish (stops it when it runs)", "x"),
+            (Do::GoToTicket, "Its ticket", "\\"),
+        ],
+        Target::Other { .. } => vec![(Do::Open, "Where it runs", "⏎")],
+        Target::Setting { .. } => vec![(Do::Open, "Open in Settings", "⏎")],
+        Target::Ignored { .. } => vec![(Do::Unignore, "Bring back", "⏎")],
+    }
+}
+
+pub fn open(state: &mut State) {
+    state.modal = Some(Modal::Palette(Box::default()));
+}
+
+fn palette(state: &mut State) -> Option<&mut Palette> {
+    match &mut state.modal {
+        Some(Modal::Palette(palette)) => Some(palette),
+        _ => None,
+    }
+}
+
+pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::Palette(current)) = &state.modal else {
+        return vec![];
+    };
+    let (query, cursor, stage) = (
+        current.query.0.value().to_owned(),
+        current.cursor,
+        current.stage.clone(),
+    );
+    let at_end = current.query.0.cursor() == current.query.0.value().chars().count();
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if ctrl && key.code == KeyCode::Char('c') {
+        state.modal = None;
+        return vec![];
+    }
+    let up = key.code == KeyCode::Up || (ctrl && key.code == KeyCode::Char('p'));
+    let down = key.code == KeyCode::Down || (ctrl && key.code == KeyCode::Char('n'));
+    match stage {
+        Stage::Results => {
+            let list = results(state, &query);
+            let selected = list.get(cursor).cloned();
+            let last = list.len().saturating_sub(1);
+            if key.code == KeyCode::Enter {
+                if let Some(entry) = selected {
+                    let first = actions(state, &entry.target)[0].0;
+                    return run(state, &entry.target, first);
+                }
+                return vec![];
+            }
+            let Some(palette) = palette(state) else {
+                return vec![];
+            };
+            let to_actions = key.code == KeyCode::Tab || (key.code == KeyCode::Right && at_end);
+            if key.code == KeyCode::Esc {
+                state.modal = None;
+            } else if up {
+                palette.cursor = cursor.saturating_sub(1);
+            } else if down {
+                palette.cursor = (cursor + 1).min(last);
+            } else if to_actions {
+                if let Some(entry) = selected {
+                    palette.stage = Stage::Actions {
+                        entry: Box::new(entry),
+                        cursor: 0,
+                    };
+                }
+            } else if let Some(request) = crate::ui::input::request(key) {
+                palette.query.0.handle(request);
+                palette.cursor = 0;
+            }
+        }
+        Stage::Actions { entry, cursor: at } => {
+            let list = actions(state, &entry.target);
+            let last = list.len().saturating_sub(1);
+            let picked = match key.code {
+                KeyCode::Enter => list.get(at).map(|(what, ..)| *what),
+                // The views' own key for an action picks it here too.
+                KeyCode::Char(c) if !ctrl => {
+                    let typed = c.to_string();
+                    list.iter()
+                        .find(|(_, _, key)| *key == typed)
+                        .map(|(what, ..)| *what)
+                }
+                _ => None,
+            };
+            if let Some(what) = picked {
+                return run(state, &entry.target, what);
+            }
+            let Some(palette) = palette(state) else {
+                return vec![];
+            };
+            let to = if up {
+                at.saturating_sub(1)
+            } else if down {
+                (at + 1).min(last)
+            } else {
+                at
+            };
+            match key.code {
+                KeyCode::Esc | KeyCode::Left | KeyCode::BackTab => palette.stage = Stage::Results,
+                _ => {
+                    if let Stage::Actions { cursor, .. } = &mut palette.stage {
+                        *cursor = to;
+                    }
+                }
+            }
+        }
+    }
+    vec![]
+}
+
+pub fn paste(state: &mut State, text: &str) {
+    if let Some(palette) = palette(state)
+        && palette.stage == Stage::Results
+    {
+        crate::ui::input::paste(&mut palette.query.0, text);
+        palette.cursor = 0;
+    }
+}
+
+/// Whether the board shows the ticket as it is filtered now.
+fn on_board(state: &State, key: &IssueKey) -> bool {
+    state
+        .board
+        .columns
+        .iter()
+        .any(|column| column.keys.contains(key))
+}
+
+/// The ticket selected on the board, its detail closed, for the actions
+/// that work on the board's selection. False when the board does not show
+/// it, also without its `/` filter.
+fn select(state: &mut State, key: &IssueKey) -> bool {
+    state.view = View::Board;
+    state.close_detail();
+    if state.filter != BoardFilter::Off && !on_board(state, key) {
+        state.filter = BoardFilter::Off;
+        state.rebuild_board();
+    }
+    state.select(key)
+}
+
+/// Does `what` to `target`, closing the palette and remembering the target.
+pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
+    state.modal = None;
+    state.palette_recents.retain(|t| t != target);
+    state.palette_recents.insert(0, target.clone());
+    state.palette_recents.truncate(RECENTS);
+    let mut cmds = vec![Cmd::SaveRecents(state.palette_recents.clone())];
+    cmds.extend(match target {
+        Target::Command { command } => command_run(state, *command),
+        Target::Ticket { key } => ticket(state, key, what),
+        Target::Mr { id } => merge_request(state, id, what),
+        Target::Thread { mr, index } | Target::Job { mr, index } => {
+            mr_item(state, mr, *index, what)
+        }
+        Target::Session { id } => session(state, id, what),
+        Target::Other { pid } => {
+            let tty = state
+                .other_sessions
+                .iter()
+                .find(|o| o.pid == *pid)
+                .and_then(|o| o.tty.clone());
+            state.notice = Some(Notice::info(match tty {
+                Some(tty) => format!("Started outside Kanso; it runs in the terminal on {tty}"),
+                None => "Started outside Kanso; Kanso cannot show it".to_owned(),
+            }));
+            vec![]
+        }
+        Target::Setting { row } => {
+            state.view = View::Settings;
+            let cmds = settings::shown(state);
+            if let super::state::Loadable::Ready(view) = &mut state.settings {
+                view.cursor = (*row).min(SettingsRow::COUNT - 1);
+            }
+            cmds
+        }
+        Target::Ignored { target } => ignore::unignore(state, target.clone()),
+    });
+    cmds
+}
+
+fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
+    let board = |state: &mut State, action: Action| {
+        state.view = View::Board;
+        state.close_detail();
+        update::act(state, action)
+    };
+    match command {
+        Command::Dashboard => update::act(state, Action::SwitchView(1)),
+        Command::Board => update::act(state, Action::SwitchView(2)),
+        Command::MergeRequests => update::act(state, Action::SwitchView(3)),
+        Command::Claude => update::act(state, Action::SwitchView(4)),
+        Command::Settings => update::act(state, Action::SwitchView(5)),
+        Command::Refresh => vec![Cmd::Refresh],
+        Command::Scope => board(state, Action::ToggleScope),
+        Command::Team => board(state, Action::ToggleTeam),
+        Command::ByPerson => board(state, Action::ByPerson),
+        Command::Preview => board(state, Action::TogglePreview),
+        Command::FoldUnassigned => board(state, Action::ToggleUnassigned),
+        Command::FoldBacklog => board(state, Action::ToggleBacklog),
+        Command::GroupByProject => update::group_by_project(state),
+        Command::Help => {
+            state.modal = Some(Modal::Help);
+            vec![]
+        }
+        Command::Suspend => vec![Cmd::Suspend],
+        Command::Quit => update::act(state, Action::Quit),
+    }
+}
+
+fn ticket(state: &mut State, key: &IssueKey, what: Do) -> Vec<Cmd> {
+    let url = state.issue(key).map(|issue| issue.url.clone());
+    match what {
+        Do::Claude | Do::EditPrompt | Do::Worktree => {
+            let task = match claude_task::ticket(state, key) {
+                Ok(task) => task,
+                Err(message) => {
+                    state.notice = Some(Notice::info(message));
+                    return vec![];
+                }
+            };
+            match what {
+                Do::EditPrompt => vec![Cmd::LoadPrompt(Box::new(task))],
+                Do::Worktree => launch::choose_repo(state, task, Intent::WorktreeOnly),
+                _ => launch::begin(state, task, Intent::Claude { resume: false }),
+            }
+        }
+        Do::Sessions => claude_view::show_item(state, key.clone()),
+        Do::Chat => {
+            let mut cmds = update::open_ticket(state, key);
+            cmds.extend(chat::open(state));
+            cmds
+        }
+        Do::MoveTo | Do::AssignMe | Do::UnassignMe | Do::TakeIntoSprint => {
+            if !select(state, key) {
+                state.notice = Some(Notice::info(format!("{key} is not on the board")));
+                return vec![];
+            }
+            let action = match what {
+                Do::MoveTo => return menu::open(state, true),
+                Do::AssignMe => MenuAction::AssignToMe,
+                Do::UnassignMe => MenuAction::UnassignMe,
+                _ => MenuAction::TakeIntoSprint,
+            };
+            let mut cmds = menu::open(state, false);
+            cmds.extend(menu::activate(state, action));
+            cmds
+        }
+        Do::OpenMr => match state.linked_mrs(key).first().map(|mr| mr.id.clone()) {
+            Some(id) => update::show_mr(state, key, id),
+            None => vec![],
+        },
+        Do::Browser => url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default(),
+        Do::CopyLink => url
+            .map(|text| {
+                vec![Cmd::Copy {
+                    text,
+                    what: format!("the link to {key}"),
+                }]
+            })
+            .unwrap_or_default(),
+        Do::Ignore => ignore::ignore(state, Ignorable::Ticket(key.clone())),
+        _ => update::open_ticket(state, key),
+    }
+}
+
+fn merge_request(state: &mut State, id: &MrId, what: Do) -> Vec<Cmd> {
+    let Some(mr) = state.gitlab.get(id).cloned() else {
+        state.notice = Some(Notice::info(format!("{id} is no longer listed")));
+        return vec![];
+    };
+    let ticket = state.ticket_of(id).cloned();
+    let pin = ticket.clone().unwrap_or_else(|| IssueKey(id.0.clone()));
+    match what {
+        Do::Browser => vec![Cmd::OpenUrl(mr.web_url.clone())],
+        Do::GoToTicket => match ticket {
+            Some(key) => update::open_ticket(state, &key),
+            None => vec![],
+        },
+        Do::Claude => {
+            let task = claude_task::merge_request(state, &mr, None);
+            launch::begin(state, task, Intent::Claude { resume: false })
+        }
+        Do::EditPrompt => {
+            let task = claude_task::merge_request(state, &mr, None);
+            vec![Cmd::LoadPrompt(Box::new(task))]
+        }
+        Do::Chat => {
+            let mut cmds = update::show_mr(state, &pin, id.clone());
+            cmds.extend(chat::open(state));
+            cmds
+        }
+        Do::Sessions => claude_view::show_item(state, IssueKey(id.0.clone())),
+        Do::Ignore => ignore::ignore(state, Ignorable::Mr(id.clone())),
+        _ => {
+            let cmds = update::show_mr(state, &pin, id.clone());
+            state.gitlab.pane = MrPane::Panel {
+                cursor: 0,
+                scroll: 0,
+            };
+            cmds
+        }
+    }
+}
+
+fn mr_item(state: &mut State, id: &MrId, index: usize, what: Do) -> Vec<Cmd> {
+    let Some(mr) = state.gitlab.get(id).cloned() else {
+        state.notice = Some(Notice::info(format!("{id} is no longer listed")));
+        return vec![];
+    };
+    match what {
+        Do::Browser => {
+            let job_url = match state.gitlab.items(&mr).get(index) {
+                Some(super::state::ReviewItem::Job(_, job)) => job.web_url.clone(),
+                _ => None,
+            };
+            vec![Cmd::OpenUrl(job_url.unwrap_or(mr.web_url))]
+        }
+        Do::Claude => {
+            let item = state.gitlab.items(&mr).get(index).copied();
+            let task = claude_task::merge_request(state, &mr, item);
+            launch::begin(state, task, Intent::Claude { resume: false })
+        }
+        Do::Reply | Do::Resolve => {
+            let mut cmds = update::open_mr_item(state, id, index);
+            let action = if what == Do::Reply {
+                Action::Reply
+            } else {
+                Action::Resolve
+            };
+            cmds.extend(thread::act(state, action));
+            cmds
+        }
+        _ => update::open_mr_item(state, id, index),
+    }
+}
+
+fn session(state: &mut State, id: &str, what: Do) -> Vec<Cmd> {
+    match what {
+        Do::Finish => match state.sessions.get(id).cloned() {
+            Some(session) => claude_view::finish(state, &session, Some(id)),
+            None => vec![],
+        },
+        Do::GoToTicket => {
+            let key = state.sessions.get(id).map(|s| s.key.clone());
+            let ticket = match key {
+                Some(key) if key.0.contains('!') => state.ticket_of(&MrId(key.0)).cloned(),
+                other => other,
+            };
+            match ticket {
+                Some(key) => update::open_ticket(state, &key),
+                None => {
+                    state.notice = Some(Notice::info("No ticket is linked to this session"));
+                    vec![]
+                }
+            }
+        }
+        _ => claude_view::open(state, id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use jiff::Timestamp;
+
+    use super::*;
+    use crate::app::msg::{Msg, SyncEvent};
+    use crate::app::state::{ClaudeFocus, ClaudePane, Focus, Mode, Side};
+    use crate::app::update::update;
+    use crate::domain::board::tests::{issue, layout};
+    use crate::domain::link::tests::mr;
+    use crate::domain::{GitlabUser, Me, Scope};
+    use crate::gitlab::GitlabSnapshot;
+    use crate::jira::JiraSnapshot;
+
+    fn state() -> State {
+        let mut state = State::new(Scope::All);
+        let mut export = issue("KAN-1", "1", 0);
+        export.summary = "Export invoices as CSV".into();
+        let mut coupons = issue("KAN-2", "1", 1);
+        coupons.summary = "Coupon codes are case sensitive".into();
+        update(
+            &mut state,
+            Msg::Sync(SyncEvent::Finished {
+                snapshot: Box::new(JiraSnapshot {
+                    me: Me {
+                        account_id: "me".into(),
+                        display_name: "Me".into(),
+                    },
+                    layout: layout(),
+                    issues: vec![export, coupons, issue("KAN-12", "2", 2)],
+                    sprints: vec![],
+                    backlog: None,
+                    mr_links: Default::default(),
+                }),
+                at: Timestamp::UNIX_EPOCH,
+            }),
+        );
+        state.apply_gitlab(GitlabSnapshot {
+            me: GitlabUser {
+                username: "me".into(),
+                name: "Me".into(),
+            },
+            mrs: vec![mr(4, "KAN-1-export", "Export as CSV")],
+            warnings: vec![],
+        });
+        state
+    }
+
+    fn titles(entries: &[Entry]) -> Vec<String> {
+        entries.iter().map(|e| e.title.clone()).collect()
+    }
+
+    fn press(state: &mut State, code: KeyCode) -> Vec<Cmd> {
+        update(state, Msg::Key(KeyEvent::new(code, KeyModifiers::NONE)))
+    }
+
+    fn ctrl(state: &mut State, c: char) -> Vec<Cmd> {
+        update(
+            state,
+            Msg::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)),
+        )
+    }
+
+    fn type_text(state: &mut State, text: &str) {
+        for c in text.chars() {
+            press(state, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn words_match_as_typed_and_a_full_key_comes_first() {
+        let state = state();
+        assert_eq!(
+            titles(&results(&state, "csv")),
+            ["KAN-1", "api!4"],
+            "not the coupon ticket, whose letters only happen to spell it"
+        );
+        assert_eq!(titles(&results(&state, "kan-12"))[0], "KAN-12");
+        assert_eq!(titles(&results(&state, "csv export")), ["KAN-1", "api!4"]);
+    }
+
+    #[test]
+    fn a_prefix_narrows_to_one_kind() {
+        let state = state();
+        assert_eq!(titles(&results(&state, "!csv")), ["api!4"]);
+        assert_eq!(titles(&results(&state, "#csv")), ["KAN-1"]);
+        let commands = results(&state, ">board");
+        assert!(!commands.is_empty());
+        assert!(commands.iter().all(|e| e.kind == Kind::Command));
+        assert!(results(&state, "#").iter().all(|e| e.kind == Kind::Ticket));
+    }
+
+    #[test]
+    fn an_empty_query_lists_the_recent_first_then_the_commands() {
+        let mut state = state();
+        state.palette_recents = vec![Target::Ticket {
+            key: "KAN-2".into(),
+        }];
+        let list = results(&state, "");
+        assert_eq!(list[0].kind, Kind::Recent);
+        assert_eq!(list[0].title, "KAN-2");
+        assert!(list[1..].iter().all(|e| e.kind == Kind::Command));
+    }
+
+    #[test]
+    fn no_two_actions_share_a_key() {
+        let state = state();
+        for target in [
+            Target::Ticket {
+                key: "KAN-1".into(),
+            },
+            Target::Mr {
+                id: MrId::new("group/api", 4),
+            },
+            Target::Thread {
+                mr: MrId::new("group/api", 4),
+                index: 0,
+            },
+            Target::Job {
+                mr: MrId::new("group/api", 4),
+                index: 0,
+            },
+            Target::Session { id: "s".into() },
+        ] {
+            let keys: Vec<&str> = actions(&state, &target)
+                .into_iter()
+                .map(|(_, _, key)| key)
+                .filter(|key| !key.is_empty())
+                .collect();
+            let mut unique = keys.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(keys.len(), unique.len(), "{target:?}: {keys:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_k_searches_and_enter_opens_what_is_found() {
+        let mut state = state();
+        state.view = View::Board;
+        ctrl(&mut state, 'k');
+        assert!(matches!(state.modal, Some(Modal::Palette(_))));
+        type_text(&mut state, "kan-12");
+        let cmds = press(&mut state, KeyCode::Enter);
+        assert!(matches!(cmds.first(), Some(Cmd::SaveRecents(r)) if r.len() == 1));
+        assert_eq!(state.modal, None);
+        assert_eq!(state.mode(), Mode::Detail);
+        assert_eq!(state.selected_key().map(|k| k.0.as_str()), Some("KAN-12"));
+        assert_eq!(
+            state.palette_recents,
+            [Target::Ticket {
+                key: "KAN-12".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn tab_lists_the_actions_and_their_keys_pick_them() {
+        let mut state = state();
+        ctrl(&mut state, 'k');
+        type_text(&mut state, "kan-1 ");
+        press(&mut state, KeyCode::Tab);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Palette(p)) if matches!(p.stage, Stage::Actions { .. })
+        ));
+        press(&mut state, KeyCode::Esc);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Palette(p)) if p.stage == Stage::Results
+        ));
+        press(&mut state, KeyCode::Tab);
+        let cmds = press(&mut state, KeyCode::Char('i'));
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::Ignore(_))), "{cmds:?}");
+        assert!(!state.select(&"KAN-1".into()), "ignored, off the board");
+    }
+
+    #[test]
+    fn ctrl_k_is_claudes_while_claude_has_the_keys() {
+        let mut state = state();
+        state.view = View::Claude;
+        state.claude_view.pane = ClaudePane::Shown {
+            session_id: "s".into(),
+            screen: crate::term::embed::Screen::new((80, 24)),
+            side: Side::Session,
+        };
+        let cmds = ctrl(&mut state, 'k');
+        assert!(matches!(cmds.as_slice(), [Cmd::TermInput(bytes)] if bytes == &[0x0b]));
+        assert_eq!(state.modal, None);
+
+        state.claude_view.pane.focus(Side::Sidebar);
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
+        ctrl(&mut state, 'k');
+        assert!(matches!(state.modal, Some(Modal::Palette(_))));
+    }
+}

@@ -1,0 +1,182 @@
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+
+use super::{input, sections, theme};
+use crate::app::palette::{self, Entry, Palette, Stage};
+use crate::app::state::State;
+
+/// Width of the title column: keys and references line up.
+const TITLE: usize = 22;
+
+/// The palette in the upper part of the screen, over whatever is shown.
+pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(4).min(110);
+    let height = screen.height.saturating_sub(4).min(28);
+    let area = Rect::new(
+        screen.x + (screen.width - width) / 2,
+        screen.y + (screen.height - height) / 4,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let footer = match palette.stage {
+        Stage::Results => " ⏎ open · tab actions · ↑/↓ move · esc close ",
+        Stage::Actions { .. } => " ⏎ do · its key does it too · esc back ",
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::selected_border())
+        .title(Span::styled(" Search ", theme::bold()))
+        .title_bottom(Line::styled(footer, theme::muted()).right_aligned());
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(block, area);
+    let [search, rule, list] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(inner);
+
+    let [prompt, field] =
+        Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(search);
+    frame.render_widget(
+        Paragraph::new(Span::styled("›", theme::bold().fg(theme::accent()))),
+        prompt,
+    );
+    input::render(
+        frame,
+        field,
+        &palette.query.0,
+        palette.stage == Stage::Results,
+        false,
+        "tickets, merge requests, sessions, threads, jobs, settings; > commands, # tickets, ! merge requests, @ sessions, ? threads",
+    );
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            "─".repeat(usize::from(rule.width)),
+            theme::border(),
+        )),
+        rule,
+    );
+
+    match &palette.stage {
+        Stage::Results => {
+            let entries = palette::results(state, palette.query.0.value());
+            render_results(frame, list, &entries, palette.cursor);
+        }
+        Stage::Actions { entry, cursor } => {
+            render_actions(frame, list, state, entry, *cursor);
+        }
+    }
+}
+
+fn render_results(frame: &mut Frame, area: Rect, entries: &[Entry], cursor: usize) {
+    if entries.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::styled("Nothing matches.", theme::muted())),
+            area,
+        );
+        return;
+    }
+    let width = usize::from(area.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut kind = None;
+    let mut selected_line = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        if kind != Some(entry.kind) {
+            kind = Some(entry.kind);
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(entry.kind.title(), theme::muted()));
+        }
+        let selected = index == cursor;
+        if selected {
+            selected_line = lines.len();
+        }
+        lines.push(row(entry, selected, width));
+    }
+    let height = usize::from(area.height);
+    let offset = (selected_line + 2).saturating_sub(height);
+    frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+}
+
+fn row(entry: &Entry, selected: bool, width: usize) -> Line<'static> {
+    let (marker, title_style, text_style) = if selected {
+        let on = theme::bold().fg(theme::on_accent()).bg(theme::accent());
+        ("▸ ", on, on)
+    } else {
+        ("  ", theme::bold(), Style::new())
+    };
+    let title = if entry.text.is_empty() {
+        entry.title.clone()
+    } else {
+        format!("{:<TITLE$}", entry.title)
+    };
+    let mut spans = vec![
+        Span::styled(marker, title_style),
+        Span::styled(title, title_style),
+    ];
+    if !entry.text.is_empty() {
+        spans.push(Span::styled(format!(" {}", entry.text), text_style));
+    }
+    if !entry.detail.is_empty() {
+        let style = if selected { text_style } else { theme::muted() };
+        spans.push(Span::styled(format!("  {}", entry.detail), style));
+    }
+    let line = sections::fit(Line::from(spans), width);
+    if !selected {
+        return line;
+    }
+    // The selected row is a bar across the list.
+    let used: usize = line.spans.iter().map(|s| s.width()).sum();
+    let mut spans = line.spans;
+    spans.push(Span::styled(
+        " ".repeat(width.saturating_sub(used)),
+        text_style,
+    ));
+    Line::from(spans)
+}
+
+fn render_actions(frame: &mut Frame, area: Rect, state: &State, entry: &Entry, cursor: usize) {
+    let width = usize::from(area.width);
+    let mut lines = vec![
+        sections::fit(
+            Line::from(vec![
+                Span::styled(
+                    format!("{} ", entry.title),
+                    theme::bold().fg(theme::accent()),
+                ),
+                Span::raw(entry.text.clone()),
+            ]),
+            width,
+        ),
+        Line::default(),
+    ];
+    for (index, (_, label, key)) in palette::actions(state, &entry.target)
+        .into_iter()
+        .enumerate()
+    {
+        let selected = index == cursor;
+        let style = if selected {
+            theme::bold().fg(theme::on_accent()).bg(theme::accent())
+        } else {
+            Style::new()
+        };
+        let text = format!("{}{label}", if selected { "▸ " } else { "  " });
+        let pad = width.saturating_sub(text.chars().count() + key.chars().count() + 1);
+        lines.push(Line::from(vec![
+            Span::styled(text, style),
+            Span::styled(" ".repeat(pad), style),
+            Span::styled(
+                format!("{key} "),
+                if selected { style } else { theme::muted() },
+            ),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}

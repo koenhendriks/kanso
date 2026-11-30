@@ -94,6 +94,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             );
         }
         Modal::Help => render_help(frame, state),
+        Modal::Palette(palette) => super::palette::render(frame, state, palette),
     }
 }
 
