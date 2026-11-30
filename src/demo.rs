@@ -77,6 +77,7 @@ pub async fn run() -> Result<()> {
         if state.dirty {
             terminal.draw(|frame| {
                 ui::view(frame, &state);
+                ui::links::apply(frame.buffer_mut());
             })?;
             state.dirty = false;
             let size = ui::claude::terminal_size(terminal.size()?);

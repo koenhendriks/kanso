@@ -7,6 +7,7 @@ pub mod glyphs;
 pub mod images;
 pub mod input;
 mod keys;
+pub mod links;
 mod merge_requests;
 mod modal;
 mod mr;

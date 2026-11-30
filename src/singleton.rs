@@ -32,7 +32,7 @@ set -g set-clipboard on
 set -g allow-passthrough on
 set -g window-size latest
 set -g default-terminal tmux-256color
-set -as terminal-features ',*:RGB'
+set -as terminal-features ',*:RGB,*:hyperlinks'
 set -g remain-on-exit failed
 ";
 

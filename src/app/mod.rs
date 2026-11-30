@@ -231,7 +231,12 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
             }
             if state.dirty && Instant::now() >= next_draw {
                 let mut drawn = ui::Drawn::default();
-                terminal.draw(|frame| drawn = ui::view(frame, &state))?;
+                // Links go in last: test snapshots of ui::view stay
+                // free of escape codes.
+                terminal.draw(|frame| {
+                    drawn = ui::view(frame, &state);
+                    ui::links::apply(frame.buffer_mut());
+                })?;
                 state.dirty = false;
                 handle(&mut state, Msg::Drawn(drawn), &mut exec, &mut suspend_asked);
                 next_draw = Instant::now() + FRAME;
