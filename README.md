@@ -29,6 +29,8 @@ On first start Kanso asks for what it needs: your Jira site, email and an [API t
 
 `config.example.toml` documents every option for hand editing. `kanso config check` tests the config without starting the TUI.
 
+There is one Kanso at a time. `kanso` runs in a tmux session of its own (`tmux -L kanso-ui`, without a status line or prefix key, so it looks like any other terminal program), and starting `kanso` again, in the same or any other terminal, brings back the one that runs, moving it there. `Ctrl-z` leaves it running in the background, `q` quits it. Without tmux, or with `kanso --here`, it runs in the terminal it was started from, as before. If Kanso ever stops with an error, the error stays on screen until the next `kanso` starts it anew.
+
 The board is cached in `~/.cache/kanso/cache.sqlite`, so later starts show it immediately and refresh in the background. Logs go to `~/.local/state/kanso/kanso.log` (`KANSO_LOG=kanso=debug` for more).
 
 ## Onboarding
@@ -162,7 +164,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `i` | ignore the ticket (on the board), or the selected item on the Dashboard and in the Merge requests view: it no longer shows there or notifies; Settings lists what is ignored |
 | `Ctrl+K` | the [command palette](#command-palette): search everything, act on it, create Jira tickets |
 | `?` | every key of the screen you are on |
-| `Ctrl-z` | suspend Kanso like any shell job; `fg` brings it back |
+| `Ctrl-z` | leave Kanso running in the background; `kanso`, in any terminal, brings it back (with `--here`, it suspends like a shell job and `fg` brings it back) |
 | `q`, `Ctrl-c` | quit |
 
 Any of these can be moved to another key under `[keys]` in the config, for example `refresh = "f5"`; the status bar and `?` then show the new key. `config.example.toml` lists the action names.

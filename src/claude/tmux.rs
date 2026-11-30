@@ -7,8 +7,10 @@ use tokio::process::Command;
 
 use super::launch::LaunchSpec;
 
+/// Whether the user works in a tmux of their own; Kanso's own session
+/// does not count.
 pub fn in_tmux() -> bool {
-    std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+    crate::singleton::user_tmux().is_some()
 }
 
 /// Switches the user's tmux to a window (`@3`) or pane (`%7`) where a
@@ -175,7 +177,14 @@ async fn kanso_sessions() -> Option<HashSet<String>> {
 /// environment values.
 async fn tmux(args: &[String]) -> Result<String, String> {
     let subcommand = args.first().map_or("", String::as_str);
-    let output = Command::new("tmux")
+    let mut command = Command::new("tmux");
+    // Without -L this is the user's own tmux, which `TMUX` does not name
+    // inside Kanso's session.
+    match crate::singleton::user_tmux() {
+        Some(user) => command.env("TMUX", user),
+        None => command.env_remove("TMUX"),
+    };
+    let output = command
         .args(args)
         .stdin(Stdio::null())
         .kill_on_drop(true)

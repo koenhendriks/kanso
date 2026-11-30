@@ -67,6 +67,11 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     };
     let mut state = State::new(scope);
     state.view = state::View::Dashboard;
+    if store.is_none() {
+        state.notice = Some(state::Notice::error(
+            "No cache database (is another Kanso holding it?): ignored items and Claude sessions are not saved now",
+        ));
+    }
     state.repos = config.repos.clone();
     // Checked with the rest of the config when it was loaded.
     state.keymap = keymap::Keymap::new(&config.keys).unwrap_or_default();
@@ -344,6 +349,14 @@ async fn suspend(
     input: &mut Option<InputTask>,
     tx: &UnboundedSender<Msg>,
 ) -> Result<()> {
+    // In Kanso's own tmux session the terminal goes back to the shell and
+    // Kanso keeps running, so `kanso` finds it again. Stopping it would
+    // also stop it mid-write, holding the cache database locked.
+    if crate::singleton::inside() {
+        tracing::info!("left running in its tmux session");
+        crate::singleton::detach();
+        return Ok(());
+    }
     if !started_from_shell() {
         let _ = tx.send(Msg::Error(
             "Ctrl-z needs a shell to come back to with fg; Kanso was not started from one".into(),

@@ -14,6 +14,11 @@ pub struct Cli {
     #[arg(long)]
     pub debug: bool,
 
+    /// Run in this terminal rather than in Kanso's own tmux session, where
+    /// starting `kanso` again finds it
+    #[arg(long)]
+    pub here: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }

@@ -11,6 +11,7 @@ mod gitlab;
 mod jira;
 mod paths;
 mod setup;
+mod singleton;
 mod store;
 mod sync;
 mod term;
@@ -60,6 +61,10 @@ async fn main() -> Result<()> {
             paths
                 .create_dirs()
                 .wrap_err("creating cache/state directories")?;
+            if !cli.here {
+                singleton::enter(&paths.cache_dir.join("tmux-ui.conf"))
+                    .wrap_err("starting Kanso in its tmux session")?;
+            }
             let _log_guard = init_logging(&paths, cli.debug)?;
             let mut doc = config::ConfigDoc::open(&paths.config)?;
             // Before the wizard, so it is themed too. The typed config does
