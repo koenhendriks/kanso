@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 100, 20)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                   Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────"
 "╭ My merge requests 2 ────────────────────────────────────────────────────────────────────────────╮ "
 "│  ▍api  group/ 1                                                                                 │ "
@@ -21,4 +21,4 @@ expression: "render(&state, 100, 20)"
 "│Pipeline   passed                                                                                 │"
 "│Approvals  1/2 by ada                                                                             │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" j/k move  ⏎ panel  a chat  c/C claude  d desc  t threads  \ ticket  p by proje synced 14 Nov 22:13 "
+" j/k move  ⏎ panel  a chat  c/C claude  s sessions  d desc  t threads  \ ticket synced 14 Nov 22:13 "

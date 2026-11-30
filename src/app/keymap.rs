@@ -67,6 +67,8 @@ pub enum Action {
     /// `i`: keep a ticket or merge request off the lists until Settings
     /// brings it back.
     Ignore,
+    /// `s`: the Claude view with the sessions of the focused item.
+    Sessions,
 }
 
 impl Action {
@@ -116,6 +118,7 @@ impl Action {
         ("test", Action::Test),
         ("discard", Action::Discard),
         ("ignore", Action::Ignore),
+        ("sessions", Action::Sessions),
     ];
 }
 
@@ -350,8 +353,29 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('i') => Some(Ignore),
+            KeyCode::Char('s') => Some(Sessions),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('?') => Some(Help),
+            _ => None,
+        };
+    }
+
+    // The list; a shown session takes its keys before the keymap does.
+    if view == View::Claude {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),
             _ => None,
         };
@@ -396,6 +420,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('d') => Some(JumpDescription),
             KeyCode::Char('t') => Some(JumpThreads),
             KeyCode::Char('i') => Some(Ignore),
+            KeyCode::Char('s') => Some(Sessions),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('a') => Some(Chat),
@@ -419,6 +444,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('w') => Some(Worktree),
         KeyCode::Char('o') => Some(OpenInBrowser),
         KeyCode::Char('O') => Some(OpenMr),
+        KeyCode::Char('s') => Some(Sessions),
         _ => None,
     };
     if common.is_some() {

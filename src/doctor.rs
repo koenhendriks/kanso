@@ -7,7 +7,7 @@ use std::process::Stdio;
 
 use tokio::process::Command;
 
-use crate::config::{self, Config, LauncherConfig};
+use crate::config::{self, Config};
 use crate::paths::Paths;
 use crate::{gitlab, jira};
 
@@ -76,7 +76,7 @@ pub async fn run(paths: &Paths) -> Vec<Check> {
     }
     checks.push(check_git().await);
     checks.push(check_claude(config.as_ref()).await);
-    checks.push(check_tmux(config.as_ref()).await);
+    checks.push(check_tmux().await);
     checks.push(check_notifications(config.as_ref()).await);
     checks.push(check_cache(paths).await);
     checks
@@ -247,31 +247,18 @@ fn missing_flags(help: &str) -> Vec<&'static str> {
         .collect()
 }
 
-async fn check_tmux(config: Option<&Config>) -> Check {
-    let wants_tmux = config.is_some_and(|c| {
-        matches!(
-            c.claude.launcher,
-            LauncherConfig::TmuxWindow | LauncherConfig::TmuxSplit
-        )
-    });
+async fn check_tmux() -> Check {
     match output("tmux", &["-V"]).await {
-        Ok(version) if crate::claude::tmux::in_tmux() => Check::ok(
-            "tmux",
-            format!("{}; Claude opens in a tmux window", version.trim()),
-        ),
         Ok(version) => Check::ok(
             "tmux",
             format!(
-                "{} (not inside it now: Claude takes over the terminal until it exits)",
+                "{}; Claude sessions run on Kanso's own tmux server",
                 version.trim()
             ),
         ),
-        Err(_) if wants_tmux => {
-            Check::fail("tmux", "not installed, but claude.launcher asks for it")
-        }
-        Err(_) => Check::warn(
+        Err(_) => Check::fail(
             "tmux",
-            "not installed; Claude takes over the terminal until it exits",
+            "not installed; Claude sessions run in tmux, so c cannot start them",
         ),
     }
 }

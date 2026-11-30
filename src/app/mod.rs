@@ -1,5 +1,6 @@
 mod chat;
 pub(crate) mod claude_task;
+pub mod claude_view;
 pub mod cmd;
 pub mod dashboard;
 mod ignore;
@@ -14,7 +15,6 @@ pub mod thread;
 pub mod update;
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +25,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::{Instant, sleep_until};
 
-use crate::claude::launch::LaunchSpec;
 use crate::claude::{self, tmux};
 use crate::config::{ClaudeConfig, Config, ScopeConfig, ThemeConfig};
 use crate::domain::Scope;
@@ -36,7 +35,7 @@ use crate::store::Store;
 use crate::term::{input::InputTask, tui};
 use crate::{sync, ui};
 use cmd::{Cmd, Executor};
-use msg::{LaunchEvent, Msg};
+use msg::Msg;
 use state::State;
 
 const FRAME: Duration = Duration::from_millis(16);
@@ -101,7 +100,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         }
         match store.load_sessions().await {
             Ok(sessions) => {
-                state.sessions = sessions.into_iter().map(|s| (s.key.clone(), s)).collect();
+                state.sessions = sessions.into_iter().collect();
             }
             Err(err) => tracing::warn!(%err, "could not load Claude sessions"),
         }
@@ -163,8 +162,11 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         refreshers.push(gitlab_refresh);
     }
     spawn_signal_handler(tx.clone())?;
-    if tmux::in_tmux() {
-        spawn_tmux_poll(tx.clone());
+    // Kanso's own tmux server runs the Claude sessions, in tmux or not.
+    spawn_tmux_poll(tx.clone());
+    let tmux_config = paths.tmux_config();
+    if let Err(err) = tmux::write_config(&tmux_config) {
+        tracing::warn!(path = %tmux_config.display(), %err, "could not write the tmux config for Claude sessions");
     }
     if config.ui.theme == ThemeConfig::Auto {
         spawn_theme_poll(tx.clone());
@@ -182,26 +184,25 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         jira: client,
         referenced_mrs,
         chats: HashMap::new(),
+        tmux_config,
+        embedded: None,
+        term_size: (80, 24),
     };
 
     let (mut terminal, _guard) = tui::init()?;
     ui::images::init();
+    exec.resize_term(ui::claude::terminal_size(terminal.size()?));
     let mut input = Some(InputTask::start(tx.clone()));
     let mut spinner = tokio::time::interval(SPINNER_TICK);
     let mut next_draw = Instant::now();
-    let mut foreground: Option<Foreground> = None;
+    let mut suspend_asked = false;
 
     // Every exit, errors included, goes through tui::shutdown below.
     let result: Result<()> = async {
         loop {
-            if let Some(away) = foreground.take() {
-                match away {
-                    Foreground::Claude(spec) => {
-                        run_foreground(&mut terminal, &mut input, *spec, &tx).await?;
-                    }
-                    Foreground::Suspend => suspend(&mut terminal, &mut input, &tx).await?,
-                }
-                // The terminal was someone else's meanwhile.
+            if std::mem::take(&mut suspend_asked) {
+                suspend(&mut terminal, &mut input, &tx).await?;
+                // The terminal was the shell's meanwhile.
                 ui::images::forget();
                 state.dirty = true;
             }
@@ -209,18 +210,20 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
                 terminal.draw(|frame| ui::view(frame, &state))?;
                 state.dirty = false;
                 next_draw = Instant::now() + FRAME;
+                // The shown Claude session follows the terminal's size.
+                exec.resize_term(ui::claude::terminal_size(terminal.size()?));
             }
 
             tokio::select! {
                 Some(msg) = rx.recv() => {
-                    handle(&mut state, msg, &mut exec, &mut foreground);
+                    handle(&mut state, msg, &mut exec, &mut suspend_asked);
                     // Drain whatever else is queued so a burst becomes one draw.
                     while let Ok(msg) = rx.try_recv() {
-                        handle(&mut state, msg, &mut exec, &mut foreground);
+                        handle(&mut state, msg, &mut exec, &mut suspend_asked);
                     }
                 }
                 _ = spinner.tick(), if state.animating() => {
-                    handle(&mut state, Msg::Tick, &mut exec, &mut foreground);
+                    handle(&mut state, Msg::Tick, &mut exec, &mut suspend_asked);
                 }
                 _ = sleep_until(next_draw), if state.dirty => {}
             }
@@ -300,7 +303,7 @@ async fn repo_projects(config: &Config, host: &str) -> HashMap<String, String> {
     projects
 }
 
-fn handle(state: &mut State, msg: Msg, exec: &mut Executor, foreground: &mut Option<Foreground>) {
+fn handle(state: &mut State, msg: Msg, exec: &mut Executor, suspend_asked: &mut bool) {
     // The theme lives outside State (see ui::theme), so it is applied here.
     if let Msg::Theme(theme) = msg {
         ui::theme::set(theme);
@@ -309,18 +312,10 @@ fn handle(state: &mut State, msg: Msg, exec: &mut Executor, foreground: &mut Opt
     }
     for cmd in update::update(state, msg) {
         match cmd {
-            Cmd::RunForeground(spec) => *foreground = Some(Foreground::Claude(spec)),
-            Cmd::Suspend => *foreground = Some(Foreground::Suspend),
+            Cmd::Suspend => *suspend_asked = true,
             cmd => exec.run(cmd),
         }
     }
-}
-
-/// What the app loop hands the terminal to, outside the TUI.
-enum Foreground {
-    Claude(Box<LaunchSpec>),
-    /// `Ctrl-z`: back to the shell until `fg`.
-    Suspend,
 }
 
 /// Stops Kanso like a shell job. In raw mode `Ctrl-z` is a key, not a
@@ -367,60 +362,6 @@ fn started_from_shell() -> bool {
     let parent = unsafe { libc::getppid() };
     std::fs::read_to_string(format!("/proc/{parent}/comm"))
         .is_ok_and(|name| SHELLS.contains(&name.trim().trim_start_matches('-')))
-}
-
-/// Hands the terminal to `claude` and takes it back afterwards.
-///
-/// The input task is stopped and awaited first: its `EventStream` reads
-/// stdin, and if it were still alive it would swallow the first keystrokes
-/// meant for Claude. Background sync keeps running; its messages queue up
-/// and are applied as soon as the loop resumes.
-async fn run_foreground(
-    terminal: &mut DefaultTerminal,
-    input: &mut Option<InputTask>,
-    spec: LaunchSpec,
-    tx: &UnboundedSender<Msg>,
-) -> Result<()> {
-    if let Some(task) = input.take() {
-        task.stop().await;
-    }
-    tui::restore()?;
-    tracing::info!(key = %spec.key, cwd = %spec.cwd.display(), "Claude started in the foreground");
-    let mut stdout = std::io::stdout();
-    let _ = writeln!(
-        stdout,
-        "kanso: Claude Code for {} in {} (exit Claude to return)",
-        spec.key,
-        spec.cwd.display()
-    );
-    let _ = stdout.flush();
-
-    let status = tokio::process::Command::new(&spec.program)
-        .args(&spec.args)
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
-        .status()
-        .await;
-
-    tui::enter()?;
-    terminal.clear()?;
-    *input = Some(InputTask::start(tx.clone()));
-
-    let event = match status {
-        Ok(status) => {
-            tracing::info!(key = %spec.key, code = ?status.code(), "Claude exited");
-            LaunchEvent::Exited {
-                key: spec.key,
-                code: status.code(),
-            }
-        }
-        Err(err) => {
-            tracing::warn!(key = %spec.key, program = %spec.program, %err, "could not run Claude");
-            LaunchEvent::Failed(format!("could not run {}: {err}", spec.program))
-        }
-    };
-    let _ = tx.send(Msg::Launch(event));
-    Ok(())
 }
 
 fn spawn_signal_handler(tx: UnboundedSender<Msg>) -> Result<()> {

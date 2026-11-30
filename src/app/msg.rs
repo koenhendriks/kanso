@@ -5,7 +5,7 @@ use std::time::Duration;
 use crossterm::event::KeyEvent;
 use jiff::Timestamp;
 
-use crate::claude::launch::{LaunchSpec, Launcher};
+use crate::claude::launch::LaunchSpec;
 use crate::domain::{ClaudeSession, Issue, IssueKey, MergeRequest, MrDetail, MrId, Transition};
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -94,8 +94,10 @@ pub enum Msg {
         result: Result<(), String>,
     },
     TmuxLive(HashSet<String>),
+    Terminal(TermEvent),
     /// What each Claude session in tmux is doing, from its transcript.
-    ClaudeActivity(std::collections::HashMap<IssueKey, crate::claude::transcript::Activity>),
+    /// By session id.
+    ClaudeActivity(std::collections::HashMap<String, crate::claude::transcript::Activity>),
     Theme(crate::ui::theme::Theme),
     Error(String),
 }
@@ -133,7 +135,6 @@ pub enum LaunchEvent {
     Ready {
         spec: Box<LaunchSpec>,
         session: Box<ClaudeSession>,
-        launcher: Launcher,
         warnings: Vec<String>,
     },
     /// A chat's process can start: its worktree and context are ready.
@@ -147,16 +148,38 @@ pub enum LaunchEvent {
         path: PathBuf,
         warnings: Vec<String>,
     },
+    /// It runs in a window of the user's tmux, started before the Claude
+    /// view, and that window is focused now.
     Focused {
         key: IssueKey,
     },
-    TmuxStarted {
-        key: IssueKey,
-        target: String,
+    /// It runs on Kanso's tmux server already.
+    Running {
+        session_id: String,
     },
-    Exited {
+    /// Claude started detached on Kanso's tmux server.
+    Started {
         key: IssueKey,
-        code: Option<i32>,
+        session_id: String,
+    },
+}
+
+/// The Claude session shown in the Claude view.
+#[derive(Debug)]
+pub enum TermEvent {
+    Attached {
+        session_id: String,
+        screen: crate::term::embed::Screen,
+    },
+    /// It printed something.
+    Output,
+    /// Its tmux client ended without Kanso ending it: Claude exited.
+    Closed {
+        session_id: String,
+    },
+    Failed {
+        session_id: String,
+        error: String,
     },
 }
 

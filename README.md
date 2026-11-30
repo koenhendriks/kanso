@@ -73,14 +73,14 @@ The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers whi
 
 Kanso opens on the Dashboard (Alt+1): what needs you now, in sections.
 
-- **Claude is done**: a Claude session running in tmux finished its turn and waits for you. Kanso reads the end of the session's transcript (`~/.claude/projects/…`) every few seconds. A session waiting on a permission prompt looks like one still working, so it is not listed.
+- **Claude is done**: a running Claude session finished its turn and waits for you. Kanso reads the end of the session's transcript (`~/.claude/projects/…`) every few seconds. A session waiting on a permission prompt looks like one still working, so it is not listed.
 - **Your merge requests**: threads that wait for your reply (unresolved, and the last comment is not yours; before the threads are loaded it says how many are open), a failed pipeline, conflicts, approved and ready to merge, or a draft with a green pipeline that can probably be marked ready. Drafts are left out of the failed and conflict items.
 - **Reviews**: merge requests waiting for your review, and teammates' merge requests short of approvals, that you have not approved.
 - **Your tickets**: tickets of yours in progress without a merge request yet.
 
 ![The Dashboard](docs/images/dashboard.png)
 
-`Enter` on a merge request opens its side panel next to the list, the same panel as in the Merge requests view with the same keys (`h` or `Esc` closes it). A ticket opens in its detail on the board, and a finished Claude session in its tmux window. `c` starts Claude for it, `o` opens it in the browser, and `p` groups each section's merge requests by project, as in the Merge requests view (it is one setting for both; the project with the most pressing merge request comes first). The cursor stays on its item when the list changes.
+`Enter` on a merge request opens its side panel next to the list, the same panel as in the Merge requests view with the same keys (`h` or `Esc` closes it). A ticket opens in its detail on the board, and a finished Claude session in the [Claude view](#the-claude-view). `c` starts Claude for it, `s` shows its Claude sessions, `o` opens it in the browser, and `p` groups each section's merge requests by project, as in the Merge requests view (it is one setting for both; the project with the most pressing merge request comes first). The cursor stays on its item when the list changes.
 
 `i` ignores the selected ticket or merge request: it leaves the Dashboard, the board and the Merge requests view, and stops notifying, until you bring it back under Ignored in [Settings](#settings). `i` does the same on a board card (also in its `Enter` menu) and on a merge request in the Merge requests view. An ignored merge request still shows on its ticket's card and in the ticket's detail.
 
@@ -123,7 +123,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 | Key | Action |
 |---|---|
-| `Alt+1` to `Alt+4` | switch view: Dashboard / Board / Merge requests / Settings (shown as tabs in the title bar) |
+| `Alt+1` to `Alt+5` | switch view: Dashboard / Board / Merge requests / Claude / Settings (shown as tabs in the title bar) |
 | `[` / `]` | the previous / next view, wrapping around |
 | `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
@@ -140,7 +140,8 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `S` | toggle your team's sprint / all active sprints |
 | `u` / `b` | fold or unfold the Unassigned / Backlog lane |
 | `r` | refresh now |
-| `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists) |
+| `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists); it opens in the Claude view |
+| `s` | the Claude view with the sessions of the ticket (and its merge requests) or merge request |
 | `C` | the same, with the prompt opened for editing first (`Ctrl-s` starts, `Esc` cancels) |
 | `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
@@ -159,8 +160,8 @@ Pressing `c` on a ticket:
 
 1. picks the repo from `[[repos]]` (by Jira project, component or label; a picker appears when several match),
 2. creates or reuses a branch and worktree named after the ticket (`{key}-{slug}`), running any `post_worktree` commands,
-3. writes the ticket, its merge requests' feedback and its latest comments to `~/.cache/kanso/sessions/<KEY>/context.md` and passes it to Claude with `--append-system-prompt-file`,
-4. starts `claude` with a session id that Kanso remembers, so the next `c` can resume the same conversation.
+3. writes the ticket, its merge requests' feedback and its latest comments to `~/.cache/kanso/sessions/<KEY>/<session id>.md` and passes it to Claude with `--append-system-prompt-file`,
+4. starts `claude` on Kanso's own tmux server with a session id that Kanso remembers, so the next `c` can resume the same conversation, and shows it in the [Claude view](#the-claude-view).
 
 `c` works on whatever is focused, in every view, and the first message Claude gets depends on it. Each kind has its own prompt file in `~/.config/kanso/prompts/`, written with Kanso's default on first start; edit them to change what Claude is asked. `{name}` variables are filled in, and `<!-- -->` comments (the defaults list their variables in one) are left out.
 
@@ -172,9 +173,9 @@ Pressing `c` on a ticket:
 | a review thread on your merge request | `thread-feedback.md` | address that thread |
 | a review thread on someone else's | `thread-review.md` | help you answer it |
 | a failed job | `failed-job.md` | find out why it failed and fix it |
-| an item on the Dashboard | as for its ticket or merge request | as above; a finished session is resumed |
+| an item on the Dashboard | as for its ticket or merge request | as above; a finished session opens in the Claude view |
 
-Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one.
+Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one of the same kind. Each session keeps its own context file, so a review and a fix for a failed job of the same merge request do not mix.
 
 `C` does the same but first opens the prompt, filled in, so you can add to it or change it for this one session.
 
@@ -182,9 +183,17 @@ Merge request work runs on the merge request's branch, with the merge request, i
 
 `a` opens a chat with Claude beside the board (on a ticket) or in the merge request panel, for questions without leaving Kanso: what does this ticket need, what does this reviewer mean, why does this job fail. It runs `claude -p` in plan mode in the same worktree and with the same context as `c`, so Claude can read the code but never changes files from here. Replies stream in, with the files Claude looked at.
 
-The chat is the same Claude session as `c`: `Ctrl-o` closes the chat and continues the conversation in Claude Code, where Claude can make changes. `Esc` leaves the chat running in the background and `a` comes back to it; a chat whose session runs in tmux right now does not start, so two processes never share a session. Each reply is a full Claude request, priced like one in Claude Code.
+The chat is the same Claude session as `c`: `Ctrl-o` closes the chat and continues the conversation in Claude Code, where Claude can make changes. `Esc` leaves the chat running in the background and `a` comes back to it; a chat whose session is running right now does not start, so two processes never share a session. Each reply is a full Claude request, priced like one in Claude Code.
 
-Inside tmux, Claude opens in a new tmux window (or split, see `claude.launcher`) and Kanso stays on screen; pressing `c` again switches to that window. Outside tmux, Kanso hands the terminal to Claude and comes back when Claude exits. Cards with a session show `◆`, highlighted while its tmux window is open.
+### The Claude view
+
+Alt+4 lists every Claude session Kanso started: the running ones, then the ones that ended in the last two weeks, newest first. Each says what it is doing (working on the ticket, reviewing the merge request, picking up review feedback, addressing or following up a review thread, fixing a failed pipeline job), which ticket or merge request it is about, and whether Claude is working or waiting for you.
+
+`Enter` (or `c`) shows the session in the view itself, between Kanso's title bar and status bar: the real `claude`, with every key going to it except `Ctrl-]`, which goes back to the list, and `Alt+1` to `Alt+5`, which still switch views (the session stays open, and Alt+4 brings it back). An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and switches to it here.
+
+The sessions run on Kanso's own tmux server (`tmux -L kanso`), so they keep running when you switch views or quit Kanso, and are there again when it starts; tmux is needed for this, and `kanso doctor` checks it. Sessions started before the Claude view, in a window of your own tmux, are listed too: `Enter` switches your tmux to that window, and once such a session ends it continues in the Claude view.
+
+`s` on a ticket, a merge request or a Dashboard item opens the Claude view with only that item's sessions; a ticket's include those of its merge requests, and its `Enter` menu lists them too. `Esc` shows every session again, `\` opens the session's ticket. Cards with a session show `◆`, highlighted while one runs.
 
 `kanso context PROJ-123` prints the context document Claude gets.
 
@@ -200,7 +209,7 @@ While Kanso runs, it shows a desktop notification when something happens to your
 
 ## Settings
 
-Alt+4 shows the settings: Jira, GitLab, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+Alt+5 shows the settings: Jira, GitLab, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
 
 Under Prompts, at the bottom, are the files Claude's first message is made from (`~/.config/kanso/prompts/`). `Enter` edits one in Kanso, `Ctrl-s` saves it and `Esc` leaves it as it was; `x`, or `Ctrl-r` while editing, starts from Kanso's own prompt. A saved prompt is used from the next `c` on.
 

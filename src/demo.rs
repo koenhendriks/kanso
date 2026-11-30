@@ -9,17 +9,23 @@ use jiff::{Timestamp, ToSpan};
 use tokio::sync::mpsc;
 
 use crate::app::cmd::Cmd;
-use crate::app::msg::Msg;
+use crate::app::msg::{LaunchEvent, Msg, TermEvent};
 use crate::app::state::{Notice, State, View};
 use crate::app::update::update;
+use crate::claude::Intent;
+use crate::claude::launch::LaunchSpec;
+use crate::claude::prompt::PromptKind;
+use crate::claude::tmux;
+use crate::claude::transcript::Activity;
 use crate::config::RepoConfig;
 use crate::domain::mr::{FailedJob, ReviewThread, ThreadNote};
 use crate::domain::{
-    BoardLayout, ClaudeSession, ColumnDef, GitlabUser, Issue, IssueKey, Me, MergeRequest, MrDetail,
-    MrId, MrState, Person, PipelineStatus, Scope, Sprint, Status, StatusCategory, Transition,
+    BoardLayout, ClaudeSession, ColumnDef, GitlabUser, Issue, Me, MergeRequest, MrDetail, MrId,
+    MrState, Person, PipelineStatus, Scope, Sprint, Status, StatusCategory, Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
+use crate::term::embed::Embedded;
 use crate::term::{input::InputTask, tui};
 use crate::ui;
 
@@ -27,35 +33,181 @@ const PROJECT: &str = "shop/storefront";
 const SPRINT: u64 = 42;
 const BACKLOG: u64 = 40;
 
+/// Its own tmux server, so the made-up sessions never mix with real ones.
+const DEMO_SOCKET: &str = "kanso-demo";
+
+/// Stands in for `claude` in the demo's sessions: a banner, then whatever
+/// is typed echoes back.
+const FAKE_CLAUDE: &str = r#"printf '\033[38;5;208m*\033[0m Welcome to \033[1mClaude Code\033[0m, kanso demo\n\n  \033[1m%s\033[0m: %s\n  cwd: %s\n\n' "$1" "$2" "$PWD"
+printf 'This is a stand-in for claude. Type away; ctrl-] goes back to the sessions.\n\n> '
+exec cat"#;
+
 pub async fn run() -> Result<()> {
     if let Some(theme) = ui::theme::load_omarchy() {
         ui::theme::set(theme);
     }
+    tmux::use_socket(DEMO_SOCKET);
+    let tmux_config = std::env::temp_dir().join("kanso-demo-tmux.conf");
+    tmux::write_config(&tmux_config)?;
     let mut state = state(Timestamp::now());
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (mut terminal, _guard) = tui::init()?;
     let input = InputTask::start(tx.clone());
+    let mut demo = Demo {
+        tx,
+        tmux_config,
+        embedded: None,
+        size: ui::claude::terminal_size(terminal.size()?),
+    };
+    let running: Vec<ClaudeSession> = state
+        .sessions
+        .iter()
+        .filter(|s| s.tmux_target.is_some())
+        .cloned()
+        .collect();
+    for session in running {
+        if demo.start(&fake_spec(&session)).await.is_ok() {
+            state.tmux_live.insert(session.session_id.clone());
+        }
+    }
 
     while !state.quit {
         if state.dirty {
             terminal.draw(|frame| ui::view(frame, &state))?;
             state.dirty = false;
+            let size = ui::claude::terminal_size(terminal.size()?);
+            if size != demo.size {
+                demo.size = size;
+                if let Some(embedded) = &mut demo.embedded {
+                    embedded.resize(size);
+                }
+            }
         }
         let Some(msg) = rx.recv().await else { break };
         let mut queue = vec![msg];
         while let Some(msg) = queue.pop() {
             for cmd in update(&mut state, msg) {
-                queue.extend(answer(&mut state, cmd));
+                queue.extend(demo.answer(&mut state, cmd).await);
             }
         }
     }
 
     input.stop().await;
+    demo.embedded = None;
+    tmux::kill_server().await;
     Ok(())
 }
 
-/// What the real executor would eventually send back for `cmd`.
+struct Demo {
+    tx: mpsc::UnboundedSender<Msg>,
+    tmux_config: std::path::PathBuf,
+    embedded: Option<Embedded>,
+    size: (u16, u16),
+}
+
+impl Demo {
+    async fn start(&self, spec: &LaunchSpec) -> Result<(), String> {
+        tmux::start(&self.tmux_config, spec, &spec.session_id, self.size).await
+    }
+
+    async fn started(&self, spec: LaunchSpec) -> Msg {
+        Msg::Launch(match self.start(&spec).await {
+            Ok(()) => LaunchEvent::Started {
+                key: spec.key,
+                session_id: spec.session_id,
+            },
+            Err(err) => LaunchEvent::Failed(err),
+        })
+    }
+
+    /// What the real executor would eventually send back for `cmd`.
+    async fn answer(&mut self, state: &mut State, cmd: Cmd) -> Option<Msg> {
+        match cmd {
+            Cmd::Launch { task, intent, .. } if matches!(intent, Intent::Claude { .. }) => {
+                let previous = match intent {
+                    Intent::Claude { resume: true } => {
+                        state.sessions.resumable(&task.key, task.kind).cloned()
+                    }
+                    _ => None,
+                };
+                if let Some(session) = previous.filter(|s| state.session_running(s)) {
+                    return Some(Msg::Launch(LaunchEvent::Running {
+                        session_id: session.session_id,
+                    }));
+                }
+                let now = Timestamp::now();
+                let session = ClaudeSession {
+                    key: task.key.clone(),
+                    repo: "storefront".into(),
+                    cwd: std::env::temp_dir(),
+                    branch: None,
+                    session_id: uuid::Uuid::new_v4().to_string(),
+                    tmux_target: None,
+                    created_at: now,
+                    last_used_at: now,
+                    kind: Some(task.kind),
+                    label: task.label.clone(),
+                };
+                Some(Msg::Launch(LaunchEvent::Ready {
+                    spec: Box::new(fake_spec(&session)),
+                    session: Box::new(session),
+                    warnings: vec![],
+                }))
+            }
+            Cmd::StartClaude(spec) => Some(self.started(*spec).await),
+            Cmd::ResumeClaude(session) => Some(self.started(fake_spec(&session)).await),
+            Cmd::Attach(session_id) => {
+                self.embedded = None;
+                let event = match Embedded::attach(
+                    &self.tmux_config,
+                    &session_id,
+                    self.size,
+                    self.tx.clone(),
+                ) {
+                    Ok(embedded) => {
+                        let screen = embedded.screen();
+                        self.embedded = Some(embedded);
+                        TermEvent::Attached { session_id, screen }
+                    }
+                    Err(error) => TermEvent::Failed { session_id, error },
+                };
+                Some(Msg::Terminal(event))
+            }
+            Cmd::Detach => {
+                self.embedded = None;
+                None
+            }
+            Cmd::TermInput(bytes) => {
+                if let Some(embedded) = &mut self.embedded {
+                    embedded.write(&bytes);
+                }
+                None
+            }
+            cmd => answer(state, cmd),
+        }
+    }
+}
+
+/// A session of the demo's tmux server running the stand-in for `claude`.
+fn fake_spec(session: &ClaudeSession) -> LaunchSpec {
+    LaunchSpec {
+        key: session.key.clone(),
+        session_id: session.session_id.clone(),
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            FAKE_CLAUDE.into(),
+            "sh".into(),
+            session.label.clone(),
+            session.doing().into(),
+        ],
+        cwd: std::env::temp_dir(),
+        env: vec![],
+    }
+}
+
+/// Answers that need nothing but the state.
 fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
     match cmd {
         // An empty config: every setting shows its default.
@@ -134,21 +286,67 @@ pub fn state(now: Timestamp) -> State {
     state.gitlab.enabled = true;
     state.gitlab.sync.last_ok = Some(now - 12.seconds());
 
-    let key = IssueKey::from("SHOP-150");
-    state.sessions.insert(
-        key.clone(),
+    let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
-            key,
+            key: key.into(),
             repo: "storefront".into(),
-            cwd: "~/Code/storefront-worktrees/SHOP-150-retry-failed-payments".into(),
-            branch: Some("SHOP-150-retry-failed-payments".into()),
-            session_id: "5f0c1d2e-8a7b-4c3d-9e1f-2a3b4c5d6e7f".into(),
-            tmux_target: Some("@3".into()),
-            created_at: now - 3.hours(),
-            last_used_at: now - 20.minutes(),
+            cwd: format!("~/Code/storefront-worktrees/{key}").into(),
+            branch: Some(format!("{key}-work")),
+            session_id: id.into(),
+            // `run` starts the running ones on the demo's tmux server.
+            tmux_target: running.then(|| id.to_owned()),
+            created_at: now - used - 1.hours(),
+            last_used_at: now - used,
+            kind: Some(kind),
+            label: label.into(),
+        }
+    };
+    let mr = |iid: u64| format!("{PROJECT}!{iid}");
+    for s in [
+        session(
+            "SHOP-150",
+            "5f0c1d2e-demo-ticket",
+            PromptKind::Ticket,
+            "SHOP-150",
+            20.minutes(),
+            true,
+        ),
+        session(
+            &mr(476),
+            "8a7b4c3d-demo-job",
+            PromptKind::FailedJob,
+            "job phpunit storefront!476",
+            5.minutes(),
+            true,
+        ),
+        session(
+            &mr(488),
+            "9e1f2a3b-demo-review",
+            PromptKind::Review,
+            "review storefront!488",
+            26.hours(),
+            false,
+        ),
+        session(
+            "SHOP-131",
+            "4c5d6e7f-demo-old",
+            PromptKind::Ticket,
+            "SHOP-131",
+            50.hours(),
+            false,
+        ),
+    ] {
+        state.sessions.insert(s);
+    }
+    state.claude.insert(
+        "8a7b4c3d-demo-job".into(),
+        Activity::Waiting {
+            since: Some(now - 3.minutes()),
         },
     );
-    state.tmux_live.insert("@3".into());
+    state
+        .claude
+        .insert("5f0c1d2e-demo-ticket".into(), Activity::Working);
 
     state.select(&"SHOP-142".into());
     state

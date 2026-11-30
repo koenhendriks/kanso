@@ -269,10 +269,7 @@ fn render_cards(
             break;
         }
         let selected = range.start + i == column.row;
-        let session = state
-            .sessions
-            .contains_key(key)
-            .then(|| state.session_is_live(key));
+        let session = state.sessions.has(key).then(|| state.item_running(key));
         let card_area = Rect { y, height, ..area };
         if selected && active {
             *focused = Some(card_area);

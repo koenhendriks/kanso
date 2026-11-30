@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 12)"
 ---
-" kanso   1 2 Board   3 4  │ Board · All · 1 issue                                      Me "
+" kanso   1 2 Board   3 4 5  │ Board · All · 1 issue                                    Me "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "To Do 1                       Doing 0                        Done 0                       "
 "┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓                                                             "

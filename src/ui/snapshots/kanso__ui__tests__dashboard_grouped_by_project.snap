@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 100, 18)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                   Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────"
 " ╭ Your merge requests 2 ─────────────────────────────────────────────────────────────────────────╮ "
 " │  ▍api  group/ 2                                                                                │ "
@@ -19,4 +19,4 @@ expression: "render(&state, 100, 18)"
 " │   !6         waiting for your review   Add logging  by Bob                                     │ "
 " ╰────────────────────────────────────────────────────────────────────────────────────────────────╯ "
 "                                                                                                    "
-" j/k move  ⏎ open  c/C claude  o browser  p by project  i ignore  [/] views  r  synced 14 Nov 22:13 "
+" j/k move  ⏎ open  c/C claude  s sessions  o browser  p by project  i ignore  [ synced 14 Nov 22:13 "

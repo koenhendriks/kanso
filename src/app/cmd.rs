@@ -8,9 +8,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use super::msg::{LaunchEvent, Msg, Saved, SettingsEvent};
+use super::msg::{LaunchEvent, Msg, Saved, SettingsEvent, TermEvent};
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
-use crate::claude::launch::{LaunchSpec, Launcher};
+use crate::claude::launch::LaunchSpec;
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::Task;
 use crate::claude::{self, Intent, Prepared, tmux};
@@ -23,6 +23,7 @@ use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
 use crate::jira::JiraClient;
 use crate::jira::JiraSnapshot;
 use crate::store::{LanePrefs, Store};
+use crate::term::embed::Embedded;
 
 #[derive(Debug)]
 pub enum Cmd {
@@ -50,14 +51,23 @@ pub enum Cmd {
     Notify(Vec<Notification>),
     /// Renders the task's prompt file for editing before the launch (`C`).
     LoadPrompt(Box<Task>),
-    /// Handled by the app loop itself, which owns the terminal.
-    RunForeground(Box<LaunchSpec>),
-    /// `Ctrl-z`; also handled by the app loop.
+    /// `Ctrl-z`; handled by the app loop, which owns the terminal.
     Suspend,
-    SpawnTmux {
-        spec: Box<LaunchSpec>,
-        launcher: Launcher,
-    },
+    /// Starts Claude detached on Kanso's tmux server.
+    StartClaude(Box<LaunchSpec>),
+    /// Continues an ended session there, in the folder it worked in,
+    /// without preparing a worktree or context again.
+    ResumeClaude(Box<ClaudeSession>),
+    /// Shows a session of Kanso's tmux server in the Claude view, instead
+    /// of the one shown before.
+    Attach(String),
+    /// Stops showing it; it keeps running.
+    Detach,
+    /// Keys typed into the session shown.
+    TermInput(Vec<u8>),
+    /// Switches the user's tmux to a window or pane where a session
+    /// started before the Claude view runs.
+    FocusTmux(String),
     SaveSession(Box<ClaudeSession>),
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
@@ -159,6 +169,12 @@ pub struct Executor {
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
     /// Running chat processes, by the key of their session.
     pub chats: HashMap<IssueKey, ChatProcess>,
+    /// Config file of Kanso's tmux server.
+    pub tmux_config: PathBuf,
+    /// The Claude session shown in the Claude view.
+    pub embedded: Option<Embedded>,
+    /// Columns and rows of the Claude view's terminal, kept by the app loop.
+    pub term_size: (u16, u16),
 }
 
 /// One request to Jira or GitLab, logged from start to end: what was asked
@@ -261,9 +277,31 @@ fn show_notification(notification: &Notification) {
 
 /// Each session's activity; one whose transcript is missing or unreadable
 /// is left out, as if it was still working.
+/// The context file a resumed session gets again: its own, or the one per
+/// item that sessions shared before each had its own. Claude needs the
+/// file to exist, so without either an empty one is written.
+fn resume_context(sessions_dir: &std::path::Path, session: &ClaudeSession) -> PathBuf {
+    let own = claude::context_path(sessions_dir, &session.key, &session.session_id);
+    if own.is_file() {
+        return own;
+    }
+    let shared = own.with_file_name("context.md");
+    if shared.is_file() {
+        return shared;
+    }
+    let written = own
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&own, ""));
+    if let Err(err) = written {
+        tracing::warn!(path = %own.display(), %err, "could not write an empty context for a resumed session");
+    }
+    own
+}
+
 fn claude_activity(
     sessions: &[ClaudeSession],
-) -> HashMap<IssueKey, crate::claude::transcript::Activity> {
+) -> HashMap<String, crate::claude::transcript::Activity> {
     use crate::claude::transcript;
 
     let Some(projects) = transcript::projects_dir() else {
@@ -278,7 +316,7 @@ fn claude_activity(
         match transcript::read_tail(&path) {
             Ok(tail) => {
                 if let Some(now) = transcript::activity(&tail) {
-                    activity.insert(session.key.clone(), now);
+                    activity.insert(session.session_id.clone(), now);
                 }
             }
             Err(err) => {
@@ -432,24 +470,67 @@ impl Executor {
                     task.abort();
                 }
             }
-            Cmd::SpawnTmux { spec, launcher } => {
+            Cmd::StartClaude(spec) => self.start_claude(*spec),
+            Cmd::ResumeClaude(session) => {
+                if !session.cwd.is_dir() {
+                    let _ = self.tx.send(Msg::Launch(LaunchEvent::Failed(format!(
+                        "{} is gone, so the session cannot continue there",
+                        session.cwd.display()
+                    ))));
+                    return;
+                }
+                let context = resume_context(&self.sessions_dir, &session);
+                let mode = claude::launch::SessionMode::Resume(session.session_id.clone());
+                let ticket = (!session.key.0.contains('!')).then_some(&session.key);
+                let spec = claude::launch::spec(
+                    &self.config.claude,
+                    claude::launch::SpecInput {
+                        key: &session.key,
+                        name: &session.label,
+                        ticket,
+                        mode: &mode,
+                        context_file: &context,
+                        cwd: &session.cwd,
+                        prompt: "",
+                    },
+                );
+                self.start_claude(spec);
+            }
+            Cmd::Attach(session_id) => {
+                // The client shown before ends first; its session keeps running.
+                self.embedded = None;
+                let event = match Embedded::attach(
+                    &self.tmux_config,
+                    &session_id,
+                    self.term_size,
+                    self.tx.clone(),
+                ) {
+                    Ok(embedded) => {
+                        let screen = embedded.screen();
+                        self.embedded = Some(embedded);
+                        TermEvent::Attached { session_id, screen }
+                    }
+                    Err(error) => {
+                        tracing::warn!(session = %session_id, %error, "could not show the Claude session");
+                        TermEvent::Failed { session_id, error }
+                    }
+                };
+                let _ = self.tx.send(Msg::Terminal(event));
+            }
+            Cmd::Detach => self.embedded = None,
+            Cmd::FocusTmux(target) => {
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
-                    let event = match tmux::spawn(&spec, launcher).await {
-                        Ok(target) => {
-                            tracing::info!(key = %spec.key, %target, cwd = %spec.cwd.display(), "Claude started in tmux");
-                            LaunchEvent::TmuxStarted {
-                                key: spec.key.clone(),
-                                target,
-                            }
-                        }
-                        Err(err) => {
-                            tracing::warn!(key = %spec.key, %err, "could not start Claude in tmux");
-                            LaunchEvent::Failed(err)
-                        }
-                    };
-                    let _ = tx.send(Msg::Launch(event));
+                    if let Err(err) = tmux::focus(&target).await {
+                        tracing::warn!(%target, %err, "could not switch tmux to the Claude session");
+                        let _ = tx.send(Msg::Error(err));
+                    }
                 });
+            }
+            Cmd::TermInput(bytes) => {
+                if let Some(embedded) = &mut self.embedded {
+                    embedded.write(&bytes);
+                }
             }
             Cmd::OpenUrl(url) => {
                 if let Err(err) = open::that_detached(&url) {
@@ -828,9 +909,41 @@ impl Executor {
                     let _ = tx.send(Msg::Settings(SettingsEvent::PromptSaved { kind, result }));
                 });
             }
-            Cmd::RunForeground(_) | Cmd::Suspend => {
-                unreachable!("the app loop handles these, it owns the terminal")
+            Cmd::Suspend => {
+                unreachable!("the app loop handles this, it owns the terminal")
             }
+        }
+    }
+
+    fn start_claude(&self, spec: LaunchSpec) {
+        let (tx, config, size) = (self.tx.clone(), self.tmux_config.clone(), self.term_size);
+        tokio::spawn(async move {
+            let event = match tmux::start(&config, &spec, &spec.session_id, size).await {
+                Ok(()) => {
+                    tracing::info!(key = %spec.key, session = %spec.session_id, cwd = %spec.cwd.display(), "Claude started");
+                    LaunchEvent::Started {
+                        key: spec.key.clone(),
+                        session_id: spec.session_id.clone(),
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(key = %spec.key, %err, "could not start Claude in Kanso's tmux");
+                    LaunchEvent::Failed(err)
+                }
+            };
+            let _ = tx.send(Msg::Launch(event));
+        });
+    }
+
+    /// The Claude view's terminal changed size: the session shown follows,
+    /// and sessions started from now on get it.
+    pub fn resize_term(&mut self, size: (u16, u16)) {
+        if size == self.term_size {
+            return;
+        }
+        self.term_size = size;
+        if let Some(embedded) = &mut self.embedded {
+            embedded.resize(size);
         }
     }
 
@@ -901,7 +1014,6 @@ impl Executor {
             prompts_dir: self.prompts_dir.clone(),
             intent,
             previous,
-            launcher: Launcher::resolve(self.config.claude.launcher, tmux::in_tmux()),
             gitlab: self.gitlab.clone(),
             jira: self.jira.clone(),
         };
@@ -922,14 +1034,13 @@ impl Executor {
                 Ok(Prepared::Claude {
                     spec,
                     session,
-                    launcher,
                     warnings,
                 }) => LaunchEvent::Ready {
                     spec,
                     session,
-                    launcher,
                     warnings,
                 },
+                Ok(Prepared::Running { session_id }) => LaunchEvent::Running { session_id },
                 Ok(Prepared::Worktree(workspace)) => {
                     tracing::info!(%key, path = %workspace.cwd.display(), created = workspace.created, "worktree ready");
                     LaunchEvent::WorktreeReady {

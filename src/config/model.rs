@@ -143,21 +143,12 @@ impl Default for WorktreeConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum LauncherConfig {
-    #[default]
-    Auto,
-    Suspend,
-    TmuxWindow,
-    TmuxSplit,
-}
-
+/// `launcher`, where Claude opened before the Claude view, is ignored in
+/// files that still have it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ClaudeConfig {
     pub binary: String,
-    pub launcher: LauncherConfig,
     pub extra_args: Vec<String>,
     /// Superseded by `prompts/ticket.md`; a customised value only seeds
     /// that file when it does not exist yet.
@@ -169,7 +160,6 @@ impl Default for ClaudeConfig {
     fn default() -> Self {
         Self {
             binary: "claude".into(),
-            launcher: LauncherConfig::Auto,
             extra_args: vec![],
             initial_prompt: "We're working on {key}: {summary}. The ticket is in your system \
                 prompt. Check the current state of this branch, then propose a plan before \

@@ -1,0 +1,14 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 10)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+" ╭ Running 2 ─────────────────────────────────────────────────────────────────────────────────────╮ "
+" │▸ ○ review api!6  reviewing the merge request  Summary of KAN-3  waiting for you, 14 Nov 23:13  │ "
+" │  ● KAN-1  working on the ticket  Allow exporting invoices as CSV so finance can reconcile  work│ "
+" ╰────────────────────────────────────────────────────────────────────────────────────────────────╯ "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+" j/k move  ⏎/c open  \ ticket  esc all sessions  [/] views  q quit  ? help      synced 14 Nov 22:13 "

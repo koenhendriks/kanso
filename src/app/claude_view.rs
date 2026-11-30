@@ -1,0 +1,520 @@
+//! The Claude view (Alt+4): the Claude sessions Kanso started, running ones
+//! first, and one of them shown in the view itself. `rows` is pure; the
+//! rest moves the cursor, opens sessions and passes keys to the one shown.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use jiff::{SignedDuration, Timestamp};
+
+use super::cmd::Cmd;
+use super::keymap::Action;
+use super::msg::TermEvent;
+use super::state::{ClaudePane, Notice, State, View};
+use crate::domain::{ClaudeSession, IssueKey, MrId, OtherSession};
+use crate::term::keys;
+
+/// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
+const PAGE: usize = 5;
+
+/// How long ended sessions stay listed, to be continued.
+const RECENT: SignedDuration = SignedDuration::from_hours(14 * 24);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Running,
+    Recent,
+    Others,
+}
+
+impl Section {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Recent => "Recent",
+            Self::Others => "Not started by Kanso",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row<'a> {
+    Session {
+        section: Section,
+        session: &'a ClaudeSession,
+    },
+    /// Folds and unfolds the sessions Kanso did not start.
+    OthersTitle {
+        count: usize,
+    },
+    Other(&'a OtherSession),
+}
+
+impl Row<'_> {
+    pub fn section(&self) -> Section {
+        match self {
+            Self::Session { section, .. } => *section,
+            Self::OthersTitle { .. } | Self::Other(_) => Section::Others,
+        }
+    }
+
+    /// The same for as long as the row is listed.
+    pub fn id(&self) -> String {
+        match self {
+            Self::Session { session, .. } => session.session_id.clone(),
+            Self::OthersTitle { .. } => "others".to_owned(),
+            Self::Other(other) => format!("other:{}", other.pid),
+        }
+    }
+}
+
+/// Every row, section after section: running sessions, the ones that
+/// ended in the last two weeks, newest first, then the sessions Kanso did
+/// not start (only the title while folded).
+pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
+    let item = state.claude_view.item.as_ref();
+    let keys = item.map(|key| item_keys(state, key));
+    let mut running = Vec::new();
+    let mut recent = Vec::new();
+    for session in state.sessions.iter() {
+        if keys
+            .as_ref()
+            .is_some_and(|keys| !keys.contains(&session.key))
+        {
+            continue;
+        }
+        if state.session_running(session) {
+            running.push(session);
+        } else if session.last_used_at >= now - RECENT {
+            recent.push(session);
+        }
+    }
+    for list in [&mut running, &mut recent] {
+        list.sort_by(|a, b| {
+            b.last_used_at
+                .cmp(&a.last_used_at)
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+    }
+    let mut rows: Vec<Row> = running
+        .into_iter()
+        .map(|session| Row::Session {
+            section: Section::Running,
+            session,
+        })
+        .chain(recent.into_iter().map(|session| Row::Session {
+            section: Section::Recent,
+            session,
+        }))
+        .collect();
+    if item.is_none() && !state.other_sessions.is_empty() {
+        rows.push(Row::OthersTitle {
+            count: state.other_sessions.len(),
+        });
+        if state.claude_view.others_open {
+            rows.extend(state.other_sessions.iter().map(Row::Other));
+        }
+    }
+    rows
+}
+
+/// The row of the selected one: the one with the remembered id, or the
+/// remembered row when it is gone.
+pub fn cursor(state: &State, rows: &[Row]) -> Option<usize> {
+    if rows.is_empty() {
+        return None;
+    }
+    let view = &state.claude_view;
+    view.selected
+        .as_ref()
+        .and_then(|id| rows.iter().position(|row| row.id() == *id))
+        .or(Some(view.row.min(rows.len() - 1)))
+}
+
+/// What the item a session is about is called: the ticket's summary or
+/// the merge request's title, when Kanso has it.
+pub fn item_title(state: &State, key: &IssueKey) -> Option<String> {
+    if key.0.contains('!') {
+        return state
+            .gitlab
+            .get(&MrId(key.0.clone()))
+            .map(|mr| mr.title.clone());
+    }
+    state.issue(key).map(|issue| issue.summary.clone())
+}
+
+/// The keys whose sessions belong to an item: a ticket's own and those of
+/// its merge requests, or a merge request's.
+pub fn item_keys(state: &State, key: &IssueKey) -> Vec<IssueKey> {
+    let mut keys = vec![key.clone()];
+    keys.extend(
+        state
+            .gitlab
+            .links
+            .get(key)
+            .into_iter()
+            .flatten()
+            .map(|id| IssueKey(id.0.clone())),
+    );
+    keys
+}
+
+/// `s` on an item: the Claude view with only its sessions.
+pub fn show_item(state: &mut State, key: IssueKey) -> Vec<Cmd> {
+    if !item_keys(state, &key)
+        .iter()
+        .any(|key| state.sessions.has(key))
+    {
+        state.notice = Some(Notice::info(format!(
+            "{key} has no Claude sessions yet; c starts one"
+        )));
+        return vec![];
+    }
+    state.view = View::Claude;
+    state.claude_view.item = Some(key);
+    state.claude_view.selected = None;
+    state.claude_view.row = 0;
+    leave_session(state)
+}
+
+/// Shows a session running on Kanso's tmux server in the view.
+pub fn show_session(state: &mut State, session_id: &str) -> Vec<Cmd> {
+    state.view = View::Claude;
+    state.claude_view.selected = Some(session_id.to_owned());
+    if let ClaudePane::Shown {
+        session_id: shown, ..
+    } = &state.claude_view.pane
+        && shown == session_id
+    {
+        return vec![];
+    }
+    state.claude_view.pane = ClaudePane::Opening {
+        session_id: session_id.to_owned(),
+    };
+    vec![Cmd::Attach(session_id.to_owned())]
+}
+
+/// `⏎`, or the dashboard's "Claude is done": the session shown, wherever
+/// it is.
+pub fn open(state: &mut State, session_id: &str) -> Vec<Cmd> {
+    let Some(session) = state.sessions.get(session_id).cloned() else {
+        tracing::debug!(session = session_id, "opened a session Kanso does not know");
+        return vec![];
+    };
+    let running = state.session_running(&session);
+    match (&session.tmux_target, running) {
+        (Some(_), true) if session.in_kanso_tmux() => show_session(state, session_id),
+        // Started before the Claude view, in a window of the user's tmux.
+        (Some(target), true) => {
+            state.notice = Some(Notice::info(format!(
+                "{} runs in your tmux window {target}; once it ends, it continues here",
+                session.label
+            )));
+            vec![Cmd::FocusTmux(target.clone())]
+        }
+        _ => {
+            state.view = View::Claude;
+            state.claude_view.selected = Some(session_id.to_owned());
+            state.claude_view.pane = ClaudePane::Opening {
+                session_id: session_id.to_owned(),
+            };
+            vec![Cmd::ResumeClaude(Box::new(session))]
+        }
+    }
+}
+
+/// Back to the list; the session keeps running.
+fn leave_session(state: &mut State) -> Vec<Cmd> {
+    if state.claude_view.pane == ClaudePane::List {
+        return vec![];
+    }
+    state.claude_view.pane = ClaudePane::List;
+    vec![Cmd::Detach]
+}
+
+pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
+    if action == Action::Quit {
+        state.quit = true;
+        return vec![];
+    }
+    if action == Action::Back && state.claude_view.item.take().is_some() {
+        return vec![];
+    }
+    let now = Timestamp::now();
+    let rows = rows(state, now);
+    let Some(row) = cursor(state, &rows) else {
+        return vec![];
+    };
+    let last = rows.len() - 1;
+    let ids: Vec<String> = rows.iter().map(Row::id).collect();
+    let picked = rows[row].clone();
+    let other = match &picked {
+        Row::Other(other) => Some((*other).clone()),
+        _ => None,
+    };
+    let session = match &picked {
+        Row::Session { session, .. } => Some((*session).clone()),
+        _ => None,
+    };
+    let go = |state: &mut State, row: usize| {
+        state.claude_view.row = row;
+        state.claude_view.selected = Some(ids[row].clone());
+    };
+    match action {
+        Action::Up => go(state, row.saturating_sub(1)),
+        Action::Down => go(state, (row + 1).min(last)),
+        Action::HalfPageUp => go(state, row.saturating_sub(PAGE)),
+        Action::HalfPageDown => go(state, (row + PAGE).min(last)),
+        Action::Top => go(state, 0),
+        Action::Bottom => go(state, last),
+        Action::Open | Action::Claude | Action::ClaudeEdit => {
+            if let Some(session) = session {
+                return open(state, &session.session_id);
+            }
+            if let Some(other) = other {
+                state.notice = Some(Notice::info(match &other.tty {
+                    Some(tty) => format!("Started outside Kanso; it runs in the terminal on {tty}"),
+                    None => "Started outside Kanso; Kanso cannot show it".to_owned(),
+                }));
+                return vec![];
+            }
+            state.claude_view.others_open = !state.claude_view.others_open;
+        }
+        Action::GoToTicket => {
+            let ticket = match (&session, &other) {
+                (Some(session), _) if session.key.0.contains('!') => {
+                    state.ticket_of(&MrId(session.key.0.clone())).cloned()
+                }
+                (Some(session), _) => Some(session.key.clone()),
+                (None, Some(other)) => other.ticket.clone(),
+                (None, None) => None,
+            };
+            return match ticket {
+                Some(key) => super::update::open_ticket(state, &key),
+                None => {
+                    state.notice = Some(Notice::info("No ticket is linked to this session"));
+                    vec![]
+                }
+            };
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+/// Keys while a session is shown: all of them go to Claude, except
+/// Ctrl-] (back to the list) and Alt+number (handled by the caller).
+pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    // Ctrl-] sends 0x1d, which crossterm reads as Ctrl-5 unless the
+    // terminal reports keys in full.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char(']' | '5'))
+    {
+        return leave_session(state);
+    }
+    match &state.claude_view.pane {
+        ClaudePane::Shown { screen, .. } => {
+            let application_cursor = screen.lock().screen().application_cursor();
+            let bytes = keys::bytes(key, application_cursor);
+            if bytes.is_empty() {
+                return vec![];
+            }
+            vec![Cmd::TermInput(bytes)]
+        }
+        ClaudePane::Opening { .. } | ClaudePane::List => vec![],
+    }
+}
+
+pub fn paste(state: &mut State, text: &str) -> Vec<Cmd> {
+    match &state.claude_view.pane {
+        ClaudePane::Shown { screen, .. } => {
+            let bracketed = screen.lock().screen().bracketed_paste();
+            vec![Cmd::TermInput(keys::paste(text, bracketed))]
+        }
+        _ => vec![],
+    }
+}
+
+pub fn event(state: &mut State, event: TermEvent) -> Vec<Cmd> {
+    match event {
+        TermEvent::Attached { session_id, screen } => {
+            match &state.claude_view.pane {
+                ClaudePane::Opening {
+                    session_id: opening,
+                } if *opening == session_id => {
+                    state.claude_view.pane = ClaudePane::Shown { session_id, screen };
+                    state.dirty = true;
+                }
+                // Something else was asked for meanwhile.
+                _ => {
+                    tracing::debug!(session = %session_id, "shown after it was left");
+                    return vec![Cmd::Detach];
+                }
+            }
+        }
+        TermEvent::Output => {
+            if state.view == View::Claude {
+                state.dirty = true;
+            }
+        }
+        TermEvent::Closed { session_id } => {
+            state.tmux_live.remove(&session_id);
+            if state.claude_view.pane.session_id() == Some(&session_id) {
+                state.claude_view.pane = ClaudePane::List;
+                let label = state
+                    .sessions
+                    .get(&session_id)
+                    .map_or(session_id.clone(), |s| s.label.clone());
+                state.notice = Some(Notice::info(format!("Claude for {label} ended")));
+                state.dirty = true;
+            }
+        }
+        TermEvent::Failed { session_id, error } => {
+            if state.claude_view.pane.session_id() == Some(&session_id) {
+                state.claude_view.pane = ClaudePane::List;
+            }
+            state.notice = Some(Notice::error(format!("Could not show Claude: {error}")));
+            state.dirty = true;
+        }
+    }
+    vec![]
+}
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use jiff::{SignedDuration, Timestamp};
+
+    use super::*;
+    use crate::app::msg::Msg;
+    use crate::app::state::{ClaudeFocus, Focus};
+    use crate::app::update::update;
+    use crate::claude::prompt::PromptKind;
+    use crate::domain::Scope;
+    use crate::domain::session::tests::session;
+    use crate::term::embed::Screen;
+
+    fn hours_ago(now: Timestamp, hours: i64) -> i64 {
+        (now - SignedDuration::from_hours(hours)).as_second()
+    }
+
+    /// Two running sessions, one that ended yesterday and one from weeks ago.
+    fn state(now: Timestamp) -> State {
+        let mut state = State::new(Scope::All);
+        let mut work = session("KAN-1", "work", Some(PromptKind::Ticket), hours_ago(now, 2));
+        work.tmux_target = Some("work".into());
+        let mut job = session(
+            "api!4",
+            "job",
+            Some(PromptKind::FailedJob),
+            hours_ago(now, 1),
+        );
+        job.tmux_target = Some("job".into());
+        let ended = session(
+            "KAN-1",
+            "ended",
+            Some(PromptKind::Ticket),
+            hours_ago(now, 30),
+        );
+        let old = session("KAN-2", "old", None, hours_ago(now, 24 * 20));
+        for s in [work, job, ended, old] {
+            state.sessions.insert(s);
+        }
+        state
+            .tmux_live
+            .extend(["work".to_owned(), "job".to_owned()]);
+        state.view = View::Claude;
+        state
+    }
+
+    fn ids(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(Row::id).collect()
+    }
+
+    fn press(code: KeyCode, modifiers: KeyModifiers) -> Msg {
+        Msg::Key(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn running_sessions_come_first_then_the_last_two_weeks() {
+        let now = Timestamp::now();
+        let mut state = state(now);
+        let rows = rows(&state, now);
+        assert_eq!(ids(&rows), ["job", "work", "ended"], "older ones drop off");
+        assert_eq!(rows[2].section(), Section::Recent);
+
+        state.claude_view.item = Some("KAN-1".into());
+        assert_eq!(ids(&super::rows(&state, now)), ["work", "ended"]);
+        assert!(act(&mut state, Action::Back).is_empty());
+        assert_eq!(
+            state.claude_view.item, None,
+            "esc shows every session again"
+        );
+    }
+
+    #[test]
+    fn enter_shows_a_running_session_and_resumes_an_ended_one() {
+        let mut state = state(Timestamp::now());
+        let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(cmds.as_slice(), [Cmd::Attach(id)] if id == "job"));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+
+        state.claude_view.pane = ClaudePane::List;
+        update(&mut state, press(KeyCode::Char('G'), KeyModifiers::SHIFT));
+        let cmds = update(&mut state, press(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::ResumeClaude(session)] if session.session_id == "ended"
+        ));
+    }
+
+    #[test]
+    fn a_shown_session_gets_every_key_but_ctrl_bracket_and_alt_number() {
+        let mut state = state(Timestamp::now());
+        state.claude_view.pane = ClaudePane::Shown {
+            session_id: "job".into(),
+            screen: Screen::new((80, 24)),
+        };
+        let cmds = update(&mut state, press(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert!(matches!(cmds.as_slice(), [Cmd::TermInput(bytes)] if bytes == b"q"));
+        assert!(!state.quit, "q is Claude's");
+
+        update(&mut state, press(KeyCode::Char('1'), KeyModifiers::ALT));
+        assert_eq!(
+            state.view,
+            View::Dashboard,
+            "alt+number still switches views"
+        );
+        update(&mut state, press(KeyCode::Char('4'), KeyModifiers::ALT));
+        assert_eq!(
+            state.focus(),
+            Focus::Claude(ClaudeFocus::Session),
+            "still shown"
+        );
+
+        // How crossterm reads the byte Ctrl-] sends.
+        let cmds = update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+        assert!(matches!(cmds.as_slice(), [Cmd::Detach]));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::List));
+    }
+
+    #[test]
+    fn claude_ending_brings_back_the_list() {
+        let mut state = state(Timestamp::now());
+        state.claude_view.pane = ClaudePane::Shown {
+            session_id: "job".into(),
+            screen: Screen::new((80, 24)),
+        };
+        update(
+            &mut state,
+            Msg::Terminal(TermEvent::Closed {
+                session_id: "job".into(),
+            }),
+        );
+        assert_eq!(state.claude_view.pane, ClaudePane::List);
+        assert!(!state.tmux_live.contains("job"));
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text == "Claude for api!4 ended")
+        );
+    }
+}

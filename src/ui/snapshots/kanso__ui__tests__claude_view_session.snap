@@ -1,0 +1,14 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 10)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"Welcome to Claude Code                                                                              "
+"                                                                                                    "
+"> fix the export                                                                                    "
+"█                                                                                                   "
+"                                                                                                    "
+"                                                                                                    "
+"                                                                                                    "
+" ctrl-] sessions  alt+1..5 views  other keys go to Claude                       synced 14 Nov 22:13 "

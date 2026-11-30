@@ -8,7 +8,7 @@ use super::claude_task;
 use super::cmd::Cmd;
 use super::keymap::ModalAction;
 use super::msg::LaunchEvent;
-use super::state::{LaunchProgress, Modal, Notice, State, TextField};
+use super::state::{ClaudePane, LaunchProgress, Modal, Notice, State, TextField, View};
 use super::textarea::TextArea;
 use crate::claude::Intent;
 use crate::claude::task::{Subject, Task};
@@ -87,7 +87,7 @@ pub fn prompt_paste(state: &mut State, text: &str) {
 fn begin(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
     if matches!(intent, Intent::Claude { .. })
         && task.resumable()
-        && state.sessions.contains_key(&task.key)
+        && state.sessions.resumable(&task.key, task.kind).is_some()
     {
         state.modal = Some(Modal::ResumeOrNew {
             task: Box::new(task),
@@ -108,7 +108,7 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         return vec![];
     }
     // Work that was started before keeps its repo.
-    if let Some(session) = state.sessions.get(&task.key)
+    if let Some(session) = state.sessions.for_item(&task.key).first()
         && state.repos.iter().any(|r| r.name == session.repo)
     {
         let repo = session.repo.clone();
@@ -158,9 +158,11 @@ fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cm
         }));
     }
     let previous = match intent {
-        Intent::Claude { resume: true } | Intent::Chat => {
-            state.sessions.get(&task.key).cloned().map(Box::new)
-        }
+        Intent::Claude { resume: true } | Intent::Chat => state
+            .sessions
+            .resumable(&task.key, task.kind)
+            .cloned()
+            .map(Box::new),
         _ => None,
     };
     vec![Cmd::Launch {
@@ -314,6 +316,10 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
         }
         LaunchEvent::Failed(error) => {
             super::chat::launch_ended(state, Some(&error));
+            // A session that was starting in the Claude view is not coming.
+            if matches!(state.claude_view.pane, ClaudePane::Opening { .. }) {
+                state.claude_view.pane = ClaudePane::List;
+            }
             match &mut state.modal {
                 Some(Modal::Launch(progress)) => progress.error = Some(error),
                 _ => state.notice = Some(Notice::error(error)),
@@ -325,9 +331,7 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
             session,
             warnings,
         } => {
-            state
-                .sessions
-                .insert(session.key.clone(), (*session).clone());
+            state.sessions.insert((*session).clone());
             if !warnings.is_empty() {
                 state.notice = Some(Notice::error(warnings.join("; ")));
             }
@@ -338,22 +342,20 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
         LaunchEvent::Ready {
             spec,
             session,
-            launcher,
             warnings,
         } => {
             state.modal = None;
-            state
-                .sessions
-                .insert(session.key.clone(), (*session).clone());
+            state.sessions.insert((*session).clone());
             if !warnings.is_empty() {
                 state.notice = Some(Notice::error(warnings.join("; ")));
             }
-            let run = if launcher.is_tmux() {
-                Cmd::SpawnTmux { spec, launcher }
-            } else {
-                Cmd::RunForeground(spec)
+            // The Claude view says it is starting until tmux has it.
+            state.view = View::Claude;
+            state.claude_view.selected = Some(session.session_id.clone());
+            state.claude_view.pane = ClaudePane::Opening {
+                session_id: session.session_id.clone(),
             };
-            vec![Cmd::SaveSession(session), run]
+            vec![Cmd::SaveSession(session), Cmd::StartClaude(spec)]
         }
         LaunchEvent::WorktreeReady {
             key,
@@ -375,26 +377,29 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
             )));
             vec![]
         }
-        LaunchEvent::TmuxStarted { key, target } => {
-            state.tmux_live.insert(target.clone());
-            state.notice = Some(Notice::info(format!(
-                "Claude is running for {key} in tmux {target}"
-            )));
-            match state.sessions.get_mut(&key) {
+        LaunchEvent::Running { session_id } => {
+            state.modal = None;
+            super::claude_view::show_session(state, &session_id)
+        }
+        LaunchEvent::Started { key, session_id } => {
+            state.modal = None;
+            state.tmux_live.insert(session_id.clone());
+            let mut cmds = match state.sessions.get_mut(&session_id) {
                 Some(session) => {
-                    session.tmux_target = Some(target);
+                    session.tmux_target = Some(session_id.clone());
+                    session.last_used_at = jiff::Timestamp::now();
                     vec![Cmd::SaveSession(Box::new(session.clone()))]
                 }
-                None => vec![],
+                None => {
+                    tracing::debug!(%key, session = %session_id, "started a session Kanso does not know");
+                    vec![]
+                }
+            };
+            // Unless the user went elsewhere while it started.
+            if state.claude_view.pane.session_id() == Some(&session_id) {
+                cmds.extend(super::claude_view::show_session(state, &session_id));
             }
-        }
-        LaunchEvent::Exited { key, code } => {
-            state.notice = Some(match code {
-                Some(0) => Notice::info(format!("Back from Claude ({key})")),
-                None => Notice::info(format!("Claude was stopped by a signal ({key})")),
-                Some(code) => Notice::error(format!("Claude exited with code {code} ({key})")),
-            });
-            vec![]
+            cmds
         }
     }
 }
@@ -407,10 +412,10 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::claude::launch::{LaunchSpec, Launcher};
+    use crate::claude::launch::LaunchSpec;
     use crate::config::{RepoConfig, RepoMatch};
     use crate::domain::board::tests::{issue, layout};
-    use crate::domain::{ClaudeSession, IssueKey, Me, Scope};
+    use crate::domain::{ClaudeSession, Me, Scope};
     use crate::jira::JiraSnapshot;
 
     fn repo(name: &str) -> RepoConfig {
@@ -451,6 +456,8 @@ mod tests {
             tmux_target: None,
             created_at: Timestamp::UNIX_EPOCH,
             last_used_at: Timestamp::UNIX_EPOCH,
+            kind: None,
+            label: "KAN-1".into(),
         }
     }
 
@@ -531,7 +538,7 @@ mod tests {
     #[test]
     fn existing_session_asks_resume_or_new_and_keeps_its_repo() {
         let mut state = state(&["api", "web"]);
-        state.sessions.insert("KAN-1".into(), session());
+        state.sessions.insert(session());
 
         assert!(start(&mut state, Intent::Claude { resume: false }, false).is_empty());
         let asked = state.modal.clone();
@@ -578,48 +585,54 @@ mod tests {
     }
 
     #[test]
-    fn ready_saves_session_and_picks_launcher() {
+    fn claude_starts_on_kansos_tmux_and_shows_in_the_claude_view() {
+        use crate::app::state::{ClaudePane, View};
+
         let spec = LaunchSpec {
             key: "KAN-1".into(),
+            session_id: "uuid".into(),
             program: "claude".into(),
             args: vec![],
             cwd: "/code".into(),
             env: vec![],
         };
-        for (launcher, tmux) in [(Launcher::Suspend, false), (Launcher::TmuxWindow, true)] {
-            let mut state = state(&["api"]);
-            let cmds = event(
-                &mut state,
-                LaunchEvent::Ready {
-                    spec: Box::new(spec.clone()),
-                    session: Box::new(session()),
-                    launcher,
-                    warnings: vec![],
-                },
-            );
-            assert!(state.sessions.contains_key(&IssueKey::from("KAN-1")));
-            match cmds.as_slice() {
-                [Cmd::SaveSession(_), Cmd::SpawnTmux { .. }] => assert!(tmux),
-                [Cmd::SaveSession(_), Cmd::RunForeground(_)] => assert!(!tmux),
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn tmux_start_records_target_for_live_badge() {
-        let mut state = state(&["web"]);
-        state.sessions.insert("KAN-1".into(), session());
+        let mut state = state(&["api"]);
         let cmds = event(
             &mut state,
-            LaunchEvent::TmuxStarted {
-                key: "KAN-1".into(),
-                target: "@5".into(),
+            LaunchEvent::Ready {
+                spec: Box::new(spec),
+                session: Box::new(session()),
+                warnings: vec![],
             },
         );
-        assert!(
-            matches!(cmds.as_slice(), [Cmd::SaveSession(s)] if s.tmux_target.as_deref() == Some("@5"))
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveSession(_), Cmd::StartClaude(spec)] if spec.session_id == "uuid"
+        ));
+        assert_eq!(state.view, View::Claude);
+        assert_eq!(
+            state.claude_view.pane,
+            ClaudePane::Opening {
+                session_id: "uuid".into()
+            },
+            "it says it is starting"
         );
-        assert!(state.session_is_live(&"KAN-1".into()));
+
+        let cmds = event(
+            &mut state,
+            LaunchEvent::Started {
+                key: "KAN-1".into(),
+                session_id: "uuid".into(),
+            },
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveSession(s), Cmd::Attach(id)]
+                if s.tmux_target.as_deref() == Some("uuid") && id == "uuid"
+        ));
+        assert!(
+            state.item_running(&"KAN-1".into()),
+            "the board's ◆ lights up"
+        );
     }
 }

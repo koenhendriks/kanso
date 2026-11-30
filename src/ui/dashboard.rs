@@ -129,7 +129,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
 /// The reason, with the time a Claude session finished.
 fn text(reason: &Reason) -> String {
     match reason {
-        Reason::ClaudeDone { since: Some(at) } => {
+        Reason::ClaudeDone {
+            since: Some(at), ..
+        } => {
             format!("{} at {}", reason.text(), thread::format_time(*at))
         }
         _ => reason.text(),

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::config::{ClaudeConfig, LauncherConfig};
+use crate::config::ClaudeConfig;
 use crate::domain::IssueKey;
 
 /// A fully resolved `claude` invocation. Arguments are passed as argv, never
@@ -8,6 +8,7 @@ use crate::domain::IssueKey;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
     pub key: IssueKey,
+    pub session_id: String,
     pub program: String,
     pub args: Vec<String>,
     pub cwd: PathBuf,
@@ -28,33 +29,9 @@ impl SessionMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Launcher {
-    Suspend,
-    TmuxWindow,
-    TmuxSplit,
-}
-
-impl Launcher {
-    pub fn resolve(config: LauncherConfig, in_tmux: bool) -> Self {
-        match config {
-            LauncherConfig::Auto if in_tmux => Self::TmuxWindow,
-            LauncherConfig::Auto | LauncherConfig::Suspend => Self::Suspend,
-            // Asking for tmux outside tmux would open a window nobody sees.
-            LauncherConfig::TmuxWindow if in_tmux => Self::TmuxWindow,
-            LauncherConfig::TmuxSplit if in_tmux => Self::TmuxSplit,
-            LauncherConfig::TmuxWindow | LauncherConfig::TmuxSplit => Self::Suspend,
-        }
-    }
-
-    pub fn is_tmux(self) -> bool {
-        !matches!(self, Self::Suspend)
-    }
-}
-
 pub struct SpecInput<'a> {
     pub key: &'a IssueKey,
-    /// Shown by `claude --resume` and as the tmux window name.
+    /// Shown by `claude --resume`.
     pub name: &'a str,
     /// The ticket, exported as `KANSO_TICKET` when there is one.
     pub ticket: Option<&'a IssueKey>,
@@ -96,6 +73,7 @@ pub fn chat_spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
     args.extend(config.extra_args.iter().cloned());
     LaunchSpec {
         key: input.key.clone(),
+        session_id: input.mode.id().to_owned(),
         program: config.binary.clone(),
         args,
         cwd: input.cwd.to_owned(),
@@ -126,6 +104,7 @@ pub fn spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
 
     LaunchSpec {
         key: input.key.clone(),
+        session_id: input.mode.id().to_owned(),
         program: config.binary.clone(),
         args,
         cwd: input.cwd.to_owned(),
@@ -199,15 +178,5 @@ mod tests {
                 "/cache/KAN-1/context.md"
             ]
         );
-    }
-
-    #[test]
-    fn launcher_resolution() {
-        use LauncherConfig as C;
-        assert_eq!(Launcher::resolve(C::Auto, true), Launcher::TmuxWindow);
-        assert_eq!(Launcher::resolve(C::Auto, false), Launcher::Suspend);
-        assert_eq!(Launcher::resolve(C::TmuxSplit, true), Launcher::TmuxSplit);
-        assert_eq!(Launcher::resolve(C::TmuxSplit, false), Launcher::Suspend);
-        assert_eq!(Launcher::resolve(C::Suspend, true), Launcher::Suspend);
     }
 }

@@ -16,4 +16,4 @@ pub use issue::{
     Transition,
 };
 pub use mr::{GitlabUser, JiraMrRef, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
-pub use session::ClaudeSession;
+pub use session::{ClaudeSession, OtherSession, Sessions};

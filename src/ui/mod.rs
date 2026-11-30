@@ -1,5 +1,6 @@
 mod board;
 mod chat;
+pub mod claude;
 mod dashboard;
 mod detail;
 pub mod glyphs;
@@ -31,7 +32,7 @@ pub fn view(frame: &mut Frame, state: &State) {
     let [title, main, status] = Layout::vertical([
         Constraint::Length(titlebar::HEIGHT),
         Constraint::Min(0),
-        Constraint::Length(1),
+        Constraint::Length(statusbar::HEIGHT),
     ])
     .areas(frame.area());
 
@@ -44,6 +45,10 @@ pub fn view(frame: &mut Frame, state: &State) {
         View::Board => board_view(frame, main, state),
         View::MergeRequests => {
             merge_requests::render(frame, main, state);
+            None
+        }
+        View::Claude => {
+            claude::render(frame, main, state);
             None
         }
         View::Settings => {
@@ -254,6 +259,43 @@ mod tests {
             settings.test = None;
         }
         assert_snapshot!(render(&state, 110, 16));
+    }
+
+    #[test]
+    fn claude_view_lists_the_sessions_and_shows_one_between_the_bars() {
+        use crate::app::state::ClaudePane;
+        use crate::claude::prompt::PromptKind;
+        use crate::claude::transcript::Activity;
+        use crate::domain::session::tests::session;
+        use crate::term::embed::Screen;
+
+        let mut state = state();
+        // Running ones are listed whatever their age, so the times are fixed.
+        let mut work = session("KAN-1", "work", Some(PromptKind::Ticket), 1_700_000_000);
+        work.tmux_target = Some("work".into());
+        let mut review = session("KAN-3", "review", Some(PromptKind::Review), 1_700_003_600);
+        review.tmux_target = Some("review".into());
+        review.label = "review api!6".into();
+        state.sessions.insert(work);
+        state.sessions.insert(review);
+        state
+            .tmux_live
+            .extend(["work".to_owned(), "review".to_owned()]);
+        state
+            .claude
+            .insert("review".into(), Activity::Waiting { since: None });
+        state.view = View::Claude;
+        assert_snapshot!("claude_view_list", render(&state, 100, 10));
+
+        let screen = Screen::new((100, 7));
+        screen
+            .lock()
+            .process(b"Welcome to Claude Code\r\n\r\n> fix the export\r\n");
+        state.claude_view.pane = ClaudePane::Shown {
+            session_id: "work".into(),
+            screen,
+        };
+        assert_snapshot!("claude_view_session", render(&state, 100, 10));
     }
 
     #[test]

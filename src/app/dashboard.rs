@@ -6,12 +6,11 @@ use std::collections::HashSet;
 
 use jiff::Timestamp;
 
-use super::claude_task;
 use super::cmd::Cmd;
 use super::keymap::Action;
-use super::launch;
-use super::state::{DetailState, Notice, State};
-use crate::claude::Intent;
+
+use super::state::{DetailState, State};
+
 use crate::claude::transcript::Activity;
 use crate::domain::filter::is_mine;
 use crate::domain::ignored::Target;
@@ -45,6 +44,7 @@ pub enum Reason {
     /// A Claude session in tmux finished its turn and waits for me.
     ClaudeDone {
         since: Option<Timestamp>,
+        session: String,
     },
     /// Unresolved threads on my merge request whose last comment is not mine.
     AwaitingReply {
@@ -182,11 +182,14 @@ fn claude_done(state: &State) -> Vec<Item> {
     let mut done: Vec<Item> = state
         .sessions
         .iter()
-        .filter(|(key, _)| state.session_is_live(key))
-        .filter_map(|(key, _)| match state.claude.get(key) {
+        .filter(|session| state.session_running(session))
+        .filter_map(|session| match state.claude.get(&session.session_id) {
             Some(Activity::Waiting { since }) => Some(Item {
-                reason: Reason::ClaudeDone { since: *since },
-                subject: Subject::Ticket(key.clone()),
+                reason: Reason::ClaudeDone {
+                    since: *since,
+                    session: session.session_id.clone(),
+                },
+                subject: Subject::Ticket(session.key.clone()),
                 at: *since,
             }),
             _ => None,
@@ -461,6 +464,13 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Bottom => go(state, last),
         Action::Open => return open(state, &items[row]),
         Action::Ignore => return super::ignore::ignore(state, items[row].subject.target()),
+        Action::Sessions => {
+            let key = match &items[row].subject {
+                Subject::Ticket(key) => key.clone(),
+                Subject::Mr(id) => IssueKey(id.0.clone()),
+            };
+            return super::claude_view::show_item(state, key);
+        }
         Action::OpenInBrowser => {
             let url = match &items[row].subject {
                 Subject::Mr(id) => state.gitlab.get(id).map(|mr| mr.web_url.clone()),
@@ -474,16 +484,16 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 }
 
 /// `⏎`: a merge request in its panel beside the list, a ticket in its
-/// detail on the board, and a finished Claude session in its tmux window.
+/// detail on the board, and a finished Claude session in the Claude view.
 fn open(state: &mut State, entry: &Entry) -> Vec<Cmd> {
+    let done = entry.reasons.iter().find_map(|reason| match reason {
+        Reason::ClaudeDone { session, .. } => Some(session.clone()),
+        _ => None,
+    });
+    if let Some(session) = done {
+        return super::claude_view::open(state, &session);
+    }
     match (entry.section, &entry.subject) {
-        (Section::Claude, Subject::Ticket(key)) => match claude_task::ticket(state, key) {
-            Ok(task) => launch::choose_repo(state, task, Intent::Claude { resume: true }),
-            Err(message) => {
-                state.notice = Some(Notice::info(message));
-                vec![]
-            }
-        },
         (_, Subject::Mr(id)) => super::update::open_mr_beside(state, id),
         (_, Subject::Ticket(key)) => super::update::open_ticket(state, key),
     }
@@ -559,7 +569,7 @@ fn notification(state: &State, item: &Item) -> Option<Notification> {
 /// Loads the claude states for the dashboard; `first` marks the sessions
 /// that were done already when Kanso started as seen, so only turns that
 /// end while it runs notify.
-pub fn claude_checked(state: &mut State, activity: std::collections::HashMap<IssueKey, Activity>) {
+pub fn claude_checked(state: &mut State, activity: std::collections::HashMap<String, Activity>) {
     let first = !state.dashboard.claude_checked;
     state.claude = activity;
     state.dashboard.claude_checked = true;

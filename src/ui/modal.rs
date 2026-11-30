@@ -52,7 +52,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::ResumeOrNew { task } => {
             let key = &task.key;
             let mut lines = vec![Line::default()];
-            if let Some(session) = state.sessions.get(key) {
+            if let Some(session) = state.sessions.resumable(key, task.kind) {
                 lines.push(Line::from(format!(
                     " {} already has a Claude session in {}",
                     task.label, session.repo
@@ -60,7 +60,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
                 if let Some(branch) = &session.branch {
                     lines.push(Line::styled(format!(" branch {branch}"), theme::muted()));
                 }
-                if state.session_is_live(key) {
+                if state.session_running(session) {
                     lines.push(Line::styled(
                         " running in tmux now",
                         Style::new().fg(theme::accent()),

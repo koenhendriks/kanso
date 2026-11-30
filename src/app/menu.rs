@@ -11,6 +11,7 @@ use super::state::{
     PendingAssign, PendingMove, PendingSprint, State, Submenu,
 };
 use crate::claude::Intent;
+use crate::claude::prompt::PromptKind;
 use crate::domain::{IssueKey, Person, Status, Transition};
 
 /// How long a move made here wins over what Jira's search still reports;
@@ -51,7 +52,7 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
             false,
         ));
     }
-    let claude = if state.sessions.contains_key(&key) {
+    let claude = if state.sessions.resumable(&key, PromptKind::Ticket).is_some() {
         "Resume Claude"
     } else {
         "Start Claude"
@@ -84,6 +85,19 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
         )),
     }
 
+    let sessions: usize = super::claude_view::item_keys(state, &key)
+        .iter()
+        .map(|key| state.sessions.for_item(key).len())
+        .sum();
+    // Without a letter: `s` here takes a backlog ticket into the sprint.
+    if sessions > 0 {
+        items.push(item(
+            &format!("Claude sessions ({sessions})"),
+            None,
+            MenuAction::ClaudeSessions,
+            false,
+        ));
+    }
     items.push(item("Ignore", Some('i'), MenuAction::Ignore, false));
 
     state.modal = Some(Modal::Actions(ActionMenu {
@@ -259,6 +273,7 @@ fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             }],
             None => vec![],
         },
+        MenuAction::ClaudeSessions => super::claude_view::show_item(state, key),
         MenuAction::Ignore => {
             super::ignore::ignore(state, crate::domain::ignored::Target::Ticket(key))
         }

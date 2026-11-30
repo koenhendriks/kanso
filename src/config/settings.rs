@@ -214,15 +214,6 @@ pub const FIELDS: &[Field] = &[
     ),
     field(
         "Claude",
-        ("claude", "launcher"),
-        "Opens in",
-        Kind::Choice(&["auto", "suspend", "tmux-window", "tmux-split"]),
-        "auto",
-        "auto: a tmux window inside tmux, else the whole terminal",
-        Now,
-    ),
-    field(
-        "Claude",
         ("claude", "extra_args"),
         "Extra arguments",
         Kind::List,
@@ -586,7 +577,7 @@ jira_interval_secs = 120
             values[index("sync", "jira_interval_secs", "Jira every")].as_deref(),
             Some("120")
         );
-        assert_eq!(values[index("claude", "launcher", "Opens in")], None);
+        assert_eq!(values[index("worktree", "strategy", "Strategy")], None);
         assert_eq!(
             values[index("notifications", "events", "Pipeline failed")],
             None
@@ -601,8 +592,8 @@ jira_interval_secs = 120
             &[
                 (index("sync", "jira_interval_secs", "Jira every"), None),
                 (
-                    index("claude", "launcher", "Opens in"),
-                    Some("tmux-split".into()),
+                    index("worktree", "strategy", "Strategy"),
+                    Some("checkout".into()),
                 ),
                 (
                     index("claude", "extra_args", "Extra arguments"),
@@ -643,7 +634,7 @@ jira_interval_secs = 120
             "a reset key is left out, with the comment about it"
         );
         assert!(text.contains(r#"token = { keyring = "jira-token" }"#));
-        assert!(text.contains(r#"launcher = "tmux-split""#));
+        assert!(text.contains(r#"strategy = "checkout""#));
     }
 
     #[test]
@@ -661,9 +652,9 @@ jira_interval_secs = 120
                 .unwrap_err()
                 .contains("https://")
         );
-        let launcher = index("claude", "launcher", "Opens in");
+        let strategy = index("worktree", "strategy", "Strategy");
         assert!(
-            apply(&mut doc, &[(launcher, Some("window".into()))])
+            apply(&mut doc, &[(strategy, Some("window".into()))])
                 .unwrap_err()
                 .contains("one of")
         );

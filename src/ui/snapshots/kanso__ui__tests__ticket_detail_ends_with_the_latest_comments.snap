@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 70, 24)"
 ---
-" kanso   1 2 Board   3 4  │ Board · All · 4 issues                 Me "
+" kanso   1 2 Board   3 4 5  │ Board · All · 4 issues               Me "
 "──────────────────────────────────────────────────────────────────────"
 "╭ KAN-1 ──────────────────────────────────────────────────────── Bug ╮"
 "│Allow exporting invoices as CSV so finance can reconcile            │"
@@ -25,4 +25,4 @@ expression: "render(&state, 70, 24)"
 "│    Finance wants semicolons, not commas.                           │"
 "│                                                                    │"
 "╰───────── esc back · j/k scroll · l sections · c claude · o browser ╯"
-" j/k scroll  l sections  a chat  c/C claude  w wo synced 14 Nov 22:13 "
+" j/k scroll  l sections  a chat  c/C claude  s se synced 14 Nov 22:13 "

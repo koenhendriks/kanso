@@ -11,9 +11,9 @@ use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
 
 /// Bump when the cached JSON shapes change incompatibly. Cache tables are
-/// dropped and refetched rather than migrated. The `sessions` and `ignored`
-/// tables are not caches (they hold what the user set up) and are never
-/// dropped.
+/// dropped and refetched rather than migrated. The `claude_sessions` and
+/// `ignored` tables are not caches (they hold what the user set up) and are
+/// never dropped.
 const SCHEMA_VERSION: i64 = 1;
 
 #[derive(Debug, thiserror::Error)]
@@ -88,8 +88,8 @@ impl Store {
                      k TEXT PRIMARY KEY,
                      v TEXT NOT NULL
                  );
-                 CREATE TABLE IF NOT EXISTS sessions (
-                     key TEXT PRIMARY KEY,
+                 CREATE TABLE IF NOT EXISTS claude_sessions (
+                     id TEXT PRIMARY KEY,
                      json TEXT NOT NULL
                  );
                  CREATE TABLE IF NOT EXISTS notified (
@@ -101,6 +101,20 @@ impl Store {
                      json TEXT NOT NULL
                  );",
             )?;
+            // Sessions were kept one per ticket before an item could have
+            // several; they move to the table keyed by session id once.
+            let old_sessions: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions')",
+                [],
+                |row| row.get(0),
+            )?;
+            if old_sessions {
+                conn.execute_batch(
+                    "INSERT OR IGNORE INTO claude_sessions (id, json)
+                         SELECT json_extract(json, '$.session_id'), json FROM sessions;
+                     DROP TABLE sessions;",
+                )?;
+            }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             Ok::<_, rusqlite::Error>(())
         })
@@ -181,7 +195,7 @@ impl Store {
         let sessions = self
             .conn
             .call(|conn| {
-                let mut stmt = conn.prepare("SELECT json FROM sessions")?;
+                let mut stmt = conn.prepare("SELECT json FROM claude_sessions")?;
                 let rows = stmt
                     .query_map([], |row| row.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -205,9 +219,9 @@ impl Store {
         self.conn
             .call(move |conn| {
                 conn.execute(
-                    "INSERT INTO sessions (key, json) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET json = excluded.json",
-                    params![session.key.0, serde_json::to_string(&session)?],
+                    "INSERT INTO claude_sessions (id, json) VALUES (?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+                    params![session.session_id, serde_json::to_string(&session)?],
                 )?;
                 Ok::<_, StoreError>(())
             })
@@ -463,22 +477,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_round_trip_and_upsert() {
-        let store = Store::open_in_memory().await.unwrap();
-        let mut session = ClaudeSession {
-            key: "KAN-1".into(),
-            repo: "api".into(),
-            cwd: "/code/api".into(),
-            branch: Some("KAN-1-x".into()),
-            session_id: "uuid".into(),
-            tmux_target: None,
-            created_at: Timestamp::UNIX_EPOCH,
-            last_used_at: Timestamp::UNIX_EPOCH,
-        };
-        store.save_session(session.clone()).await.unwrap();
-        session.tmux_target = Some("@4".into());
-        store.save_session(session.clone()).await.unwrap();
+    async fn sessions_of_one_ticket_are_kept_apart_and_upserted() {
+        use crate::claude::prompt::PromptKind;
+        use crate::domain::session::tests::session;
 
-        assert_eq!(store.load_sessions().await.unwrap(), [session]);
+        let store = Store::open_in_memory().await.unwrap();
+        let mut work = session("KAN-1", "work", Some(PromptKind::Ticket), 1);
+        let job = session("KAN-1", "job", Some(PromptKind::FailedJob), 2);
+        store.save_session(work.clone()).await.unwrap();
+        store.save_session(job.clone()).await.unwrap();
+        work.tmux_target = Some("kanso-work".into());
+        store.save_session(work.clone()).await.unwrap();
+
+        let mut loaded = store.load_sessions().await.unwrap();
+        loaded.sort_by_key(|s| s.session_id.clone());
+        assert_eq!(loaded, [job, work]);
+    }
+
+    #[tokio::test]
+    async fn sessions_kept_per_ticket_move_to_their_own_rows() {
+        let store = Store::open_in_memory().await.unwrap();
+        let legacy = r#"{"key":"KAN-1","repo":"api","cwd":"/code/api","branch":null,"session_id":"old","tmux_target":"@3","created_at":"1970-01-01T00:00:00Z","last_used_at":"1970-01-01T00:00:00Z"}"#;
+        store
+            .conn
+            .call(move |conn| {
+                conn.execute_batch(
+                    "CREATE TABLE sessions (key TEXT PRIMARY KEY, json TEXT NOT NULL)",
+                )?;
+                conn.execute("INSERT INTO sessions VALUES ('KAN-1', ?1)", [legacy])
+            })
+            .await
+            .unwrap();
+        let store = Store::init(store.conn).await.unwrap();
+
+        let loaded = store.load_sessions().await.unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].session_id, "old");
+        assert_eq!(loaded[0].kind, None, "not recorded back then");
+        assert_eq!(loaded[0].tmux_target.as_deref(), Some("@3"));
     }
 }

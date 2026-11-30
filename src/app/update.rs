@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::chat;
+use super::claude_view;
 use super::cmd::Cmd;
 use super::dashboard;
 use super::ignore;
@@ -12,9 +13,9 @@ use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::settings;
 use super::state::{
-    BoardFilter, DetailState, Direction, Focus, ItemView, LaneKind, Loadable, MERGED_PAGE, Modal,
-    Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection, SettingsFocus, State,
-    TextField, TicketPane, TicketRow, View,
+    BoardFilter, ClaudeFocus, DetailState, Direction, Focus, ItemView, LaneKind, Loadable,
+    MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection,
+    SettingsFocus, State, TextField, TicketPane, TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -105,6 +106,13 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             ) {
                 return chat::key(state, key);
             }
+            // A shown Claude session takes every key but Alt+number, which
+            // still switches views.
+            let alt_number = key.modifiers.contains(KeyModifiers::ALT)
+                && matches!(key.code, KeyCode::Char(c) if c.is_ascii_digit());
+            if state.focus() == Focus::Claude(ClaudeFocus::Session) && !alt_number {
+                return claude_view::key(state, key);
+            }
             if thread::open(state).is_some()
                 && let Some(action) = state.keymap.thread_action(key)
             {
@@ -122,6 +130,12 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 None => vec![],
             }
         }
+        Msg::Paste(text)
+            if state.modal.is_none() && state.focus() == Focus::Claude(ClaudeFocus::Session) =>
+        {
+            claude_view::paste(state, &text)
+        }
+        Msg::Terminal(event) => claude_view::event(state, event),
         Msg::Paste(text) => {
             if let Some(Modal::AddRepo { input, error, .. }) = &mut state.modal {
                 crate::ui::input::paste(&mut input.0, &text);
@@ -379,8 +393,8 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             // sessions are looked at too.
             let running: Vec<_> = state
                 .sessions
-                .values()
-                .filter(|s| state.session_is_live(&s.key))
+                .iter()
+                .filter(|s| state.session_running(s))
                 .cloned()
                 .collect();
             if running.is_empty() {
@@ -418,6 +432,10 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if action == Action::Quit && settings::stop_quit(state) {
         return vec![];
+    }
+    // In the Claude view, `c` opens the selected session.
+    if state.view == View::Claude && !matches!(action, Action::Help | Action::Suspend) {
+        return claude_view::act(state, action);
     }
     // Claude works on whatever is focused, in every view (see claude_task).
     match action {
@@ -459,6 +477,12 @@ fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (_, Action::Quit) => state.quit = true,
         (_, Action::Refresh) => return vec![Cmd::Refresh],
         (_, Action::Worktree) => return launch::start(state, Intent::WorktreeOnly, false),
+        (_, Action::Sessions) => {
+            return match state.selected_key().cloned() {
+                Some(key) => claude_view::show_item(state, key),
+                None => vec![],
+            };
+        }
         (_, Action::OpenMr) => {
             let first = state.selected_key().and_then(|key| {
                 let id = state.linked_mrs(key).first()?.id.clone();
@@ -684,6 +708,12 @@ fn mr_view(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Ignore => {
             return match state.gitlab.selected().map(|mr| mr.id.clone()) {
                 Some(id) => ignore::ignore(state, Target::Mr(id)),
+                None => vec![],
+            };
+        }
+        Action::Sessions => {
+            return match state.gitlab.selected().map(|mr| IssueKey(mr.id.0.clone())) {
+                Some(key) => claude_view::show_item(state, key),
                 None => vec![],
             };
         }
@@ -1181,7 +1211,7 @@ fn shown(state: &mut State) -> Vec<Cmd> {
         }
         View::Settings => settings::shown(state),
         View::Dashboard => dashboard::shown(state),
-        View::Board => vec![],
+        View::Board | View::Claude => vec![],
     }
 }
 
@@ -2099,7 +2129,7 @@ mod tests {
         update(
             state,
             Msg::ClaudeActivity(HashMap::from([(
-                IssueKey::from(key),
+                format!("session-{key}"),
                 Activity::Waiting {
                     since: Some(Timestamp::from_second(since).unwrap()),
                 },
@@ -2108,19 +2138,18 @@ mod tests {
     }
 
     fn with_claude_in_tmux(state: &mut State, key: &str) {
-        state.sessions.insert(
-            key.into(),
-            crate::domain::ClaudeSession {
-                key: key.into(),
-                repo: "api".into(),
-                cwd: format!("/code/api.worktrees/{key}").into(),
-                branch: None,
-                session_id: format!("session-{key}"),
-                tmux_target: Some("@1".into()),
-                created_at: Timestamp::UNIX_EPOCH,
-                last_used_at: Timestamp::UNIX_EPOCH,
-            },
-        );
+        state.sessions.insert(crate::domain::ClaudeSession {
+            key: key.into(),
+            repo: "api".into(),
+            cwd: format!("/code/api.worktrees/{key}").into(),
+            branch: None,
+            session_id: format!("session-{key}"),
+            tmux_target: Some("@1".into()),
+            created_at: Timestamp::UNIX_EPOCH,
+            last_used_at: Timestamp::UNIX_EPOCH,
+            kind: None,
+            label: key.into(),
+        });
         let cmds = update(state, Msg::TmuxLive(HashSet::from(["@1".to_owned()])));
         assert!(
             matches!(cmds.as_slice(), [Cmd::CheckClaude(sessions)] if sessions.len() == 1),
@@ -2204,16 +2233,22 @@ mod tests {
         assert_eq!(state.view, View::Dashboard);
         assert_eq!(state.focus(), Focus::Dashboard);
 
-        // A finished Claude session is resumed, which switches to its window.
+        // A finished Claude session opens where it runs: this one is in a
+        // window of the user's tmux, started before the Claude view.
         let cmds = update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
-        assert!(matches!(
-            cmds.as_slice(),
-            [Cmd::Launch {
-                intent: Intent::Claude { resume: true },
-                ..
-            }]
-        ));
-        state.modal = None;
+        assert!(matches!(cmds.as_slice(), [Cmd::FocusTmux(target)] if target == "@1"));
+
+        // One on Kanso's own tmux shows in the Claude view.
+        let id = "session-KAN-3";
+        if let Some(session) = state.sessions.get_mut(id) {
+            session.tmux_target = Some(id.into());
+        }
+        update(&mut state, Msg::TmuxLive(HashSet::from([id.to_owned()])));
+        claude_waiting(&mut state, "KAN-3", 100);
+        let cmds = update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(matches!(cmds.as_slice(), [Cmd::Attach(shown)] if shown == id));
+        assert_eq!(state.view, View::Claude);
+        update(&mut state, alt('1'));
 
         update(&mut state, key('j'));
         assert_eq!(
@@ -2383,7 +2418,7 @@ mod tests {
         update(
             &mut state,
             Msg::ClaudeActivity(HashMap::from([(
-                IssueKey::from("KAN-3"),
+                "session-KAN-3".to_owned(),
                 crate::claude::transcript::Activity::Working,
             )])),
         );
@@ -3914,9 +3949,12 @@ mod tests {
             tmux_target: None,
             created_at: Timestamp::UNIX_EPOCH,
             last_used_at: Timestamp::UNIX_EPOCH,
+            kind: None,
+            label: "KAN-1".into(),
         };
         let spec = LaunchSpec {
             key: "KAN-1".into(),
+            session_id: "s1".into(),
             program: "claude".into(),
             args: vec![],
             cwd: "/code/api.worktrees/KAN-1".into(),
@@ -3987,19 +4025,18 @@ mod tests {
         use crate::domain::ClaudeSession;
 
         let mut state = kan_board();
-        state.sessions.insert(
-            "KAN-1".into(),
-            ClaudeSession {
-                key: "KAN-1".into(),
-                repo: "api".into(),
-                cwd: "/code".into(),
-                branch: None,
-                session_id: "uuid".into(),
-                tmux_target: Some("@3".into()),
-                created_at: Timestamp::UNIX_EPOCH,
-                last_used_at: Timestamp::UNIX_EPOCH,
-            },
-        );
+        state.sessions.insert(ClaudeSession {
+            key: "KAN-1".into(),
+            repo: "api".into(),
+            cwd: "/code".into(),
+            branch: None,
+            session_id: "uuid".into(),
+            tmux_target: Some("@3".into()),
+            created_at: Timestamp::UNIX_EPOCH,
+            last_used_at: Timestamp::UNIX_EPOCH,
+            kind: None,
+            label: "KAN-1".into(),
+        });
         state.tmux_live.insert("@3".into());
         assert!(update(&mut state, key('a')).is_empty());
         assert!(
@@ -4291,7 +4328,7 @@ mod tests {
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('4'));
+        update(&mut state, alt('5'));
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -4315,7 +4352,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('4'));
+        let cmds = update(&mut state, alt('5'));
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -4348,12 +4385,12 @@ mod tests {
         let mut state = settings_state();
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
 
-        go_to(&mut state, "Opens in");
+        go_to(&mut state, "Strategy");
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(
-            settings(&state).value(field("Opens in")),
-            Some("suspend"),
-            "auto is next"
+            settings(&state).value(field("Strategy")),
+            Some("checkout"),
+            "checkout comes after worktree"
         );
 
         go_to(&mut state, "Pipeline passed");
@@ -4388,13 +4425,13 @@ mod tests {
         assert_eq!(
             changes,
             &vec![
-                (field("Opens in"), Some("suspend".into())),
+                (field("Strategy"), Some("checkout".into())),
                 (field("Context size"), Some("8000".into())),
             ]
         );
 
         let mut file = settings(&state).file.clone();
-        file[field("Opens in")] = Some("suspend".into());
+        file[field("Strategy")] = Some("checkout".into());
         file[field("Context size")] = Some("8000".into());
         update(
             &mut state,
@@ -4422,7 +4459,7 @@ mod tests {
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('4')).is_empty(),
+            update(&mut state, alt('5')).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));
@@ -4669,5 +4706,49 @@ mod tests {
 
         update(&mut state, press(KeyCode::Esc));
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+    }
+
+    #[test]
+    fn s_shows_the_claude_sessions_of_a_ticket_and_its_merge_requests() {
+        use crate::claude::prompt::PromptKind;
+        use crate::domain::link::tests::mr;
+        use crate::domain::session::tests::session;
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(4, "KAN-1-export", "Export")]),
+        );
+        let now = Timestamp::now().as_second();
+        state.sessions.insert(session(
+            "group/api!4",
+            "review",
+            Some(PromptKind::Review),
+            now,
+        ));
+        state
+            .sessions
+            .insert(session("KAN-2", "other", Some(PromptKind::Ticket), now));
+
+        assert_eq!(selected(&state), Some("KAN-1"));
+        update(&mut state, key('s'));
+        assert_eq!(state.view, View::Claude);
+        assert_eq!(state.claude_view.item, Some("KAN-1".into()));
+        let rows = claude_view::rows(&state, Timestamp::now());
+        let ids: Vec<String> = rows.iter().map(claude_view::Row::id).collect();
+        assert_eq!(ids, ["review"], "its merge request's session, not KAN-2's");
+
+        update(&mut state, alt('2'));
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        assert_eq!(selected(&state), Some("KAN-3"));
+        update(&mut state, key('s'));
+        assert_eq!(state.view, View::Board, "KAN-3 has none");
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("no Claude sessions"))
+        );
     }
 }

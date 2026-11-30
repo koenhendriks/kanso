@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 100, 14)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                                   Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────"
 "╭ My merge requests 1 ────────────────────────────────────────────────────────────────────────────╮ "
 "│ ▸ !482 ✓ 1/2 ✎2  Export invoices as CSV  group/api  KAN-1                                       │ "
@@ -15,4 +15,4 @@ expression: "render(&state, 100, 14)"
 "│                                                                                                  │"
 "│Branch     KAN-1-export                                                                           │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
-" j/k move  ⏎ panel  a chat  c/C claude  d desc  t threads  \ ticket  p by proje synced 14 Nov 22:13 "
+" j/k move  ⏎ panel  a chat  c/C claude  s sessions  d desc  t threads  \ ticket synced 14 Nov 22:13 "

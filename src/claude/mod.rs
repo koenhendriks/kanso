@@ -16,7 +16,7 @@ use crate::domain::{ClaudeSession, IssueKey, MergeRequest, MrDetail, MrState};
 use crate::git::{self, Workspace};
 use crate::gitlab::{self, GitlabClient};
 use crate::jira::JiraClient;
-use launch::{LaunchSpec, Launcher, SessionMode, SpecInput};
+use launch::{LaunchSpec, SessionMode, SpecInput};
 use task::{Subject, Task};
 
 /// Comments fetched for Claude when the ticket's are not loaded yet; the
@@ -42,7 +42,6 @@ pub struct Request {
     pub prompts_dir: PathBuf,
     pub intent: Intent,
     pub previous: Option<ClaudeSession>,
-    pub launcher: Launcher,
     pub gitlab: Option<GitlabClient>,
     pub jira: JiraClient,
 }
@@ -52,11 +51,15 @@ pub enum Prepared {
     Claude {
         spec: Box<LaunchSpec>,
         session: Box<ClaudeSession>,
-        launcher: Launcher,
         warnings: Vec<String>,
     },
     Worktree(Workspace),
-    /// The session already runs in a live tmux window, which is now focused.
+    /// The session already runs on Kanso's tmux server.
+    Running {
+        session_id: String,
+    },
+    /// The session already runs in a window of the user's tmux, started
+    /// before the Claude view; that window is focused now.
     Focused,
     Chat {
         spec: Box<LaunchSpec>,
@@ -71,13 +74,18 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
     let resume = matches!(req.intent, Intent::Claude { resume: true } | Intent::Chat);
     let previous = req.previous.as_ref().filter(|_| resume);
 
-    if let Some(target) = previous.and_then(|s| s.tmux_target.as_deref())
+    if let Some(session) = previous
+        && let Some(target) = session.tmux_target.as_deref()
         && req.intent != Intent::Chat
-        && req.launcher.is_tmux()
         && tmux::live_targets()
             .await
             .is_some_and(|live| live.contains(target))
     {
+        if session.in_kanso_tmux() {
+            return Ok(Prepared::Running {
+                session_id: session.session_id.clone(),
+            });
+        }
         tmux::focus(target).await?;
         return Ok(Prepared::Focused);
     }
@@ -112,15 +120,14 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Worktree(workspace));
     }
 
-    let context = build_context(&req, log).await;
-    let context_file = write_context(&req.sessions_dir, &req.task.key, &context)
-        .await
-        .map_err(|e| format!("could not write Claude's context: {e}"))?;
-
     let mode = match previous {
         Some(session) => SessionMode::Resume(session.session_id.clone()),
         None => SessionMode::New(uuid::Uuid::new_v4().to_string()),
     };
+    let context = build_context(&req, log).await;
+    let context_file = write_context(&req.sessions_dir, &req.task.key, mode.id(), &context)
+        .await
+        .map_err(|e| format!("could not write Claude's context: {e}"))?;
     // A chat starts empty; the user writes its first message.
     let prompt = match (&req.task.prompt, req.intent) {
         (_, Intent::Chat) => String::new(),
@@ -153,6 +160,8 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         tmux_target: None,
         created_at: previous.map_or(now, |s| s.created_at),
         last_used_at: now,
+        kind: Some(previous.and_then(|s| s.kind).unwrap_or(req.task.kind)),
+        label: req.task.label.clone(),
     };
     if req.intent == Intent::Chat {
         return Ok(Prepared::Chat {
@@ -164,7 +173,6 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
     Ok(Prepared::Claude {
         spec: Box::new(spec),
         session: Box::new(session),
-        launcher: req.launcher,
         warnings: workspace.warnings,
     })
 }
@@ -268,19 +276,21 @@ async fn fetch_detail(
     }
 }
 
-/// `sessions/KAN-1/context.md`, or `sessions/group-api!482/context.md`.
-pub fn context_path(sessions_dir: &Path, key: &IssueKey) -> PathBuf {
+/// `sessions/KAN-1/<session id>.md`, or `sessions/group-api!482/<session id>.md`:
+/// one per session, since the sessions of one item each get their own.
+pub fn context_path(sessions_dir: &Path, key: &IssueKey, session_id: &str) -> PathBuf {
     sessions_dir
         .join(key.0.replace('/', "-"))
-        .join("context.md")
+        .join(format!("{session_id}.md"))
 }
 
 async fn write_context(
     sessions_dir: &Path,
     key: &IssueKey,
+    session_id: &str,
     context: &str,
 ) -> std::io::Result<PathBuf> {
-    let path = context_path(sessions_dir, key);
+    let path = context_path(sessions_dir, key, session_id);
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }

@@ -29,7 +29,7 @@ pub fn open(state: &mut State) -> Vec<Cmd> {
             Some(key) => claude_task::ticket(state, &key),
             None => Err("No ticket selected".to_owned()),
         },
-        Focus::Filter | Focus::Settings(_) | Focus::Dashboard => return vec![],
+        Focus::Filter | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => return vec![],
     };
     let task = match task {
         Ok(task) => task,
@@ -48,7 +48,11 @@ pub fn open(state: &mut State) -> Vec<Cmd> {
         return vec![];
     }
     // One process per session: Claude Code in tmux would fight the chat.
-    if state.session_is_live(&key) {
+    if state
+        .sessions
+        .resumable(&key, task.kind)
+        .is_some_and(|s| state.session_running(s))
+    {
         state.notice = Some(Notice::info(format!(
             "Claude is running for {} in tmux; c switches to it",
             task.label
@@ -77,7 +81,7 @@ fn show(state: &mut State) {
             set_ticket_pane(state, TicketPane::Chat);
         }
         Focus::Ticket(_) => set_ticket_pane(state, TicketPane::Chat),
-        Focus::Filter | Focus::Settings(_) | Focus::Dashboard => {}
+        Focus::Filter | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => {}
     }
 }
 
@@ -190,7 +194,7 @@ fn continue_in_claude(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
         prompt: None,
         ..*chat.task
     };
-    let resume = state.sessions.contains_key(key);
+    let resume = state.sessions.resumable(key, task.kind).is_some();
     let mut cmds = vec![Cmd::ChatClose(key.clone())];
     cmds.extend(launch::choose_repo(state, task, Intent::Claude { resume }));
     cmds

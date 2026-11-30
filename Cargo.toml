@@ -20,6 +20,7 @@ libc = "0.2.191"
 notify-rust = "4.19.0"
 nucleo-matcher = "0.3.1"
 open = "5"
+portable-pty = "0.9.0"
 ratatui = "0.30"
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 regex = "1.13.2"
@@ -39,6 +40,7 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tui-input = { version = "0.15", default-features = false }
 tui-markdown = "0.3.13"
+tui-term = "0.3.4"
 unicode-width = "0.2"
 uuid = { version = "1.29.3", features = ["v4"] }
 

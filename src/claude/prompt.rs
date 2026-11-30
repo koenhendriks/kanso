@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PromptKind {
     Ticket,
     /// Someone else's merge request.
@@ -48,6 +49,18 @@ impl PromptKind {
             Self::ThreadFeedback => "Thread on mine",
             Self::ThreadReview => "Thread to review",
             Self::FailedJob => "Failed job",
+        }
+    }
+
+    /// What a session started with it is doing, as the Claude view says.
+    pub fn doing(self) -> &'static str {
+        match self {
+            Self::Ticket => "working on the ticket",
+            Self::Review => "reviewing the merge request",
+            Self::Feedback => "picking up review feedback",
+            Self::ThreadFeedback => "addressing a review thread",
+            Self::ThreadReview => "following up a review thread",
+            Self::FailedJob => "fixing a failed pipeline job",
         }
     }
 

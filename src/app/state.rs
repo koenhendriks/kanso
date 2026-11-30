@@ -17,7 +17,7 @@ use crate::domain::markdown::{ImageRef, images_in};
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{
     BoardLayout, ClaudeSession, Comments, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest,
-    MrDetail, MrId, MrState, Person, Scope, Sprint, Status, Transition,
+    MrDetail, MrId, MrState, Person, Scope, Sessions, Sprint, Status, Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -59,6 +59,7 @@ pub enum MenuAction {
     CopyLink,
     CopyParentLink,
     Ignore,
+    ClaudeSessions,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,16 +290,18 @@ pub enum View {
     Dashboard,
     Board,
     MergeRequests,
+    Claude,
     Settings,
 }
 
 impl View {
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
+        Self::Claude,
         Self::Settings,
     ];
 
@@ -307,6 +310,7 @@ impl View {
             Self::Dashboard => "Dashboard",
             Self::Board => "Board",
             Self::MergeRequests => "Merge requests",
+            Self::Claude => "Claude",
             Self::Settings => "Settings",
         }
     }
@@ -343,7 +347,51 @@ pub enum Focus {
     Filter,
     Ticket(TicketPane),
     Mr(MrPane),
+    Claude(ClaudeFocus),
     Settings(SettingsFocus),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeFocus {
+    List,
+    /// A session is shown, or being opened: keys go to Claude, except
+    /// Alt+number and Ctrl-].
+    Session,
+}
+
+/// The Claude view: the sessions, or one of them shown in the view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClaudeView {
+    /// Id (`claude_view::Row::id`) of the selected row.
+    pub selected: Option<String>,
+    /// Its row, for when it is gone.
+    pub row: usize,
+    /// Only this item's sessions (`s` on a ticket or merge request).
+    pub item: Option<IssueKey>,
+    /// The section of sessions Kanso did not start is unfolded.
+    pub others_open: bool,
+    pub pane: ClaudePane,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ClaudePane {
+    #[default]
+    List,
+    /// Waiting for its tmux client to start.
+    Opening { session_id: String },
+    Shown {
+        session_id: String,
+        screen: crate::term::embed::Screen,
+    },
+}
+
+impl ClaudePane {
+    pub fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::List => None,
+            Self::Opening { session_id } | Self::Shown { session_id, .. } => Some(session_id),
+        }
+    }
 }
 
 /// The Dashboard's cursor, kept on its item when the list changes, and
@@ -1214,7 +1262,7 @@ pub struct State {
     pub repos: Vec<RepoConfig>,
     /// GitLab project (`group/name`) to the name of the repo that checks it out.
     pub repo_projects: HashMap<String, String>,
-    pub sessions: HashMap<IssueKey, ClaudeSession>,
+    pub sessions: Sessions,
     /// tmux window and pane ids that currently exist.
     pub tmux_live: HashSet<String>,
     pub modal: Option<Modal>,
@@ -1240,8 +1288,11 @@ pub struct State {
     pub ticket_folds: TicketFolds,
     pub keymap: super::keymap::Keymap,
     pub dashboard: DashboardView,
-    /// What the Claude sessions running in tmux are doing, by ticket.
-    pub claude: HashMap<IssueKey, crate::claude::transcript::Activity>,
+    pub claude_view: ClaudeView,
+    /// Claude Code processes running that Kanso did not start.
+    pub other_sessions: Vec<crate::domain::OtherSession>,
+    /// What the Claude sessions running in tmux are doing, by session id.
+    pub claude: HashMap<String, crate::claude::transcript::Activity>,
     /// Tickets set aside with `i`; the merge requests are in `GitlabState`.
     pub ignored_tickets: BTreeMap<IssueKey, Ignored>,
     pub spinner: usize,
@@ -1272,7 +1323,7 @@ impl State {
             gitlab: GitlabState::default(),
             repos: Vec::new(),
             repo_projects: HashMap::new(),
-            sessions: HashMap::new(),
+            sessions: Sessions::default(),
             tmux_live: HashSet::new(),
             modal: None,
             notice: None,
@@ -1288,6 +1339,8 @@ impl State {
             ticket_folds: TicketFolds::default(),
             keymap: Default::default(),
             dashboard: DashboardView::default(),
+            claude_view: ClaudeView::default(),
+            other_sessions: Vec::new(),
             claude: HashMap::new(),
             ignored_tickets: BTreeMap::new(),
             spinner: 0,
@@ -1319,6 +1372,10 @@ impl State {
                 _ => SettingsFocus::List,
             }),
             (View::MergeRequests, _) => Focus::Mr(self.gitlab.pane),
+            (View::Claude, _) => Focus::Claude(match self.claude_view.pane {
+                ClaudePane::List => ClaudeFocus::List,
+                ClaudePane::Opening { .. } | ClaudePane::Shown { .. } => ClaudeFocus::Session,
+            }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) if matches!(self.filter, BoardFilter::Typing(_)) => Focus::Filter,
             (View::Board, None) => Focus::Board,
@@ -1696,11 +1753,19 @@ impl State {
                 || matches!(settings.pane, SettingsPane::Boards { boards: Loadable::Loading, .. }))
     }
 
-    pub fn session_is_live(&self, key: &IssueKey) -> bool {
-        self.sessions
-            .get(key)
-            .and_then(|s| s.tmux_target.as_ref())
+    /// Its tmux session (or, for older ones, window) still exists.
+    pub fn session_running(&self, session: &ClaudeSession) -> bool {
+        session
+            .tmux_target
+            .as_ref()
             .is_some_and(|t| self.tmux_live.contains(t))
+    }
+
+    pub fn item_running(&self, key: &IssueKey) -> bool {
+        self.sessions
+            .for_item(key)
+            .into_iter()
+            .any(|s| self.session_running(s))
     }
 
     pub fn visible_issue_count(&self) -> usize {

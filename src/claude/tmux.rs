@@ -1,48 +1,18 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::process::Stdio;
+use std::sync::OnceLock;
 
 use tokio::process::Command;
 
-use super::launch::{LaunchSpec, Launcher};
+use super::launch::LaunchSpec;
 
 pub fn in_tmux() -> bool {
     std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
 }
 
-/// Returns the new window id (`@3`) or pane id (`%7`).
-pub async fn spawn(spec: &LaunchSpec, launcher: Launcher) -> Result<String, String> {
-    let mut args: Vec<String> = match launcher {
-        Launcher::TmuxSplit => vec![
-            "split-window".into(),
-            "-h".into(),
-            "-P".into(),
-            "-F".into(),
-            "#{pane_id}".into(),
-        ],
-        _ => vec![
-            "new-window".into(),
-            "-P".into(),
-            "-F".into(),
-            "#{window_id}".into(),
-            "-n".into(),
-            spec.key.0.clone(),
-        ],
-    };
-    args.push("-c".into());
-    args.push(spec.cwd.to_string_lossy().into_owned());
-    for (name, value) in &spec.env {
-        args.push("-e".into());
-        args.push(format!("{name}={value}"));
-    }
-    // With more than one argument after `--`, tmux execs the command directly
-    // instead of passing a joined string to a shell.
-    args.push("--".into());
-    args.push(spec.program.clone());
-    args.extend(spec.args.iter().cloned());
-
-    tmux(&args).await
-}
-
+/// Switches the user's tmux to a window (`@3`) or pane (`%7`) where a
+/// session started before the Claude view runs.
 pub async fn focus(target: &str) -> Result<(), String> {
     tmux(&["select-window".into(), "-t".into(), target.into()]).await?;
     if target.starts_with('%') {
@@ -51,17 +21,148 @@ pub async fn focus(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// All window and pane ids on the server, or `None` when tmux is unreachable.
+/// The sessions on Kanso's own server, plus, inside tmux, the window and
+/// pane ids of the user's server (where sessions started before the Claude
+/// view run). `None` when tmux cannot be run at all.
 pub async fn live_targets() -> Option<HashSet<String>> {
-    let out = tmux(&[
-        "list-panes".into(),
-        "-a".into(),
-        "-F".into(),
-        "#{window_id} #{pane_id}".into(),
-    ])
-    .await
-    .ok()?;
-    Some(out.split_whitespace().map(str::to_owned).collect())
+    let mut live = kanso_sessions().await?;
+    if in_tmux()
+        && let Ok(out) = tmux(&[
+            "list-panes".into(),
+            "-a".into(),
+            "-F".into(),
+            "#{window_id} #{pane_id}".into(),
+        ])
+        .await
+    {
+        live.extend(out.split_whitespace().map(str::to_owned));
+    }
+    Some(live)
+}
+
+/// The socket name of Kanso's own tmux server (`tmux -L kanso`). Claude
+/// runs there detached, one tmux session per Claude session, named after
+/// its session id, so it keeps running while Kanso is closed.
+static SOCKET: OnceLock<String> = OnceLock::new();
+
+fn socket() -> &'static str {
+    SOCKET.get().map_or("kanso", String::as_str)
+}
+
+/// Another server than Kanso's own, so `kanso demo` keeps its made-up
+/// sessions apart from real ones. Only before the first tmux call.
+pub fn use_socket(name: &str) {
+    let _ = SOCKET.set(name.to_owned());
+}
+
+/// Read only when the server starts: no status line and no prefix key, so
+/// every key reaches Claude, and colours passed through.
+const CONFIG: &str = "\
+set -g status off
+set -g prefix None
+set -g prefix2 None
+unbind-key -a
+unbind-key -a -T root
+set -g escape-time 0
+set -g mouse off
+set -g history-limit 10000
+set -g window-size latest
+set -g default-terminal tmux-256color
+set -as terminal-features ',xterm-256color:RGB'
+";
+
+/// Writes the server's config next to Kanso's other cache files; `-f`
+/// points every call at it, though tmux reads it only when the server
+/// starts.
+pub fn write_config(path: &Path) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, CONFIG)
+}
+
+fn kanso_args(config: &Path, rest: &[String]) -> Vec<String> {
+    let mut args = vec![
+        "-L".to_owned(),
+        socket().to_owned(),
+        "-f".to_owned(),
+        config.to_string_lossy().into_owned(),
+    ];
+    args.extend_from_slice(rest);
+    args
+}
+
+/// Starts `spec` detached on Kanso's server as tmux session `name`, sized
+/// like the pane it will be shown in.
+pub async fn start(
+    config: &Path,
+    spec: &LaunchSpec,
+    name: &str,
+    (cols, rows): (u16, u16),
+) -> Result<(), String> {
+    let mut rest: Vec<String> = vec![
+        "new-session".into(),
+        "-d".into(),
+        "-s".into(),
+        name.into(),
+        "-x".into(),
+        cols.to_string(),
+        "-y".into(),
+        rows.to_string(),
+        "-c".into(),
+        spec.cwd.to_string_lossy().into_owned(),
+    ];
+    for (key, value) in &spec.env {
+        rest.push("-e".into());
+        rest.push(format!("{key}={value}"));
+    }
+    rest.push("--".into());
+    rest.push(spec.program.clone());
+    rest.extend(spec.args.iter().cloned());
+    tmux(&kanso_args(config, &rest)).await.map(|_| ())
+}
+
+/// The command that shows session `name`: a tmux client of Kanso's server
+/// attached to it. Ending the client leaves the session running.
+pub fn attach_command(config: &Path, name: &str) -> (String, Vec<String>) {
+    let rest = [
+        "attach-session".to_owned(),
+        "-t".to_owned(),
+        name.to_owned(),
+    ];
+    ("tmux".to_owned(), kanso_args(config, &rest))
+}
+
+/// Ends the server and every session on it; for `kanso demo`, whose
+/// sessions are made up.
+pub async fn kill_server() {
+    let _ = Command::new("tmux")
+        .args(["-L", socket(), "kill-server"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+/// Session names on Kanso's server; empty when it is not running.
+async fn kanso_sessions() -> Option<HashSet<String>> {
+    let output = Command::new("tmux")
+        .args(["-L", socket(), "list-sessions", "-F", "#{session_name}"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    // Without a server list-sessions fails, and no session runs.
+    let names = if output.status.success() {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    Some(names)
 }
 
 /// Only the subcommand is logged: the rest can hold Claude's prompt and

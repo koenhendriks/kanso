@@ -8,6 +8,8 @@ use ratatui::text::{Line, Span};
 use super::{SPINNER, theme};
 use crate::app::state::{BoardFilter, Focus, State};
 
+pub const HEIGHT: u16 = 1;
+
 /// Shortcuts on the left, always: when the line is too narrow they are cut
 /// off at the end rather than dropped. Notices and sync state sit on the right.
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {

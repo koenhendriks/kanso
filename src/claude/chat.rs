@@ -285,6 +285,7 @@ mod tests {
         );
         LaunchSpec {
             key: "KAN-1".into(),
+            session_id: "s1".into(),
             program: "sh".into(),
             args: vec![
                 "-c".into(),

@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 140, 20)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings  │ Board · All · 4 issues                                                 Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings  │ Board · All · 4 issues                                      Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 "To Do 2                         Doing 1                       ›╭ KAN-1 ─────────────────────────────────────────────────────────────── Bug ╮"
 "┏ KAN-1 ━━━━━━━━━━━━━━━━━ Bug ┓ ╭ KAN-3 ─────────────── Story ╮│Allow exporting invoices as CSV so finance can reconcile                   │"
@@ -21,4 +21,4 @@ expression: "render(&state, 140, 20)"
 "                                                               │▾ Description                                                              │"
 "                                                               │  ## Goal                                                                  │"
 "                                                               ╰──────────────── esc back · j/k scroll · l sections · c claude · o browser ╯"
-" j/k scroll  l sections  a chat  c/C claude  w worktree  o browser  O mr  esc back  ? help                              synced 14 Nov 22:13 "
+" j/k scroll  l sections  a chat  c/C claude  s sessions  w worktree  o browser  O mr  esc back  ? help                  synced 14 Nov 22:13 "

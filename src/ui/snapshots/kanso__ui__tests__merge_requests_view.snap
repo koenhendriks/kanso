@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 12)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Settings                         Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings              Me "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "                                                                                          "
 "                                                                                          "
@@ -13,4 +13,4 @@ expression: "render(&state, 90, 12)"
 "                                                                                          "
 "                                                                                          "
 "                                                                                          "
-" j/k move  ⏎ panel  a chat  c/C claude  d desc  t threads  \ ticket   synced 14 Nov 22:13 "
+" j/k move  ⏎ panel  a chat  c/C claude  s sessions  d desc  t threads synced 14 Nov 22:13 "

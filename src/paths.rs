@@ -29,9 +29,14 @@ impl Paths {
         self.cache_dir.join("cache.sqlite")
     }
 
-    /// Per-ticket files handed to Claude, e.g. `sessions/KAN-1/context.md`.
+    /// Files handed to Claude, one per session, e.g. `sessions/KAN-1/<session id>.md`.
     pub fn sessions_dir(&self) -> PathBuf {
         self.cache_dir.join("sessions")
+    }
+
+    /// Config of the tmux server Claude sessions run on (`tmux -L kanso`).
+    pub fn tmux_config(&self) -> PathBuf {
+        self.cache_dir.join("tmux.conf")
     }
 
     pub fn log_file(&self) -> PathBuf {

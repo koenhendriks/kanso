@@ -59,9 +59,6 @@ branch_template = "{key}-{slug}"
 
 [claude]
 binary = "claude"
-# auto: a tmux window when running inside tmux, otherwise suspend Kanso while Claude runs
-# suspend | tmux-window | tmux-split
-launcher = "auto"
 extra_args = []
 # {key} and {summary} are replaced. The full ticket goes into Claude's system prompt.
 # initial_prompt = "We're working on {key}: {summary}. ..."
@@ -89,9 +86,12 @@ ascii = false
 # home, end, pageup, pagedown, up, down, left, right or f1 to f12. Actions:
 # quit, left, right, up, down, top, bottom, half_page_down, half_page_up,
 # open, back, menu, move_menu, step_left, step_right, filter, preview, scope,
-# team, unassigned, backlog, refresh, claude, claude_edit, chat, worktree,
-# browser, open_mr, help, suspend, group_by_project, ticket, description,
-# threads, and on the settings screen reset, save, test, discard.
+# team, unassigned, backlog, by_person, refresh, claude, claude_edit, chat,
+# sessions, worktree, browser, open_mr, ignore, help, suspend,
+# group_by_project, ticket, description, threads, previous_view, next_view,
+# in a review thread reply and resolve, and on the settings screen reset,
+# save, test, discard. Alt+number always switches views, and Ctrl-] always
+# leaves a Claude session shown in the Claude view.
 # refresh = "f5"
 
 [notifications]

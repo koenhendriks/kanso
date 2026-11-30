@@ -4,7 +4,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::keymap::{self, Action, Keymap};
-use crate::app::state::{Focus, ItemView, Mode, MrPane, SettingsFocus, TicketPane, View};
+use crate::app::state::{
+    ClaudeFocus, Focus, ItemView, Mode, MrPane, SettingsFocus, TicketPane, View,
+};
 
 /// A key, or keys, and what it does there. An empty key is a hint without
 /// one, such as "type to filter".
@@ -29,6 +31,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("j/k", "move"),
             ("⏎", "open"),
             ("c/C", "claude"),
+            ("s", "sessions"),
             ("o", "browser"),
             ("p", "by project"),
             ("i", "ignore"),
@@ -42,6 +45,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("/", "filter"),
             ("H/L", "move"),
             ("c/C", "claude"),
+            ("s", "sessions"),
             ("O", "mr"),
             ("w", "worktree"),
             ("o", "browser"),
@@ -60,6 +64,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("l", "sections"),
             ("a", "chat"),
             ("c/C", "claude"),
+            ("s", "sessions"),
             ("w", "worktree"),
             ("o", "browser"),
             ("O", "mr"),
@@ -98,6 +103,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("⏎", "panel"),
             ("a", "chat"),
             ("c/C", "claude"),
+            ("s", "sessions"),
             ("d", "desc"),
             ("t", "threads"),
             ("\\", "ticket"),
@@ -113,6 +119,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("⏎", "fold/open"),
             ("a", "chat"),
             ("c/C", "claude"),
+            ("s", "sessions"),
             ("d", "desc"),
             ("t", "threads"),
             ("\\", "ticket"),
@@ -146,6 +153,20 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("e", "type the id"),
             ("esc", "cancel"),
         ],
+        Focus::Claude(ClaudeFocus::List) => &[
+            ("j/k", "move"),
+            ("⏎/c", "open"),
+            ("\\", "ticket"),
+            ("esc", "all sessions"),
+            ("[/]", "views"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
+        Focus::Claude(ClaudeFocus::Session) => &[
+            ("ctrl-]", "sessions"),
+            ("alt+1..5", "views"),
+            ("", "other keys go to Claude"),
+        ],
         Focus::Settings(SettingsFocus::Ignored) => &[
             ("", "type to search"),
             ("↑/↓", "move"),
@@ -165,8 +186,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
     (
-        "alt+1/2/3/4",
-        "dashboard / board / merge requests / settings",
+        "alt+1/2/3/4/5",
+        "dashboard / board / merge requests / claude / settings",
     ),
     ("[/]", "previous / next view"),
     ("g/G", "first / last"),
@@ -204,7 +225,9 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
             | SettingsFocus::Boards
             | SettingsFocus::Prompt
             | SettingsFocus::Ignored,
-        ) => None,
+        )
+        | Focus::Claude(ClaudeFocus::Session) => None,
+        Focus::Claude(ClaudeFocus::List) => Some((View::Claude, Mode::Board)),
         Focus::Dashboard => Some((View::Dashboard, Mode::Board)),
         Focus::Board => Some((View::Board, Mode::Board)),
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
