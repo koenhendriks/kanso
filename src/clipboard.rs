@@ -129,8 +129,15 @@ pub fn serve_link(title: &str, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A bare `<a>` is ignored by some apps (Slack among them), which then fall
+/// back to the plain URL; the full document wrapper browsers put on the
+/// clipboard is honored.
 fn link_html(title: &str, url: &str) -> String {
-    format!("<a href=\"{}\">{}</a>", escape(url), escape(title))
+    format!(
+        "<html><head><meta charset=\"utf-8\"></head><body><a href=\"{}\">{}</a></body></html>",
+        escape(url),
+        escape(title)
+    )
 }
 
 fn escape(text: &str) -> String {
@@ -167,8 +174,9 @@ mod tests {
                 "Fix <b>rounding</b> & \"totals\"",
                 "https://code.example.com/a/-/merge_requests/7?x=1&y=2"
             ),
-            "<a href=\"https://code.example.com/a/-/merge_requests/7?x=1&amp;y=2\">\
-             Fix &lt;b&gt;rounding&lt;/b&gt; &amp; &quot;totals&quot;</a>"
+            "<html><head><meta charset=\"utf-8\"></head><body>\
+             <a href=\"https://code.example.com/a/-/merge_requests/7?x=1&amp;y=2\">\
+             Fix &lt;b&gt;rounding&lt;/b&gt; &amp; &quot;totals&quot;</a></body></html>"
         );
     }
 }
