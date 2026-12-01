@@ -2,7 +2,10 @@ use std::io::{self, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -12,6 +15,9 @@ use ratatui::backend::CrosstermBackend;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static DETACHED: AtomicBool = AtomicBool::new(false);
+/// Whether the kitty keyboard protocol was turned on, so it is turned off
+/// again exactly once on the matching restore.
+static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
 
 /// Restores the terminal when dropped, so an early `?` return out of the app
 /// loop cannot leave the shell in raw mode.
@@ -34,13 +40,29 @@ pub fn init() -> io::Result<(DefaultTerminal, Guard)> {
 pub fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     ACTIVE.store(true, Ordering::SeqCst);
-    execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)
+    execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)?;
+    // The kitty keyboard protocol, so modified keys the legacy encoding
+    // cannot tell apart arrive whole: Shift+Enter (a newline in Claude)
+    // apart from Enter above all. Terminals without it ignore the request;
+    // under tmux the UI session forwards it (`extended-keys on`).
+    if execute!(
+        stdout(),
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+    .is_ok()
+    {
+        ENHANCED_KEYS.store(true, Ordering::SeqCst);
+    }
+    Ok(())
 }
 
 /// Safe to call any number of times, from any path (panic hook, Drop, signals).
 pub fn restore() -> io::Result<()> {
     if !ACTIVE.swap(false, Ordering::SeqCst) {
         return Ok(());
+    }
+    if ENHANCED_KEYS.swap(false, Ordering::SeqCst) {
+        let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }
     let screen = execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
     disable_raw_mode()?;

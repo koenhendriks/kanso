@@ -1,4 +1,4 @@
-use crossterm::event::{Event, EventStream, KeyEventKind};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures::StreamExt;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -25,7 +25,9 @@ impl InputTask {
                     event = events.next() => event,
                 };
                 let msg = match event {
-                    Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => Msg::Key(key),
+                    Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
+                        Msg::Key(normalize(key))
+                    }
                     Some(Ok(Event::Resize(..))) => Msg::Resize,
                     Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                     Some(Ok(other)) => {
@@ -56,5 +58,36 @@ impl InputTask {
     pub async fn stop(self) {
         self.cancel.cancel();
         let _ = self.handle.await;
+    }
+}
+
+/// The kitty keyboard protocol reports Shift+Tab as `Tab` with Shift, where
+/// the legacy encoding sends `BackTab`. Kanso's keymap and the keys it types
+/// into Claude (mode cycling) expect `BackTab`, so it is put back.
+fn normalize(key: KeyEvent) -> KeyEvent {
+    if key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT) {
+        let mut key = key;
+        key.code = KeyCode::BackTab;
+        key.modifiers.remove(KeyModifiers::SHIFT);
+        return key;
+    }
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_tab_becomes_back_tab() {
+        let shift_tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT);
+        assert_eq!(normalize(shift_tab).code, KeyCode::BackTab);
+        assert!(!normalize(shift_tab).modifiers.contains(KeyModifiers::SHIFT));
+
+        // Plain Tab and Shift+Enter are left as they are.
+        let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(normalize(tab).code, KeyCode::Tab);
+        let shift_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+        assert_eq!(normalize(shift_enter), shift_enter);
     }
 }

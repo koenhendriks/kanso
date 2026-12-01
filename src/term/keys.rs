@@ -20,8 +20,8 @@ pub fn bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
         },
         KeyCode::Char(c) => c.to_string().into_bytes(),
         // Claude Code takes Alt+Enter for a new line; Shift+Enter, where
-        // the terminal reports it, means the same.
-        KeyCode::Enter if shift => return b"\x1b\r".to_vec(),
+        // the terminal reports it (the kitty protocol), means the same.
+        KeyCode::Enter if shift || alt => return b"\x1b\r".to_vec(),
         KeyCode::Enter => vec![b'\r'],
         KeyCode::Tab => vec![b'\t'],
         KeyCode::BackTab => return b"\x1b[Z".to_vec(),
@@ -131,6 +131,7 @@ mod tests {
         assert_eq!(key(KeyCode::Char('x'), KeyModifiers::ALT), b"\x1bx");
         assert_eq!(key(KeyCode::Enter, KeyModifiers::NONE), b"\r");
         assert_eq!(key(KeyCode::Enter, KeyModifiers::SHIFT), b"\x1b\r");
+        assert_eq!(key(KeyCode::Enter, KeyModifiers::ALT), b"\x1b\r");
         assert_eq!(key(KeyCode::Esc, KeyModifiers::NONE), [0x1b]);
         assert_eq!(key(KeyCode::Backspace, KeyModifiers::NONE), [0x7f]);
         assert_eq!(key(KeyCode::BackTab, KeyModifiers::SHIFT), b"\x1b[Z");
