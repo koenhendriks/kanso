@@ -148,6 +148,8 @@ fn reason_style(reason: &Reason) -> Style {
         Reason::ReadyToMerge | Reason::DraftReady | Reason::ClaudeDone { .. } => {
             Style::new().fg(current.green)
         }
+        // A status, not something for me to act on.
+        Reason::ClaudeWorking { .. } => theme::muted(),
         _ => Style::new().fg(theme::accent()),
     }
 }

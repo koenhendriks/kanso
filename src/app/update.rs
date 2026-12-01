@@ -2500,6 +2500,31 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_claude_is_working_on_shows_as_in_progress() {
+        let mut state = dashboard_state();
+        // KAN-1 is mine and in progress (it is a "no merge request" ticket).
+        with_claude_in_tmux(&mut state, "KAN-1");
+
+        // A running session whose turn has not ended: in progress, and the
+        // ticket no longer doubles as a plain in-progress one.
+        let ids = dashboard_ids(&state);
+        assert!(ids.contains(&"claude_working:KAN-1".to_owned()), "{ids:?}");
+        assert!(
+            !ids.contains(&"no_merge_request:KAN-1".to_owned()),
+            "{ids:?}"
+        );
+
+        // When the turn ends it moves to "Claude is done".
+        claude_waiting(&mut state, "KAN-1", 200);
+        let ids = dashboard_ids(&state);
+        assert!(ids.contains(&"claude_done:KAN-1".to_owned()), "{ids:?}");
+        assert!(
+            !ids.iter().any(|id| id.starts_with("claude_working:")),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
     fn the_dashboard_gathers_what_needs_me() {
         use crate::domain::mr::{MrDetail, ReviewThread, ThreadNote};
 

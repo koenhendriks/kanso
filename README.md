@@ -76,6 +76,7 @@ The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers whi
 Kanso opens on the Dashboard (Alt+1): what needs you now, in sections.
 
 - **Claude is done**: a running Claude session finished its turn and waits for you. Kanso reads the end of the session's transcript (`~/.claude/projects/…`) every few seconds. A session waiting on a permission prompt looks like one still working, so it is not listed.
+- **Claude is working**: a ticket of yours a Claude session is running on right now (started with `c` on the ticket), its turn not finished. It shows as "in progress" and needs nothing from you; when the turn ends it moves to Claude is done, and such a ticket is not listed again under Your tickets.
 - **Your merge requests**: threads that wait for your reply (unresolved, and the last comment is not yours; before the threads are loaded it says how many are open), a failed pipeline, conflicts, approved and ready to merge, or a draft with a green pipeline that can probably be marked ready. Drafts are left out of the failed and conflict items.
 - **Reviews**: merge requests waiting for your review, and teammates' merge requests short of approvals, that you have not approved.
 - **Your tickets**: tickets of yours in progress without a merge request yet.

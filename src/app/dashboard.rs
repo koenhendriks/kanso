@@ -25,6 +25,7 @@ const PAGE: usize = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     Claude,
+    Working,
     MyMrs,
     Reviews,
     Tickets,
@@ -34,6 +35,7 @@ impl Section {
     pub fn title(self) -> &'static str {
         match self {
             Self::Claude => "Claude is done",
+            Self::Working => "Claude is working",
             Self::MyMrs => "Your merge requests",
             Self::Reviews => "Reviews",
             Self::Tickets => "Your tickets",
@@ -46,6 +48,10 @@ pub enum Reason {
     /// A Claude session in tmux finished its turn and waits for me.
     ClaudeDone {
         since: Option<Timestamp>,
+        session: String,
+    },
+    /// A Claude session is running on my ticket right now.
+    ClaudeWorking {
         session: String,
     },
     /// Unresolved threads on my merge request whose last comment is not mine.
@@ -76,6 +82,7 @@ impl Reason {
     fn name(&self) -> &'static str {
         match self {
             Self::ClaudeDone { .. } => "claude_done",
+            Self::ClaudeWorking { .. } => "claude_working",
             Self::AwaitingReply { .. } => "awaiting_reply",
             Self::OpenThreads { .. } => "open_threads",
             Self::PipelineFailed => "pipeline_failed",
@@ -92,6 +99,7 @@ impl Reason {
     pub fn section(&self) -> Section {
         match self {
             Self::ClaudeDone { .. } => Section::Claude,
+            Self::ClaudeWorking { .. } => Section::Working,
             Self::AwaitingReply { .. }
             | Self::OpenThreads { .. }
             | Self::PipelineFailed
@@ -107,6 +115,7 @@ impl Reason {
     pub fn text(&self) -> String {
         match self {
             Self::ClaudeDone { .. } => "finished, waiting for you".to_owned(),
+            Self::ClaudeWorking { .. } => "in progress".to_owned(),
             Self::AwaitingReply { threads: 1 } => "a thread waits for your reply".to_owned(),
             Self::AwaitingReply { threads } => format!("{threads} threads wait for your reply"),
             Self::OpenThreads { threads: 1 } => "1 open thread".to_owned(),
@@ -134,7 +143,9 @@ impl Reason {
             Self::DraftReady => Some(EventKind::DraftReady),
             Self::TeamReview => Some(EventKind::TeamReview),
             Self::NoMergeRequest => Some(EventKind::NoMergeRequest),
-            Self::OpenThreads { .. }
+            // A session working is a status, not something new that needs me.
+            Self::ClaudeWorking { .. }
+            | Self::OpenThreads { .. }
             | Self::PipelineFailed
             | Self::ReviewAsked
             | Self::ChangesAnswered => None,
@@ -180,11 +191,57 @@ impl Item {
 pub fn items(state: &State) -> Vec<Item> {
     let mut items = Vec::new();
     items.extend(claude_done(state));
+    let working = claude_working(state);
+    // A ticket Claude is on shows under "Claude is working", not also as a
+    // plain in-progress ticket.
+    let busy: HashSet<IssueKey> = working
+        .iter()
+        .filter_map(|item| match &item.subject {
+            Subject::Ticket(key) => Some(key.clone()),
+            Subject::Mr(_) => None,
+        })
+        .collect();
+    items.extend(working);
     items.extend(my_merge_requests(state));
     items.extend(reviews(state));
-    items.extend(tickets(state));
+    items.extend(tickets(state, &busy));
     items.retain(|item| !state.is_ignored(&item.subject.target()));
     items
+}
+
+/// Tickets of mine a Claude session is running on right now (started with
+/// `c` on the ticket, so keyed by it), their turn not ended. "Claude is
+/// done" has the ones that finished and wait for me.
+fn claude_working(state: &State) -> Vec<Item> {
+    state
+        .sessions
+        .iter()
+        .filter(|session| session.finished_at.is_none() && state.session_running(session))
+        // Ticket work, not a merge request review or a fix.
+        .filter(|session| !session.key.0.contains('!'))
+        // Waiting means the turn ended; that is "Claude is done".
+        .filter(|session| {
+            !matches!(
+                state.claude.get(&session.session_id),
+                Some(Activity::Waiting { .. })
+            )
+        })
+        // Only tickets I actually have, and that are mine.
+        .filter(|session| {
+            state
+                .me
+                .as_ref()
+                .zip(state.issues.get(&session.key))
+                .is_some_and(|(me, issue)| is_mine(issue, Some(me)))
+        })
+        .map(|session| Item {
+            reason: Reason::ClaudeWorking {
+                session: session.session_id.clone(),
+            },
+            subject: Subject::Ticket(session.key.clone()),
+            at: Some(session.last_used_at),
+        })
+        .collect()
 }
 
 fn claude_done(state: &State) -> Vec<Item> {
@@ -306,7 +363,7 @@ fn reviews(state: &State) -> Vec<Item> {
     items
 }
 
-fn tickets(state: &State) -> Vec<Item> {
+fn tickets(state: &State, busy: &HashSet<IssueKey>) -> Vec<Item> {
     // Without knowing who I am every assigned ticket would count as mine.
     let Some(me) = state.me.as_ref() else {
         return vec![];
@@ -316,6 +373,7 @@ fn tickets(state: &State) -> Vec<Item> {
         .values()
         .filter(|issue| issue.status.category == StatusCategory::InProgress)
         .filter(|issue| is_mine(issue, Some(me)))
+        .filter(|issue| !busy.contains(&issue.key))
         .filter(|issue| {
             state
                 .linked_mrs(&issue.key)
