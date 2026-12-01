@@ -396,20 +396,28 @@ fn resume_context(sessions_dir: &std::path::Path, session: &ClaudeSession) -> Pa
     own
 }
 
+/// What each session is doing, and what it is called, by session id.
 fn claude_activity(
     sessions: &[ClaudeSession],
-) -> HashMap<String, crate::claude::transcript::Activity> {
+) -> (
+    HashMap<String, crate::claude::transcript::Activity>,
+    HashMap<String, String>,
+) {
     use crate::claude::transcript;
 
     let Some(projects) = transcript::projects_dir() else {
-        return HashMap::new();
+        return Default::default();
     };
     let mut activity = HashMap::new();
+    let mut titles = HashMap::new();
     for session in sessions {
         let Some(path) = transcript::find(&projects, &session.cwd, &session.session_id) else {
             tracing::debug!(key = %session.key, session = %session.session_id, "no Claude transcript found");
             continue;
         };
+        if let Some(title) = transcript::title(&path) {
+            titles.insert(session.session_id.clone(), title);
+        }
         match transcript::read_tail(&path) {
             Ok(tail) => {
                 if let Some(now) = transcript::activity(&tail) {
@@ -421,7 +429,7 @@ fn claude_activity(
             }
         }
     }
-    activity
+    (activity, titles)
 }
 
 /// The config the file would make with `changes`, which are not saved.
@@ -993,7 +1001,9 @@ impl Executor {
             Cmd::CheckClaude(sessions) => {
                 let tx = self.tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let _ = tx.send(Msg::ClaudeActivity(claude_activity(&sessions)));
+                    let (activity, titles) = claude_activity(&sessions);
+                    let _ = tx.send(Msg::ClaudeActivity(activity));
+                    let _ = tx.send(Msg::ClaudeTitles(titles));
                 });
             }
             Cmd::LoadSettings => {

@@ -122,6 +122,24 @@ pub fn find(projects: &Path, cwd: &Path, session_id: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+#[derive(Deserialize)]
+struct CustomTitle {
+    #[serde(rename = "customTitle")]
+    custom_title: String,
+}
+
+/// The session's name in Claude Code, which `/rename` changes: kept in
+/// `custom-title.json` in a folder named after the session, beside its
+/// transcript.
+pub fn title(transcript: &Path) -> Option<String> {
+    let path = transcript.with_extension("").join("custom-title.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let title = serde_json::from_str::<CustomTitle>(&text)
+        .ok()?
+        .custom_title;
+    Some(title.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
 pub fn read_tail(path: &Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
@@ -188,6 +206,20 @@ mod tests {
         .concat();
         assert_eq!(activity(&tail), Some(Activity::Waiting { since: None }));
         assert_eq!(activity("{\"type\":\"mode\"}\n"), None);
+    }
+
+    #[test]
+    fn the_title_is_read_from_beside_the_transcript() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let transcript = tmp.path().join("abc.jsonl");
+        assert_eq!(title(&transcript), None);
+        std::fs::create_dir_all(tmp.path().join("abc")).unwrap();
+        std::fs::write(
+            tmp.path().join("abc/custom-title.json"),
+            r#"{"customTitle":"Export spike","by":"user","at":"2026-12-01T11:27:11.902Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(title(&transcript).as_deref(), Some("Export spike"));
     }
 
     #[test]

@@ -489,6 +489,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             vec![Cmd::CheckClaude(running)]
         }
+        Msg::ClaudeTitles(titles) => claude_titles(state, titles),
         Msg::ClaudeActivity(activity) => {
             if activity != state.claude || !state.dashboard.claude_checked {
                 dashboard::claude_checked(state, activity);
@@ -547,6 +548,25 @@ fn forward_mouse_to_claude(state: &mut State, mouse: MouseEvent) -> Vec<Cmd> {
         Some(bytes) => vec![Cmd::TermInput(bytes)],
         None => vec![],
     }
+}
+
+/// A session renamed in Claude Code (`/rename`) takes that name in Kanso.
+fn claude_titles(state: &mut State, titles: HashMap<String, String>) -> Vec<Cmd> {
+    let mut cmds = Vec::new();
+    for (id, title) in titles {
+        let Some(session) = state.sessions.get_mut(&id) else {
+            tracing::debug!(session = %id, "title for a session Kanso no longer keeps");
+            continue;
+        };
+        if session.label == title {
+            continue;
+        }
+        tracing::info!(session = %id, from = %session.label, to = %title, "Claude session renamed");
+        session.label = title;
+        cmds.push(Cmd::SaveSession(Box::new(session.clone())));
+        state.dirty = true;
+    }
+    cmds
 }
 
 pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {

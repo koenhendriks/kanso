@@ -1089,6 +1089,32 @@ mod tests {
     }
 
     #[test]
+    fn a_session_renamed_in_claude_code_takes_that_name() {
+        let mut state = state(Timestamp::now());
+        let titles = |pairs: &[(&str, &str)]| {
+            Msg::ClaudeTitles(
+                pairs
+                    .iter()
+                    .map(|(id, title)| ((*id).to_owned(), (*title).to_owned()))
+                    .collect(),
+            )
+        };
+        let cmds = update(
+            &mut state,
+            titles(&[("job", "Export spike"), ("work", "KAN-1"), ("gone", "x")]),
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveSession(s)] if s.session_id == "job" && s.label == "Export spike"
+        ));
+        assert_eq!(state.sessions.get("job").unwrap().label, "Export spike");
+        assert!(
+            update(&mut state, titles(&[("job", "Export spike")])).is_empty(),
+            "saved once"
+        );
+    }
+
+    #[test]
     fn claude_ending_brings_back_the_list() {
         let mut state = state(Timestamp::now());
         state.claude_view.pane = shown("job");
