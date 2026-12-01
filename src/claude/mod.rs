@@ -91,31 +91,15 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Focused);
     }
 
-    let branch = match previous.and_then(|s| s.branch.clone()) {
-        Some(branch) => branch,
-        None => match &req.task.subject {
-            // Reviewers comment on the MR's branch, so that is the one to work on.
-            Subject::Ticket { issue, mrs, .. } => mrs
-                .iter()
-                .find(|mr| mr.state == MrState::Opened)
-                .map(|mr| mr.source_branch.clone())
-                .unwrap_or_else(|| branch_name(&req.worktree.branch_template, issue)),
-            Subject::MergeRequest { mr, .. } => mr.source_branch.clone(),
+    let workspace = match &req.task.subject {
+        Subject::Unlinked => Workspace {
+            cwd: req.repo.path(),
+            branch: None,
+            created: false,
+            warnings: vec![],
         },
+        _ => prepare_worktree(&req, previous, log).await?,
     };
-    let worktree_root = Some(req.worktree.root.trim())
-        .filter(|r| !r.is_empty())
-        .map(|r| expand_tilde(r).join(&req.repo.name));
-    let git_request = git::Request {
-        repo: req.repo.path(),
-        branch,
-        strategy: req.repo.strategy.unwrap_or(req.worktree.strategy),
-        worktree_root,
-        post_commands: req.repo.post_worktree.clone(),
-    };
-    let workspace = git::prepare(&git_request, log)
-        .await
-        .map_err(|e| e.to_string())?;
 
     if req.intent == Intent::WorktreeOnly {
         return Ok(Prepared::Worktree(workspace));
@@ -177,6 +161,39 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         session: Box::new(session),
         warnings: workspace.warnings,
     })
+}
+
+async fn prepare_worktree(
+    req: &Request,
+    previous: Option<&ClaudeSession>,
+    log: git::Log<'_>,
+) -> Result<Workspace, String> {
+    let branch = match previous.and_then(|s| s.branch.clone()) {
+        Some(branch) => branch,
+        None => match &req.task.subject {
+            // Reviewers comment on the MR's branch, so that is the one to work on.
+            Subject::Ticket { issue, mrs, .. } => mrs
+                .iter()
+                .find(|mr| mr.state == MrState::Opened)
+                .map(|mr| mr.source_branch.clone())
+                .unwrap_or_else(|| branch_name(&req.worktree.branch_template, issue)),
+            Subject::MergeRequest { mr, .. } => mr.source_branch.clone(),
+            Subject::Unlinked => return Err("a chat linked to nothing has no worktree".to_owned()),
+        },
+    };
+    let worktree_root = Some(req.worktree.root.trim())
+        .filter(|r| !r.is_empty())
+        .map(|r| expand_tilde(r).join(&req.repo.name));
+    let git_request = git::Request {
+        repo: req.repo.path(),
+        branch,
+        strategy: req.repo.strategy.unwrap_or(req.worktree.strategy),
+        worktree_root,
+        post_commands: req.repo.post_worktree.clone(),
+    };
+    git::prepare(&git_request, log)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// What Claude gets as extra system prompt. Review threads and job logs
@@ -252,6 +269,7 @@ async fn build_context(req: &Request, log: git::Log<'_>) -> String {
                 .map(|(job, lines)| (job.name.as_str(), lines));
             context::build_mr(mr, detail.as_ref(), ticket.as_deref(), job, budget)
         }
+        Subject::Unlinked => String::new(),
     }
 }
 

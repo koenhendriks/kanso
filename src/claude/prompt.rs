@@ -18,16 +18,20 @@ pub enum PromptKind {
     ThreadFeedback,
     ThreadReview,
     FailedJob,
+    /// A new chat from the Claude view, linked to a ticket or merge
+    /// request or to nothing.
+    Chat,
 }
 
 impl PromptKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Ticket,
         Self::Review,
         Self::Feedback,
         Self::ThreadFeedback,
         Self::ThreadReview,
         Self::FailedJob,
+        Self::Chat,
     ];
 
     pub fn file_name(self) -> &'static str {
@@ -38,6 +42,7 @@ impl PromptKind {
             Self::ThreadFeedback => "thread-feedback.md",
             Self::ThreadReview => "thread-review.md",
             Self::FailedJob => "failed-job.md",
+            Self::Chat => "chat.md",
         }
     }
 
@@ -49,6 +54,7 @@ impl PromptKind {
             Self::ThreadFeedback => "Thread on mine",
             Self::ThreadReview => "Thread to review",
             Self::FailedJob => "Failed job",
+            Self::Chat => "New chat",
         }
     }
 
@@ -61,6 +67,7 @@ impl PromptKind {
             Self::ThreadFeedback => "addressing a review thread",
             Self::ThreadReview => "following up a review thread",
             Self::FailedJob => "fixing a failed pipeline job",
+            Self::Chat => "chatting",
         }
     }
 
@@ -81,6 +88,9 @@ impl PromptKind {
                 "Used when c starts Claude on a review thread of someone else's merge request, to follow it up."
             }
             Self::FailedJob => "Used when c starts Claude on a failed pipeline job, to fix it.",
+            Self::Chat => {
+                "Used when a new chat starts from the Claude view. Empty, Claude waits for your first message."
+            }
         }
     }
 
@@ -92,6 +102,7 @@ impl PromptKind {
             Self::ThreadFeedback => include_str!("../../prompts/thread-feedback.md"),
             Self::ThreadReview => include_str!("../../prompts/thread-review.md"),
             Self::FailedJob => include_str!("../../prompts/failed-job.md"),
+            Self::Chat => include_str!("../../prompts/chat.md"),
         }
     }
 }
@@ -184,7 +195,8 @@ mod tests {
     fn every_default_renders_without_leftover_comments() {
         for kind in PromptKind::ALL {
             let text = render(kind.default_text(), &[]);
-            assert!(!text.is_empty(), "{kind:?}");
+            // A new chat waits for the first message.
+            assert_eq!(text.is_empty(), kind == PromptKind::Chat, "{kind:?}");
             assert!(!text.contains("<!--"), "{kind:?}");
         }
     }

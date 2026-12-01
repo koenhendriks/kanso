@@ -84,6 +84,9 @@ pub enum Action {
     Palette,
     /// `v`: approve the merge request in view or request changes on it.
     Verdict,
+    /// Shift+Enter in the Claude view: a new chat, linked to a ticket or
+    /// merge request picked from a search.
+    LinkChat,
 }
 
 impl Action {
@@ -141,6 +144,7 @@ impl Action {
         ("finish", Action::Finish),
         ("palette", Action::Palette),
         ("verdict", Action::Verdict),
+        ("link_chat", Action::LinkChat),
     ];
 }
 
@@ -163,7 +167,7 @@ impl Chord {
         }
     }
 
-    /// `x`, `X`, `ctrl-x`, `alt-x`, `enter`, `esc`, `tab`, `space`,
+    /// `x`, `X`, `ctrl-x`, `alt-x`, `shift-enter`, `enter`, `esc`, `tab`, `space`,
     /// `backspace`, `delete`, `home`, `end`, `pageup`, `pagedown`, the
     /// arrows by name and `f1` to `f12`.
     pub fn parse(text: &str) -> Option<Self> {
@@ -175,6 +179,9 @@ impl Chord {
                 rest = after;
             } else if let Some(after) = rest.strip_prefix("alt-") {
                 modifiers |= KeyModifiers::ALT;
+                rest = after;
+            } else if let Some(after) = rest.strip_prefix("shift-") {
+                modifiers |= KeyModifiers::SHIFT;
                 rest = after;
             } else {
                 break;
@@ -235,6 +242,9 @@ impl Chord {
         }
         if self.modifiers.contains(KeyModifiers::ALT) {
             label.push_str("alt-");
+        }
+        if self.modifiers.contains(KeyModifiers::SHIFT) {
+            label.push_str("shift-");
         }
         label + &key
     }
@@ -402,6 +412,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('G') | KeyCode::End => Some(Bottom),
             KeyCode::PageDown => Some(HalfPageDown),
             KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => Some(LinkChat),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),

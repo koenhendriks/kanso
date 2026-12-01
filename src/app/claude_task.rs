@@ -4,7 +4,8 @@
 //! and a new kind of work gets its own prompt file (see `claude::prompt`).
 
 use super::state::{
-    DetailState, Focus, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane, TicketRow,
+    ClaudeFocus, DetailState, Focus, Loadable, MrPane, PanelRow, ReviewItem, State, TicketPane,
+    TicketRow,
 };
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{JobLog, Subject, Task};
@@ -69,8 +70,17 @@ fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
                 None => Err("Nothing needs you right now".to_owned()),
             }
         }
+        Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
+            use super::claude_view::{Row, cursor, rows};
+            let rows = rows(state, jiff::Timestamp::now());
+            match cursor(state, &rows).map(|at| &rows[at]) {
+                Some(Row::NewChat) => Ok(new_chat()),
+                // The view opens its sessions itself (`claude_view::act`).
+                _ => Err("Claude works on tickets and merge requests".to_owned()),
+            }
+        }
         // The settings are Kanso's own, nothing Claude works on.
-        Focus::Settings(_) | Focus::Claude(_) => {
+        Focus::Settings(_) | Focus::Claude(ClaudeFocus::Session) => {
             Err("Claude works on tickets and merge requests".to_owned())
         }
         Focus::Board => {
@@ -180,6 +190,48 @@ pub(super) fn merge_request(state: &State, mr: &MergeRequest, item: Option<Revie
         },
         prompt: None,
     }
+}
+
+/// The Claude view's New chat: about nothing, in a repo picked for it.
+pub fn new_chat() -> Task {
+    Task {
+        key: IssueKey::chat(),
+        label: "chat".to_owned(),
+        kind: PromptKind::Chat,
+        vars: chat_vars(vec![]),
+        subject: Subject::Unlinked,
+        prompt: None,
+    }
+}
+
+/// A new chat about what `task` works on: its worktree and context, but
+/// the chat prompt, and never continuing an earlier session.
+pub fn linked_chat(task: Task) -> Task {
+    let label = match &task.subject {
+        Subject::MergeRequest { mr, .. } => {
+            let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
+            format!("chat {project}{}", mr.reference())
+        }
+        Subject::Ticket { .. } | Subject::Unlinked => format!("chat {}", task.key),
+    };
+    Task {
+        label,
+        kind: PromptKind::Chat,
+        vars: chat_vars(task.vars),
+        prompt: None,
+        ..task
+    }
+}
+
+/// Every variable `chat.md` lists, empty when the chat has no value for
+/// it, so none shows up raw.
+fn chat_vars(mut vars: Vec<(String, String)>) -> Vec<(String, String)> {
+    for name in ["key", "summary", "ticket_url", "mr", "title", "url"] {
+        if !vars.iter().any(|(n, _)| n == name) {
+            vars.push((name.to_owned(), String::new()));
+        }
+    }
+    vars
 }
 
 /// Empty without a ticket, so `{key}` in a prompt never shows up raw.

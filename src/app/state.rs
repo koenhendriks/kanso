@@ -1587,7 +1587,7 @@ impl State {
             if key.0.contains('!') {
                 self.ticket_of(&MrId(key.0.clone())).cloned()
             } else {
-                Some(key.clone())
+                Some(key.clone()).filter(|key| !key.is_chat())
             }
         };
         match focus {
@@ -1604,7 +1604,7 @@ impl State {
                 match rows.get(cursor(self, &rows)?)? {
                     Row::Session { session, .. } => of_key(&session.key),
                     Row::Other(other) => other.ticket.clone(),
-                    Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
+                    Row::NewChat | Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
                 }
             }
             Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) => None,
@@ -1670,7 +1670,7 @@ impl State {
                 match rows.get(cursor(self, &rows)?)? {
                     Row::Session { session, .. } => of_key(&session.key),
                     Row::Other(other) => first_of(other.ticket.as_ref()?),
-                    Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
+                    Row::NewChat | Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
                 }
             }
             Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) => None,

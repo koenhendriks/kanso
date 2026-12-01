@@ -107,8 +107,19 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         });
         return vec![];
     }
-    // Work that was started before keeps its repo.
-    if let Some(session) = state.sessions.for_item(&task.key).first()
+    // Work that was started before keeps its repo. Chats about nothing
+    // share a key, so each asks; the last one's repo comes first.
+    let last_chat = (task.subject == Subject::Unlinked)
+        .then(|| {
+            state
+                .sessions
+                .for_item(&task.key)
+                .first()
+                .map(|s| s.repo.clone())
+        })
+        .flatten();
+    if task.subject != Subject::Unlinked
+        && let Some(session) = state.sessions.for_item(&task.key).first()
         && state.repos.iter().any(|r| r.name == session.repo)
     {
         let repo = session.repo.clone();
@@ -127,6 +138,14 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
                 .collect(),
             None => (0..state.repos.len()).collect(),
         },
+        Subject::Unlinked => {
+            let mut all: Vec<usize> = (0..state.repos.len()).collect();
+            all.sort_by_key(|i| {
+                let repo = &state.repos[*i];
+                (last_chat.as_ref() != Some(&repo.name), !repo.default)
+            });
+            all
+        }
     };
     if let [only] = options.as_slice() {
         let repo = state.repos[*only].name.clone();
@@ -482,6 +501,57 @@ mod tests {
         for c in text.chars() {
             add_repo_key(state, KeyEvent::from(KeyCode::Char(c)));
         }
+    }
+
+    #[test]
+    fn new_chat_starts_about_nothing_or_about_what_is_picked() {
+        use crate::app::msg::Msg;
+        use crate::app::palette::{Kind, Purpose, results};
+        use crate::app::update::update;
+        use crate::claude::prompt::PromptKind;
+
+        let mut state = state(&["api", "shop"]);
+        state.repos[1].default = true;
+        state.view = View::Claude;
+        let press = |code, modifiers| Msg::Key(KeyEvent::new(code, modifiers));
+
+        // On New chat, the top row: any repo, the default first.
+        update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        let Some(Modal::PickRepo { task, options, .. }) = &state.modal else {
+            panic!("asks which repo: {:?}", state.modal);
+        };
+        assert_eq!(task.subject, Subject::Unlinked);
+        assert_eq!(task.kind, PromptKind::Chat);
+        assert_eq!(options, &[1, 0]);
+        let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            launched_repo(&cmds),
+            Some(("shop", Intent::Claude { resume: false }, false))
+        );
+
+        // Shift+Enter: a search of the tickets and merge requests only.
+        state.modal = None;
+        update(&mut state, press(KeyCode::Enter, KeyModifiers::SHIFT));
+        assert!(matches!(&state.modal, Some(Modal::Palette(p)) if p.purpose == Purpose::LinkChat));
+        let listed = results(&state, "");
+        assert!(!listed.is_empty());
+        assert!(listed.iter().all(|entry| entry.kind == Kind::Ticket));
+        assert!(results(&state, "quit").is_empty(), "no commands");
+        for c in "kan-1".chars() {
+            update(&mut state, press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [Cmd::Launch { task, repo, previous: None, .. }]
+                    if task.kind == PromptKind::Chat
+                        && task.label == "chat KAN-1"
+                        && matches!(task.subject, Subject::Ticket { .. })
+                        && repo == "shop"
+            ),
+            "{cmds:?}"
+        );
     }
 
     #[test]

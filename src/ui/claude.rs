@@ -109,19 +109,29 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
     // the open session's.
     let mut keep = 0;
     for (index, row) in rows.iter().enumerate() {
-        if section != Some(row.section()) {
-            section = Some(row.section());
+        // New chat is a title of its own.
+        if section != Some(row.section()) && row.section() != Section::New {
             if !lines.is_empty() {
                 lines.push(Line::default());
             }
             lines.push(Line::styled(row.section().title(), theme::muted()));
         }
+        section = Some(row.section());
         let selected = cursor == Some(index);
         let marker = Span::styled(
             if selected { "▸ " } else { "  " },
             theme::bold().fg(theme::accent()),
         );
         match row {
+            Row::NewChat => {
+                if selected {
+                    keep = lines.len();
+                }
+                lines.push(Line::from(vec![
+                    marker,
+                    Span::styled("+ New chat", title_style(selected)),
+                ]));
+            }
             Row::Session { session, .. } => {
                 let is_open = open == Some(session.session_id.as_str());
                 if selected || (cursor.is_none() && is_open) {
@@ -236,10 +246,9 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let now = Timestamp::now();
     let rows = claude_view::rows(state, now);
     let mut header = Vec::new();
+    // Without a filter New chat is always listed.
     if rows.is_empty() {
-        let message = super::no_match(&state.claude_view.filter).unwrap_or_else(|| {
-            "No Claude sessions yet. c on a ticket, merge request, review thread or failed job starts one, and it shows here.".to_owned()
-        });
+        let message = super::no_match(&state.claude_view.filter).unwrap_or_default();
         header.push(Line::styled(message, theme::muted()));
         frame.render_widget(
             Paragraph::new(header).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -269,6 +278,14 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
             boxes[at].active = true;
         }
         let line = match row {
+            Row::NewChat => Line::from(vec![
+                marker(selected),
+                Span::styled("+ Start a chat", title_style(selected)),
+                Span::styled(
+                    "  ⏎ about nothing in particular, shift-⏎ about a ticket or merge request",
+                    theme::muted(),
+                ),
+            ]),
             Row::Session { session, .. } => session_line(state, session, selected),
             Row::OthersTitle { count } | Row::FinishedTitle { count } => {
                 let (open, what) = match row {
@@ -320,6 +337,9 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
         })
     };
     for b in &mut boxes {
+        if b.title == Section::New.title() {
+            continue;
+        }
         b.count = Some(match b.title.as_str() {
             t if t == Section::Others.title() => folded_count(Section::Others).unwrap_or(0),
             t if t == Section::Finished.title() => folded_count(Section::Finished).unwrap_or(0),
@@ -330,11 +350,22 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let (mut lines, starts) = sections::boxed(boxes, width);
     let offset_lines = header.len();
     header.append(&mut lines);
+    if let [Row::NewChat] = rows.as_slice() {
+        header.push(Line::default());
+        header.push(Line::styled(
+            " No Claude sessions yet. c on a ticket, merge request, review thread or failed job starts one, and it shows here.",
+            theme::muted(),
+        ));
+    }
     let selected_line = cursor_at.map_or(0, |(at, line)| offset_lines + starts[at] + line);
     let height = usize::from(area.height);
     // Keep the box's bottom edge in view under the selected row.
     let offset = (selected_line + 2).saturating_sub(height);
-    frame.render_widget(Paragraph::new(header).scroll((offset as u16, 0)), area);
+    // Box lines fit the width already; only the message under them wraps.
+    let paragraph = Paragraph::new(header)
+        .wrap(ratatui::widgets::Wrap { trim: false })
+        .scroll((offset as u16, 0));
+    frame.render_widget(paragraph, area);
 }
 
 fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<'static> {

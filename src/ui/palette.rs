@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
 use super::{input, sections, theme};
 use crate::app::create::{CreateForm, Field, Status};
-use crate::app::palette::{self, Entry, Palette, Stage};
+use crate::app::palette::{self, Entry, Palette, Purpose, Stage};
 use crate::app::state::State;
 
 /// Width of the title column: keys and references line up.
@@ -24,7 +24,9 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
         height,
     );
     frame.render_widget(Clear, area);
+    let linking = palette.purpose == Purpose::LinkChat;
     let footer = match palette.stage {
+        Stage::Results if linking => " ⏎ start the chat · ↑/↓ move · esc close ",
         Stage::Results => " ⏎ open · tab actions · ↑/↓ move · esc close ",
         Stage::Actions { .. } => " ⏎ do · its key does it too · esc back ",
         Stage::Create(_) => " ctrl-s create · tab next field · esc back ",
@@ -32,7 +34,14 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(theme::selected_border())
-        .title(Span::styled(" Search ", theme::bold()))
+        .title(Span::styled(
+            if linking {
+                " New chat about "
+            } else {
+                " Search "
+            },
+            theme::bold(),
+        ))
         .title_bottom(Line::styled(footer, theme::muted()).right_aligned());
     let inner = block.inner(area).inner(Margin::new(1, 0));
     frame.render_widget(block, area);
@@ -55,7 +64,11 @@ pub fn render(frame: &mut Frame, state: &State, palette: &Palette) {
         &palette.query.0,
         palette.stage == Stage::Results,
         false,
-        "tickets, merge requests, sessions, threads, jobs, settings; > commands, # tickets, ! merge requests, @ sessions, ? threads",
+        if linking {
+            "a ticket or merge request; # tickets, ! merge requests"
+        } else {
+            "tickets, merge requests, sessions, threads, jobs, settings; > commands, # tickets, ! merge requests, @ sessions, ? threads"
+        },
     );
     frame.render_widget(
         Paragraph::new(Line::styled(

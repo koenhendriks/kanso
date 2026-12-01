@@ -201,6 +201,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("j/k", "move"),
             ("/", "filter"),
             ("⏎/c", "open"),
+            ("shift-⏎", "linked chat"),
             ("x", "finish"),
             ("\\", "ticket"),
             ("O", "mr"),
@@ -220,6 +221,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Claude(ClaudeFocus::Sidebar) => &[
             ("j/k", "move"),
             ("⏎", "open"),
+            ("shift-⏎", "linked chat"),
             ("ctrl-]/l", "back to Claude"),
             ("x", "finish"),
             ("esc", "close it"),
@@ -337,6 +339,7 @@ fn label(key: &str, context: Option<(View, Mode)>, keymap: &Keymap) -> String {
             match moved {
                 Some(chord) => chord.label(ascii),
                 None if ascii && part == "⏎" => "enter".to_owned(),
+                None if ascii && part == "shift-⏎" => "shift-enter".to_owned(),
                 None => part.to_owned(),
             }
         })
@@ -348,6 +351,7 @@ fn label(key: &str, context: Option<(View, Mode)>, keymap: &Keymap) -> String {
 fn hint_key(text: &str) -> Option<KeyEvent> {
     let (code, modifiers) = match text {
         "⏎" => (KeyCode::Enter, KeyModifiers::NONE),
+        "shift-⏎" => (KeyCode::Enter, KeyModifiers::SHIFT),
         "esc" => (KeyCode::Esc, KeyModifiers::NONE),
         _ => match text.strip_prefix("ctrl-") {
             Some(rest) => (single(rest)?, KeyModifiers::CONTROL),

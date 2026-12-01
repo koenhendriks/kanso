@@ -5071,6 +5071,10 @@ mod tests {
         update(&mut state, key('h'));
         update(&mut state, alt('1'));
         assert_eq!(claude_for(&state).0, PromptKind::Review);
+
+        // The Claude view's New chat: a chat about nothing.
+        update(&mut state, alt('4'));
+        assert_eq!(claude_for(&state), (PromptKind::Chat, "chat".to_owned()));
     }
 
     #[test]
@@ -5255,9 +5259,10 @@ mod tests {
         update(&mut state, key('k'));
         assert_eq!(
             settings(&state).row(),
-            SettingsRow::Prompt(PromptKind::FailedJob),
+            SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
+        update(&mut state, key('k'));
         update(&mut state, key('k'));
         let cmds = update(&mut state, press(KeyCode::Enter));
         assert!(matches!(
@@ -5491,7 +5496,7 @@ mod tests {
         assert_eq!(state.claude_view.selected.as_deref(), Some("review"));
         let rows = claude_view::rows(&state, Timestamp::now());
         let ids: Vec<String> = rows.iter().map(claude_view::Row::id).collect();
-        assert_eq!(ids, ["review", "other"], "every session is listed");
+        assert_eq!(ids, ["new", "review", "other"], "every session is listed");
 
         update(&mut state, alt('2'));
         update(&mut state, key('j'));

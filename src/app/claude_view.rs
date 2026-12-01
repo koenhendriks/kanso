@@ -9,6 +9,7 @@ use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::TermEvent;
 use super::state::{ClaudePane, ListFilter, Notice, Others, Side, State, View};
+use crate::claude::Intent;
 use crate::domain::{ClaudeSession, IssueKey, MrId, OtherSession};
 use crate::term::keys;
 
@@ -20,6 +21,7 @@ const RECENT: SignedDuration = SignedDuration::from_hours(14 * 24);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    New,
     Running,
     Recent,
     Others,
@@ -29,6 +31,7 @@ pub enum Section {
 impl Section {
     pub fn title(self) -> &'static str {
         match self {
+            Self::New => "New chat",
             Self::Running => "Running",
             Self::Recent => "Recent",
             Self::Others => "Not started by Kanso",
@@ -39,6 +42,9 @@ impl Section {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row<'a> {
+    /// `⏎` starts a chat about nothing, shift-`⏎` one linked to a ticket
+    /// or merge request.
+    NewChat,
     Session {
         section: Section,
         session: &'a ClaudeSession,
@@ -57,6 +63,7 @@ pub enum Row<'a> {
 impl Row<'_> {
     pub fn section(&self) -> Section {
         match self {
+            Self::NewChat => Section::New,
             Self::Session { section, .. } => *section,
             Self::OthersTitle { .. } | Self::Other(_) => Section::Others,
             Self::FinishedTitle { .. } => Section::Finished,
@@ -66,6 +73,7 @@ impl Row<'_> {
     /// The same for as long as the row is listed.
     pub fn id(&self) -> String {
         match self {
+            Self::NewChat => "new".to_owned(),
             Self::Session { session, .. } => session.session_id.clone(),
             Self::OthersTitle { .. } => "others".to_owned(),
             Self::Other(other) => format!("other:{}", other.pid),
@@ -74,13 +82,13 @@ impl Row<'_> {
     }
 }
 
-/// Every row, section after section: running sessions, the ones that
+/// Every row, section after section: New chat, running sessions, the ones that
 /// ended in the last two weeks, newest first, the sessions Kanso did not
 /// start, then the finished ones, latest finished first; the last two
 /// only their title while folded.
 ///
 /// The `/` filter leaves the sessions that match, and opens the folded
-/// sections, so a match is never hidden in one.
+/// sections, so a match is never hidden in one; New chat is not a match.
 pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
     let mut filter = state.claude_view.filter.matcher();
     let filtering = filter.is_some();
@@ -118,17 +126,19 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
             .cmp(&a.finished_at)
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
-    let mut rows: Vec<Row> = running
-        .into_iter()
-        .map(|session| Row::Session {
-            section: Section::Running,
-            session,
-        })
-        .chain(recent.into_iter().map(|session| Row::Session {
-            section: Section::Recent,
-            session,
-        }))
-        .collect();
+    let mut rows: Vec<Row> = (!filtering).then_some(Row::NewChat).into_iter().collect();
+    rows.extend(
+        running
+            .into_iter()
+            .map(|session| Row::Session {
+                section: Section::Running,
+                session,
+            })
+            .chain(recent.into_iter().map(|session| Row::Session {
+                section: Section::Recent,
+                session,
+            })),
+    );
     let fold = state.claude_view.others;
     if fold != Others::Hidden && !others.is_empty() {
         rows.push(Row::OthersTitle {
@@ -488,6 +498,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::Back => return close_session(state),
         Action::Right => return focus_session(state),
+        Action::LinkChat => return super::palette::open_link(state),
         _ => {}
     }
     let now = Timestamp::now();
@@ -510,6 +521,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Row::OthersTitle { .. } | Row::FinishedTitle { .. } => Some(picked.section()),
         _ => None,
     };
+    let new_chat = picked == Row::NewChat;
     let confirm = state.claude_view.confirm_stop.take();
     let go = |state: &mut State, row: usize| {
         state.claude_view.row = row;
@@ -522,6 +534,10 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::HalfPageDown => go(state, (row + PAGE).min(last)),
         Action::Top => go(state, 0),
         Action::Bottom => go(state, last),
+        Action::Open | Action::Claude | Action::ClaudeEdit if new_chat => {
+            let edit = action == Action::ClaudeEdit;
+            return super::launch::start(state, Intent::Claude { resume: false }, edit);
+        }
         Action::Open | Action::Claude | Action::ClaudeEdit => {
             if let Some(session) = session {
                 return open(state, &session.session_id);
@@ -554,6 +570,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 (Some(session), _) if session.key.0.contains('!') => {
                     state.ticket_of(&MrId(session.key.0.clone())).cloned()
                 }
+                (Some(session), _) if session.key.is_chat() => None,
                 (Some(session), _) => Some(session.key.clone()),
                 (None, Some(other)) => other.ticket.clone(),
                 (None, None) => None,
@@ -833,7 +850,7 @@ mod tests {
         assert_eq!(state.claude_view.filter, ListFilter::Off);
         assert_eq!(
             ids(&rows(&state, now)),
-            ["job", "work", "ended", "finished"]
+            ["new", "job", "work", "ended", "finished"]
         );
 
         // Showing a session the filter hides drops the filter.
@@ -847,13 +864,18 @@ mod tests {
         let now = Timestamp::now();
         let state = state(now);
         let rows = rows(&state, now);
-        assert_eq!(ids(&rows), ["job", "work", "ended"], "older ones drop off");
-        assert_eq!(rows[2].section(), Section::Recent);
+        assert_eq!(
+            ids(&rows),
+            ["new", "job", "work", "ended"],
+            "older ones drop off"
+        );
+        assert_eq!(rows[3].section(), Section::Recent);
     }
 
     #[test]
     fn enter_shows_a_running_session_and_resumes_an_ended_one() {
         let mut state = state(Timestamp::now());
+        update(&mut state, press(KeyCode::Char('j'), KeyModifiers::NONE));
         let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(cmds.as_slice(), [Cmd::Attach(id)] if id == "job"));
         assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
@@ -958,6 +980,7 @@ mod tests {
                 .as_ref()
                 .is_some_and(|n| n.text.contains("x again"))
         );
+        update(&mut state, press(KeyCode::Char('j'), KeyModifiers::NONE));
         update(&mut state, press(KeyCode::Char('k'), KeyModifiers::NONE));
         assert!(
             update(&mut state, x()).is_empty(),
@@ -973,7 +996,7 @@ mod tests {
         assert_eq!(state.claude_view.pane, ClaudePane::List);
         assert_eq!(
             ids(&rows(&state, now)),
-            ["work", "ended", "finished"],
+            ["new", "work", "ended", "finished"],
             "folded under its own title"
         );
         assert!(
@@ -993,7 +1016,7 @@ mod tests {
         update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(
             ids(&rows(&state, now)),
-            ["work", "finished", "ended", "job"],
+            ["new", "work", "finished", "ended", "job"],
             "the latest finished first"
         );
         state.claude_view.selected = Some("ended".into());
@@ -1001,7 +1024,7 @@ mod tests {
         assert!(matches!(cmds.as_slice(), [Cmd::SaveSession(s)] if s.finished_at.is_none()));
         assert_eq!(
             ids(&rows(&state, now)),
-            ["work", "ended", "finished", "job"]
+            ["new", "work", "ended", "finished", "job"]
         );
     }
 
@@ -1041,14 +1064,16 @@ mod tests {
 
         assert_eq!(
             ids(&rows(&state, now)),
-            ["job", "work", "ended", "others"],
+            ["new", "job", "work", "ended", "others"],
             "folded at first"
         );
         state.claude_view.selected = Some("others".into());
         act(&mut state, Action::Open);
         assert_eq!(
             ids(&rows(&state, now)),
-            ["job", "work", "ended", "others", "other:8", "other:9"]
+            [
+                "new", "job", "work", "ended", "others", "other:8", "other:9"
+            ]
         );
         state.claude_view.selected = Some("other:8".into());
         act(&mut state, Action::Open);
@@ -1060,7 +1085,7 @@ mod tests {
         );
 
         state.claude_view.others = Others::Hidden;
-        assert_eq!(ids(&rows(&state, now)), ["job", "work", "ended"]);
+        assert_eq!(ids(&rows(&state, now)), ["new", "job", "work", "ended"]);
     }
 
     #[test]

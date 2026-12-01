@@ -212,6 +212,27 @@ pub struct Palette {
     /// What all of Jira and GitLab have for the query; `None` while the
     /// query is too short or only searches what Kanso has.
     pub found: Option<Found>,
+    pub purpose: Purpose,
+}
+
+/// What the palette was opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Purpose {
+    /// Ctrl+K: everything, and what can be done with it.
+    #[default]
+    Everything,
+    /// Shift+Enter in the Claude view: the ticket or merge request a new
+    /// chat is about. Only what Kanso has, which Claude gets the context of.
+    LinkChat,
+}
+
+impl Purpose {
+    fn allows(self, kind: Kind) -> bool {
+        match self {
+            Self::Everything => true,
+            Self::LinkChat => matches!(kind, Kind::Ticket | Kind::MergeRequest | Kind::Review),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -296,10 +317,16 @@ fn prefix(query: &str) -> (Option<&'static [Kind]>, &str) {
 /// An empty query lists what was used recently, then the commands.
 pub fn results(state: &State, query: &str) -> Vec<Entry> {
     let (kinds, text) = prefix(query);
+    let purpose = match &state.modal {
+        Some(Modal::Palette(palette)) => palette.purpose,
+        _ => Purpose::Everything,
+    };
     let all = candidates(state);
-    let wanted = |entry: &Entry| kinds.is_none_or(|kinds| kinds.contains(&entry.kind));
+    let wanted = |entry: &Entry| {
+        purpose.allows(entry.kind) && kinds.is_none_or(|kinds| kinds.contains(&entry.kind))
+    };
     if text.is_empty() {
-        if kinds.is_some() {
+        if kinds.is_some() || purpose != Purpose::Everything {
             return all.into_iter().filter(wanted).take(SHOWN).collect();
         }
         let here = in_view(state);
@@ -359,7 +386,8 @@ pub fn results(state: &State, query: &str) -> Vec<Entry> {
     scored.truncate(SHOWN);
     // `bug Fix the export`: a new ticket of that type comes first, with
     // the rest as its summary; word by word the summary would not match.
-    if kinds.is_none_or(|kinds| kinds.contains(&Kind::Command))
+    if purpose.allows(Kind::Command)
+        && kinds.is_none_or(|kinds| kinds.contains(&Kind::Command))
         && let Some((kind, summary)) = super::create::typed(state, text)
         && let Some((project, _)) = super::create::creatable(state)
             .into_iter()
@@ -468,7 +496,8 @@ fn requery(state: &mut State) -> Vec<Cmd> {
     };
     let query = palette.query.0.value().to_owned();
     let (kinds, text) = prefix(&query);
-    if text.chars().count() < REMOTE_FROM || !searches_remote(kinds) {
+    let local_only = palette.purpose == Purpose::LinkChat;
+    if local_only || text.chars().count() < REMOTE_FROM || !searches_remote(kinds) {
         palette.found = None;
         return vec![];
     }
@@ -881,6 +910,40 @@ pub fn open(state: &mut State) -> Vec<Cmd> {
     super::create::want_types(state)
 }
 
+/// Shift+Enter in the Claude view: pick what a new chat is about.
+pub fn open_link(state: &mut State) -> Vec<Cmd> {
+    state.modal = Some(Modal::Palette(Box::new(Palette {
+        purpose: Purpose::LinkChat,
+        ..Palette::default()
+    })));
+    vec![]
+}
+
+/// A new chat about the ticket or merge request picked.
+fn link_chat(state: &mut State, target: &Target) -> Vec<Cmd> {
+    let task = match target {
+        Target::Ticket { key } => claude_task::ticket(state, key),
+        Target::Mr { id } => state
+            .gitlab
+            .get(id)
+            .map(|mr| claude_task::merge_request(state, mr, None))
+            .ok_or_else(|| format!("{id} is no longer listed")),
+        _ => Err("A chat links to a ticket or merge request".to_owned()),
+    };
+    state.modal = None;
+    match task {
+        Ok(task) => {
+            let task = claude_task::linked_chat(task);
+            tracing::debug!(key = %task.key, "new chat linked");
+            launch::begin(state, task, Intent::Claude { resume: false })
+        }
+        Err(message) => {
+            state.notice = Some(Notice::info(message));
+            vec![]
+        }
+    }
+}
+
 fn palette(state: &mut State) -> Option<&mut Palette> {
     match &mut state.modal {
         Some(Modal::Palette(palette)) => Some(palette),
@@ -913,8 +976,12 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             let list = results(state, &query);
             let selected = list.get(cursor).cloned();
             let last = list.len().saturating_sub(1);
+            let linking = current.purpose == Purpose::LinkChat;
             if key.code == KeyCode::Enter {
                 if let Some(entry) = selected {
+                    if linking {
+                        return link_chat(state, &entry.target);
+                    }
                     let first = actions(state, &entry.target)[0].0;
                     return run(state, &entry.target, first);
                 }
@@ -923,7 +990,8 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             let Some(palette) = palette(state) else {
                 return vec![];
             };
-            let to_actions = key.code == KeyCode::Tab || (key.code == KeyCode::Right && at_end);
+            let to_actions =
+                !linking && (key.code == KeyCode::Tab || (key.code == KeyCode::Right && at_end));
             if key.code == KeyCode::Esc {
                 state.modal = None;
             } else if up {
@@ -1208,7 +1276,7 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
         if key.0.contains('!') {
             state.ticket_of(&MrId(key.0.clone())).cloned()
         } else {
-            Some(key.clone())
+            Some(key.clone()).filter(|key| !key.is_chat())
         }
     };
     match target {

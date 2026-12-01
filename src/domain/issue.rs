@@ -13,6 +13,19 @@ impl fmt::Display for IssueKey {
     }
 }
 
+impl IssueKey {
+    /// The key of the chats started from the Claude view's New chat row
+    /// about no ticket or merge request. Jira keys always have a dash and
+    /// a number, so no ticket is called this.
+    pub fn chat() -> Self {
+        Self("chat".to_owned())
+    }
+
+    pub fn is_chat(&self) -> bool {
+        self.0 == "chat"
+    }
+}
+
 impl From<&str> for IssueKey {
     fn from(value: &str) -> Self {
         Self(value.to_owned())

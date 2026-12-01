@@ -35,6 +35,9 @@ pub enum Subject {
         /// For a failed job: its id, and its log when already loaded.
         job: Option<JobLog>,
     },
+    /// A new chat about no ticket or merge request: it runs in the repo
+    /// itself, without a worktree, and Claude gets no context.
+    Unlinked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +62,7 @@ impl Task {
         match &self.subject {
             Subject::Ticket { issue, .. } => Some(issue),
             Subject::MergeRequest { ticket, .. } => ticket.as_deref(),
+            Subject::Unlinked => None,
         }
     }
 }

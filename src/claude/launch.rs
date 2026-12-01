@@ -98,7 +98,10 @@ pub fn spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
     args.push("--append-system-prompt-file".into());
     args.push(input.context_file.to_string_lossy().into_owned());
     args.extend(config.extra_args.iter().cloned());
-    if let SessionMode::New(_) = input.mode {
+    // Without a prompt Claude waits for the first message.
+    if let SessionMode::New(_) = input.mode
+        && !input.prompt.is_empty()
+    {
         args.push(input.prompt.to_owned());
     }
 
@@ -162,6 +165,17 @@ mod tests {
         );
         assert_eq!(spec.program, "claude");
         assert_eq!(spec.env, [("KANSO_TICKET".to_owned(), "KAN-1".to_owned())]);
+    }
+
+    #[test]
+    fn an_empty_prompt_leaves_claude_waiting() {
+        let key = IssueKey::from("chat");
+        let mode = SessionMode::New("uuid-1".into());
+        let spec = spec(&ClaudeConfig::default(), input(&key, &mode, ""));
+        assert_eq!(
+            spec.args.last().map(String::as_str),
+            Some("/cache/KAN-1/context.md")
+        );
     }
 
     #[test]

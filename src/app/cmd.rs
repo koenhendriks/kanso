@@ -578,7 +578,8 @@ impl Executor {
                 }
                 let context = resume_context(&self.sessions_dir, &session);
                 let mode = claude::launch::SessionMode::Resume(session.session_id.clone());
-                let ticket = (!session.key.0.contains('!')).then_some(&session.key);
+                let ticket = (!session.key.0.contains('!') && !session.key.is_chat())
+                    .then_some(&session.key);
                 let spec = claude::launch::spec(
                     &self.config.claude,
                     claude::launch::SpecInput {
