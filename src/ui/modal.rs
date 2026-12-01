@@ -10,6 +10,7 @@ use crate::app::state::{
 };
 use crate::app::textarea::TextArea;
 use crate::claude::task::Task;
+use crate::domain::{MrId, MyReview, Verdict};
 
 /// `anchor` is the focused card, which the action menu drops down from.
 pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
@@ -95,9 +96,61 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
                 editor,
             );
         }
+        Modal::Verdict { mr, cursor } => render_verdict(frame, state, mr, *cursor),
         Modal::Help => render_help(frame, state),
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
     }
+}
+
+fn render_verdict(frame: &mut Frame, state: &State, id: &MrId, cursor: usize) {
+    let Some(mr) = state.gitlab.get(id) else {
+        return;
+    };
+    let me = state.gitlab.me.as_ref().map(|me| me.username.as_str());
+    let now = if me.is_some_and(|me| mr.approved_by.iter().any(|u| u == me)) {
+        Some("you approved it")
+    } else {
+        match mr.my_review {
+            MyReview::ChangesRequested => Some("you requested changes, waiting for an update"),
+            MyReview::ChangesAnswered => Some("you requested changes, and it was answered"),
+            MyReview::Open => None,
+        }
+    };
+    let mut lines = vec![
+        Line::styled(format!(" {}", mr.title), theme::bold()),
+        Line::styled(format!(" by {}", mr.author.name), theme::muted()),
+    ];
+    if let Some(now) = now {
+        lines.push(Line::styled(format!(" {now}"), theme::muted()));
+    }
+    lines.push(Line::default());
+    for (i, verdict) in Verdict::ALL.into_iter().enumerate() {
+        let selected = i == cursor;
+        let style = if selected {
+            Style::new()
+                .fg(theme::on_accent())
+                .bg(theme::accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {} ", verdict.key()),
+                theme::bold().fg(theme::accent()),
+            ),
+            Span::styled(format!(" {} ", verdict.label()), style),
+        ]));
+    }
+    lines.push(Line::default());
+    let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
+    popup(
+        frame,
+        &format!("Review {project}{}", mr.reference()),
+        lines,
+        " j/k choose · ⏎ give · esc cancel ",
+        false,
+    );
 }
 
 const MENU_KEY_COLUMN: usize = 3;

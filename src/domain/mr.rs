@@ -161,6 +161,48 @@ pub struct MergeRequest {
     /// pipeline, approvals or threads (GitLab off or not fetched yet).
     #[serde(default)]
     pub partial: bool,
+    #[serde(default)]
+    pub my_review: MyReview,
+}
+
+/// Where my review of someone else's merge request stands, after GitLab's
+/// reviewer state. Approval is told apart by `approved_by`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MyReview {
+    #[default]
+    Open,
+    /// I requested changes and nobody answered since my last note: the
+    /// author has the next move.
+    ChangesRequested,
+    /// I requested changes and someone commented after my last note, so it
+    /// waits on me again. Re-requesting my review makes GitLab drop the
+    /// requested changes altogether.
+    ChangesAnswered,
+}
+
+/// The review verdict GitLab records: approving, or requesting changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Approve,
+    RequestChanges,
+}
+
+impl Verdict {
+    pub const ALL: [Verdict; 2] = [Verdict::Approve, Verdict::RequestChanges];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Approve => "Approve",
+            Self::RequestChanges => "Request changes",
+        }
+    }
+
+    pub fn key(self) -> char {
+        match self {
+            Self::Approve => 'a',
+            Self::RequestChanges => 'x',
+        }
+    }
 }
 
 /// A merge request as Jira's development panel reports it for a ticket.
@@ -213,6 +255,7 @@ impl JiraMrRef {
             authored_by_me: false,
             review_requested: false,
             partial: true,
+            my_review: MyReview::Open,
         })
     }
 }

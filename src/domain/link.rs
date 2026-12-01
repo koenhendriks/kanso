@@ -107,6 +107,7 @@ pub(crate) mod tests {
             authored_by_me: true,
             review_requested: false,
             partial: false,
+            my_review: crate::domain::MyReview::Open,
         }
     }
 

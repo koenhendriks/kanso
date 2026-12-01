@@ -15,7 +15,9 @@ use crate::claude::transcript::Activity;
 use crate::domain::filter::is_mine;
 use crate::domain::ignored::Target;
 use crate::domain::notify::{EventKind, Notification};
-use crate::domain::{IssueKey, MergeRequest, MrId, MrState, PipelineStatus, StatusCategory};
+use crate::domain::{
+    IssueKey, MergeRequest, MrId, MrState, MyReview, PipelineStatus, StatusCategory,
+};
 
 /// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
 const PAGE: usize = 5;
@@ -62,6 +64,8 @@ pub enum Reason {
     DraftReady,
     /// Someone asked me to review it and I have not approved it yet.
     ReviewAsked,
+    /// I requested changes and someone has commented since.
+    ChangesAnswered,
     /// A teammate's, out of draft and short of approvals.
     TeamReview,
     /// A ticket of mine in progress without a merge request.
@@ -79,6 +83,7 @@ impl Reason {
             Self::ReadyToMerge => "ready_to_merge",
             Self::DraftReady => "draft_ready",
             Self::ReviewAsked => "review_asked",
+            Self::ChangesAnswered => "changes_answered",
             Self::TeamReview => "team_review",
             Self::NoMergeRequest => "no_merge_request",
         }
@@ -93,7 +98,7 @@ impl Reason {
             | Self::Conflicts
             | Self::ReadyToMerge
             | Self::DraftReady => Section::MyMrs,
-            Self::ReviewAsked | Self::TeamReview => Section::Reviews,
+            Self::ReviewAsked | Self::ChangesAnswered | Self::TeamReview => Section::Reviews,
             Self::NoMergeRequest => Section::Tickets,
         }
     }
@@ -111,6 +116,7 @@ impl Reason {
             Self::ReadyToMerge => "approved, ready to merge".to_owned(),
             Self::DraftReady => "draft with a green pipeline: ready?".to_owned(),
             Self::ReviewAsked => "waiting for your review".to_owned(),
+            Self::ChangesAnswered => "answered your requested changes".to_owned(),
             Self::TeamReview => "a teammate's, needs approval".to_owned(),
             Self::NoMergeRequest => "in progress, no merge request yet".to_owned(),
         }
@@ -128,7 +134,10 @@ impl Reason {
             Self::DraftReady => Some(EventKind::DraftReady),
             Self::TeamReview => Some(EventKind::TeamReview),
             Self::NoMergeRequest => Some(EventKind::NoMergeRequest),
-            Self::OpenThreads { .. } | Self::PipelineFailed | Self::ReviewAsked => None,
+            Self::OpenThreads { .. }
+            | Self::PipelineFailed
+            | Self::ReviewAsked
+            | Self::ChangesAnswered => None,
         }
     }
 }
@@ -200,7 +209,7 @@ fn claude_done(state: &State) -> Vec<Item> {
 }
 
 fn my_merge_requests(state: &State) -> Vec<Item> {
-    let [authored, _, _] = state.gitlab.my_lists();
+    let [authored, ..] = state.gitlab.my_lists();
     let my_name = state.gitlab.me.as_ref().map(|me| me.name.as_str());
     let mut items = Vec::new();
     for mr in authored.into_iter().filter(|mr| !mr.partial) {
@@ -263,7 +272,7 @@ fn my_merge_requests(state: &State) -> Vec<Item> {
 
 fn reviews(state: &State) -> Vec<Item> {
     let gitlab = &state.gitlab;
-    let [authored, waiting, approved] = gitlab.my_lists();
+    let [authored, waiting, approved, for_update] = gitlab.my_lists();
     let me = gitlab.me.as_ref().map(|me| me.username.as_str());
     let approved_by_me =
         |mr: &MergeRequest| me.is_some_and(|me| mr.approved_by.iter().any(|u| u == me));
@@ -271,6 +280,7 @@ fn reviews(state: &State) -> Vec<Item> {
         .iter()
         .chain(&waiting)
         .chain(&approved)
+        .chain(&for_update)
         .copied()
         .collect();
     let item = |reason, mr: &MergeRequest| Item {
@@ -281,7 +291,10 @@ fn reviews(state: &State) -> Vec<Item> {
     let mut items: Vec<Item> = waiting
         .iter()
         .filter(|mr| !mr.partial)
-        .map(|mr| item(Reason::ReviewAsked, mr))
+        .map(|mr| match mr.my_review {
+            MyReview::ChangesAnswered => item(Reason::ChangesAnswered, mr),
+            MyReview::Open | MyReview::ChangesRequested => item(Reason::ReviewAsked, mr),
+        })
         .collect();
     items.extend(
         gitlab
@@ -442,7 +455,7 @@ pub fn shown(state: &mut State) -> Vec<Cmd> {
 /// Details of my open merge requests with unresolved threads, for telling
 /// the threads that wait for me from the ones that wait on the reviewer.
 pub fn fetch_details(state: &mut State) -> Vec<Cmd> {
-    let [authored, _, _] = state.gitlab.my_lists();
+    let [authored, ..] = state.gitlab.my_lists();
     let wanted: Vec<MergeRequest> = authored
         .into_iter()
         .filter(|mr| !mr.partial && mr.unresolved_threads > 0)

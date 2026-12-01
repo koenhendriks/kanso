@@ -10,6 +10,7 @@ mod launch;
 mod menu;
 pub mod msg;
 pub mod palette;
+mod review;
 mod settings;
 pub mod state;
 pub mod textarea;

@@ -158,6 +158,68 @@ pub struct Mr {
     pub reviewers: Nodes<GqlUser>,
     #[serde(default)]
     pub assignees: Nodes<GqlUser>,
+    /// The reviewers again, under an alias, with their review state.
+    #[serde(default)]
+    pub review_states: Nodes<ReviewerState>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewerState {
+    pub username: String,
+    pub merge_request_interaction: Option<Interaction>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interaction {
+    /// `MergeRequestReviewState`, e.g. `REQUESTED_CHANGES`.
+    pub review_state: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Notes {
+    pub project: Option<NotesProject>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotesProject {
+    pub merge_request: Option<NotesMr>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NotesMr {
+    #[serde(default)]
+    pub notes: Nodes<NoteMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteMeta {
+    #[serde(default)]
+    pub system: bool,
+    pub created_at: Option<String>,
+    pub author: Option<NoteAuthor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NoteAuthor {
+    pub username: String,
+    #[serde(default)]
+    pub bot: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestChanges {
+    pub merge_request_request_changes: Option<MutationPayload>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MutationPayload {
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -100,6 +100,12 @@ pub enum Msg {
         write: super::thread::Write,
         result: Result<(), String>,
     },
+    VerdictGiven {
+        mr: MrId,
+        label: String,
+        verdict: crate::domain::Verdict,
+        result: Result<(), String>,
+    },
     TmuxLive(HashSet<String>),
     Terminal(TermEvent),
     /// What can be created in `project`, for the palette's create commands.

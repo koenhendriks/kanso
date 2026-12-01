@@ -82,6 +82,8 @@ pub enum Action {
     Finish,
     /// Ctrl+K: search everything and act on it.
     Palette,
+    /// `v`: approve the merge request in view or request changes on it.
+    Verdict,
 }
 
 impl Action {
@@ -138,6 +140,7 @@ impl Action {
         ("sessions", Action::Sessions),
         ("finish", Action::Finish),
         ("palette", Action::Palette),
+        ("verdict", Action::Verdict),
     ];
 }
 
@@ -379,6 +382,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
+            KeyCode::Char('v') => Some(Verdict),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('/') => Some(Filter),
@@ -464,6 +468,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('t') => Some(JumpThreads),
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
+            KeyCode::Char('v') => Some(Verdict),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('a') => Some(Chat),
@@ -491,6 +496,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('A') => Some(AssignMrToMe),
         KeyCode::Char('R') => Some(ReviewMr),
         KeyCode::Char('s') => Some(Sessions),
+        KeyCode::Char('v') => Some(Verdict),
         _ => None,
     };
     if common.is_some() {

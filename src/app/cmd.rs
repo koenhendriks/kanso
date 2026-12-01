@@ -168,6 +168,15 @@ pub enum Cmd {
         write: super::thread::Write,
         body: String,
     },
+    /// Approves a merge request or requests changes on it.
+    GiveVerdict {
+        mr: MrId,
+        project: String,
+        iid: u64,
+        /// `project!iid`, for the log and the notice.
+        label: String,
+        verdict: crate::domain::Verdict,
+    },
     /// Puts `text` on the clipboard; `what` names it in the notice.
     Copy {
         text: String,
@@ -1083,6 +1092,32 @@ impl Executor {
                     let _ = tx.send(Msg::Copied {
                         what,
                         result: result.map(|_| ()),
+                    });
+                });
+            }
+            Cmd::GiveVerdict {
+                mr,
+                project,
+                iid,
+                label,
+                verdict,
+            } => {
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request =
+                        Request::write(format!("{} {label}", verdict.label().to_lowercase()));
+                    let result = match &gitlab {
+                        Some(client) => gitlab::give_verdict(client, (&project, iid), verdict)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err(NO_GITLAB.to_owned()),
+                    };
+                    let result = request.finish(result);
+                    let _ = tx.send(Msg::VerdictGiven {
+                        mr,
+                        label,
+                        verdict,
+                        result,
                     });
                 });
             }

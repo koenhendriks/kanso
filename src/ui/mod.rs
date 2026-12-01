@@ -670,6 +670,21 @@ mod tests {
     }
 
     #[test]
+    fn review_verdict_opens_over_the_merge_requests_view() {
+        let mut state = with_merge_requests(state());
+        state.view = View::MergeRequests;
+        let key = |c| {
+            crate::app::msg::Msg::Key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char(c),
+            ))
+        };
+        crate::app::update::update(&mut state, key('j'));
+        crate::app::update::update(&mut state, key('v'));
+        crate::app::update::update(&mut state, key('j'));
+        assert_snapshot!(render(&state, 100, 16));
+    }
+
+    #[test]
     fn action_menu_drops_down_from_the_card_with_move_submenu() {
         use crate::app::state::Loadable;
         use crate::domain::{Status, StatusCategory, Transition};

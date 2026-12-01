@@ -787,6 +787,7 @@ fn mr(iid: u64, branch: &str, title: &str, author: &str, now: Timestamp) -> Merg
         authored_by_me: author == ME,
         review_requested: author != ME,
         partial: false,
+        my_review: crate::domain::MyReview::Open,
     }
 }
 
@@ -851,6 +852,8 @@ fn gitlab(now: Timestamp) -> GitlabSnapshot {
     );
     coupons.pipeline = Some(PipelineStatus::Pending);
     coupons.conflicts = true;
+    coupons.unresolved_threads = 2;
+    coupons.my_review = crate::domain::MyReview::ChangesRequested;
 
     let mut sitemap = mr(
         485,

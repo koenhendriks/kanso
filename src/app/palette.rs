@@ -262,6 +262,8 @@ pub enum Do {
     AssignMrToMe,
     /// Add me as a reviewer of its merge request.
     ReviewMr,
+    /// Approve its merge request or request changes on it.
+    Verdict,
     /// The address of the ticket it belongs to.
     CopyTicketLink,
     CopyParentLink,
@@ -772,9 +774,22 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
         list.push((Do::AssignMrToMe, "Assign its merge request to me", "A"));
         list.push((Do::ReviewMr, "Review its merge request", "R"));
     }
+    let reviewable = mr_of(state, target)
+        .and_then(|id| state.gitlab.get(&id))
+        .is_some_and(|mr| super::review::reviewable(mr).is_ok());
+    if !is_mr && reviewable {
+        list.push((
+            Do::Verdict,
+            "Approve or request changes on its merge request",
+            "v",
+        ));
+    }
     if is_mr {
         list.push((Do::AssignMrToMe, "Assign to me", "A"));
         list.push((Do::ReviewMr, "Review (add me as a reviewer)", "R"));
+        if reviewable {
+            list.push((Do::Verdict, "Approve or request changes", "v"));
+        }
     }
     list.extend(ignore);
     list
@@ -1299,7 +1314,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
     }
     if matches!(
         what,
-        Do::OpenMr | Do::CopyMrLink | Do::AssignMrToMe | Do::ReviewMr
+        Do::OpenMr | Do::CopyMrLink | Do::AssignMrToMe | Do::ReviewMr | Do::Verdict
     ) {
         let Some(id) = mr_of(state, target) else {
             state.notice = Some(Notice::info("No merge request is linked to this"));
@@ -1308,6 +1323,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         cmds.extend(match (what, state.gitlab.get(&id)) {
             (Do::AssignMrToMe, _) => update::add_me_to_mr(state, &id, MrRole::Assignee),
             (Do::ReviewMr, _) => update::add_me_to_mr(state, &id, MrRole::Reviewer),
+            (Do::Verdict, _) => super::review::open_for(state, id),
             (Do::CopyMrLink, Some(mr)) => vec![update::copy_mr_link(mr)],
             _ => {
                 let ticket = state
@@ -1624,6 +1640,23 @@ mod tests {
                 .skip_while(|e| e.kind == Kind::Recent)
                 .all(|e| e.kind == Kind::Command)
         );
+    }
+
+    #[test]
+    fn a_verdict_is_offered_on_someone_elses_open_merge_request() {
+        let mut state = state();
+        let mr = MrId::new("group/api", 4);
+        let target = Target::Mr { id: mr.clone() };
+        let has =
+            |state: &State, what: Do| actions(state, &target).iter().any(|(w, ..)| *w == what);
+        assert!(!has(&state, Do::Verdict), "not on my own");
+
+        if let Some(theirs) = state.gitlab.mrs.get_mut(&mr) {
+            theirs.authored_by_me = false;
+        }
+        assert!(has(&state, Do::Verdict));
+        run(&mut state, &target, Do::Verdict);
+        assert!(matches!(&state.modal, Some(Modal::Verdict { mr: id, .. }) if *id == mr));
     }
 
     #[test]

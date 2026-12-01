@@ -17,7 +17,7 @@ use crate::domain::markdown::{ImageRef, images_in};
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{
     BoardLayout, ClaudeSession, Comments, GitlabUser, Issue, IssueKey, JiraMrRef, Me, MergeRequest,
-    MrDetail, MrId, MrState, Person, Scope, Sessions, Sprint, Status, Transition,
+    MrDetail, MrId, MrState, MyReview, Person, Scope, Sessions, Sprint, Status, Transition,
 };
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -66,6 +66,8 @@ pub enum MenuAction {
     ReviewMr,
     Ignore,
     ClaudeSessions,
+    /// The ticket's merge request: approve it or request changes.
+    Verdict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +271,11 @@ pub enum Modal {
     Help,
     /// Ctrl+K: search everything, and act on what is found.
     Palette(Box<super::palette::Palette>),
+    /// `v`: approve the merge request or request changes on it.
+    Verdict {
+        mr: MrId,
+        cursor: usize,
+    },
     /// A reply to the open review thread, being written (`r`).
     Reply {
         target: Box<super::thread::ThreadTarget>,
@@ -1023,11 +1030,12 @@ pub enum ReviewItem<'a> {
 }
 
 impl GitlabState {
-    /// My open merge requests, the ones waiting for my review, and the ones
-    /// I am a reviewer of and already approved. GitLab keeps listing a
-    /// merge request as review-requested after I approve it, so approval
-    /// is what separates the last two.
-    pub fn my_lists(&self) -> [Vec<&MergeRequest>; 3] {
+    /// My open merge requests, the ones waiting for my review, the ones I
+    /// already approved, and the ones I requested changes on that nobody
+    /// answered yet. GitLab keeps listing a merge request as
+    /// review-requested after I give my verdict, so the verdict is what
+    /// separates the last three.
+    pub fn my_lists(&self) -> [Vec<&MergeRequest>; 4] {
         let open =
             |mr: &&MergeRequest| mr.state == MrState::Opened && !self.ignored.contains_key(&mr.id);
         let approved_by_me = |mr: &MergeRequest| {
@@ -1041,16 +1049,19 @@ impl GitlabState {
             .filter(open)
             .filter(|mr| mr.authored_by_me)
             .collect();
-        let (mut approved, mut waiting): (Vec<&MergeRequest>, Vec<&MergeRequest>) = self
+        let (mut approved, waiting): (Vec<&MergeRequest>, Vec<&MergeRequest>) = self
             .mrs
             .values()
             .filter(open)
             .filter(|mr| mr.review_requested && !mr.authored_by_me)
             .partition(|mr| approved_by_me(mr));
-        for list in [&mut authored, &mut waiting, &mut approved] {
+        let (mut for_update, mut waiting): (Vec<&MergeRequest>, Vec<&MergeRequest>) = waiting
+            .into_iter()
+            .partition(|mr| mr.my_review == MyReview::ChangesRequested);
+        for list in [&mut authored, &mut waiting, &mut approved, &mut for_update] {
             list.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
         }
-        [authored, waiting, approved]
+        [authored, waiting, approved, for_update]
     }
 
     /// Teammates' merge requests that are ready for review (out of draft)
@@ -1076,11 +1087,12 @@ impl GitlabState {
 
     /// The Merge requests view's sections, in display order.
     pub fn sections(&self) -> Vec<(String, Vec<&MergeRequest>)> {
-        let [authored, waiting, approved] = self.my_lists();
+        let [authored, waiting, approved, for_update] = self.my_lists();
         let listed: Vec<&MergeRequest> = authored
             .iter()
             .chain(&waiting)
             .chain(&approved)
+            .chain(&for_update)
             .copied()
             .collect();
         let team = self.team_needing_approval(&listed);
@@ -1103,6 +1115,7 @@ impl GitlabState {
         }
         sections.push(("My merge requests".to_owned(), authored));
         sections.push(("Waiting for my review".to_owned(), waiting));
+        sections.push(("Waiting for update".to_owned(), for_update));
         sections.push(("Approved by me".to_owned(), approved));
         sections.push((TEAM_SECTION.to_owned(), team));
         if self.by_project {

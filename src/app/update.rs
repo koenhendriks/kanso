@@ -13,6 +13,7 @@ use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::palette;
+use super::review;
 use super::settings;
 use super::state::{
     ClaudeFocus, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter, Loadable,
@@ -81,6 +82,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Palette(_))) {
                 return palette::key(state, key);
+            }
+            if matches!(state.modal, Some(Modal::Verdict { .. })) {
+                return review::key(state, key);
             }
             if state.modal == Some(Modal::Help) {
                 state.modal = None;
@@ -429,6 +433,16 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             thread::written(state, *target, write, result)
         }
+        Msg::VerdictGiven {
+            mr,
+            label,
+            verdict,
+            result,
+        } => {
+            state.dirty = true;
+            tracing::debug!(%mr, ok = result.is_ok(), "verdict answered");
+            review::given(state, label, verdict, result)
+        }
         Msg::Copied { what, result } => {
             state.notice = Some(match result {
                 Ok(()) => Notice::info(format!("Copied {what}")),
@@ -562,6 +576,7 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::Claude => return launch::start(state, Intent::Claude { resume: false }, false),
         Action::ClaudeEdit => return launch::start(state, Intent::Claude { resume: false }, true),
         Action::Chat => return chat::open(state),
+        Action::Verdict => return review::open(state),
         Action::Help => {
             state.modal = Some(Modal::Help);
             return vec![];
@@ -2992,6 +3007,7 @@ mod tests {
                 "Opened from KAN-1",
                 "My merge requests",
                 "Waiting for my review",
+                "Waiting for update",
                 "Approved by me",
                 "Team, needs approval",
                 "Recently merged"
@@ -3025,7 +3041,7 @@ mod tests {
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(9));
         assert_eq!(
             state.gitlab.sections().len(),
-            5,
+            6,
             "no pinned section for my own"
         );
     }
@@ -3125,6 +3141,7 @@ mod tests {
             [
                 ("My merge requests".to_owned(), vec![1]),
                 ("Waiting for my review".to_owned(), vec![2]),
+                ("Waiting for update".to_owned(), vec![]),
                 ("Approved by me".to_owned(), vec![3]),
                 ("Team, needs approval".to_owned(), vec![]),
                 ("Recently merged".to_owned(), vec![]),
@@ -3134,6 +3151,132 @@ mod tests {
         update(&mut state, alt('3'));
         update(&mut state, key('G'));
         assert_eq!(state.gitlab.selected().map(|mr| mr.iid), Some(3));
+    }
+
+    fn section_of(state: &State, iid: u64) -> String {
+        state
+            .gitlab
+            .sections()
+            .into_iter()
+            .find(|(_, mrs)| mrs.iter().any(|mr| mr.iid == iid))
+            .map(|(title, _)| title)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn requesting_changes_moves_it_to_waiting_for_update_until_answered() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::{MyReview, Verdict};
+
+        let mut state = kan_board();
+        let review = |iid, my_review| {
+            let mut review = mr(iid, "KAN-3-fix", "Fix");
+            review.authored_by_me = false;
+            review.review_requested = true;
+            review.my_review = my_review;
+            review
+        };
+        update(
+            &mut state,
+            gitlab_snapshot(vec![
+                review(2, MyReview::Open),
+                review(3, MyReview::ChangesRequested),
+                review(4, MyReview::ChangesAnswered),
+            ]),
+        );
+        assert_eq!(section_of(&state, 2), "Waiting for my review");
+        assert_eq!(section_of(&state, 3), "Waiting for update");
+        assert_eq!(
+            section_of(&state, 4),
+            "Waiting for my review",
+            "answered since: it waits on me again"
+        );
+
+        update(&mut state, alt('3'));
+        while state.gitlab.selected().map(|mr| mr.iid) != Some(2) {
+            update(&mut state, key('j'));
+        }
+        update(&mut state, key('v'));
+        assert!(matches!(state.modal, Some(Modal::Verdict { .. })));
+        let cmds = update(&mut state, key('x'));
+        assert_eq!(state.modal, None);
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::GiveVerdict {
+                iid: 2,
+                verdict: Verdict::RequestChanges,
+                ..
+            }]
+        ));
+        assert_eq!(section_of(&state, 2), "Waiting for update");
+        assert_eq!(
+            state.gitlab.selected().map(|mr| mr.iid),
+            Some(2),
+            "the cursor follows it to its new section"
+        );
+
+        let cmds = update(
+            &mut state,
+            Msg::VerdictGiven {
+                mr: crate::domain::MrId::new("group/app", 2),
+                label: "app!2".to_owned(),
+                verdict: Verdict::RequestChanges,
+                result: Err("403 Forbidden".to_owned()),
+            },
+        );
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::Refresh]),
+            "a refusal syncs to undo it"
+        );
+    }
+
+    #[test]
+    fn approving_moves_it_to_approved_by_me() {
+        use crate::domain::link::tests::mr;
+        use crate::domain::{MyReview, Verdict};
+
+        let mut state = kan_board();
+        let mut review = mr(2, "KAN-3-fix", "Fix");
+        review.authored_by_me = false;
+        review.review_requested = true;
+        review.my_review = MyReview::ChangesAnswered;
+        update(&mut state, gitlab_snapshot(vec![review]));
+        update(&mut state, alt('3'));
+        update(&mut state, key('v'));
+        let cmds = update(
+            &mut state,
+            Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::GiveVerdict {
+                verdict: Verdict::Approve,
+                ..
+            }]
+        ));
+        assert_eq!(section_of(&state, 2), "Approved by me");
+    }
+
+    #[test]
+    fn v_on_my_own_merge_request_says_why_not() {
+        use crate::domain::link::tests::mr;
+
+        let mut state = kan_board();
+        update(
+            &mut state,
+            gitlab_snapshot(vec![mr(1, "KAN-1-mine", "Mine")]),
+        );
+        update(&mut state, alt('3'));
+        let cmds = update(&mut state, key('v'));
+        assert!(cmds.is_empty());
+        assert_eq!(state.modal, None);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("your own"))
+        );
     }
 
     /// The Merge requests view on !4 with its one thread open.

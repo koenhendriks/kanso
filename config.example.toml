@@ -90,7 +90,8 @@ other_claude_sessions = "folded"
 # quit, left, right, up, down, top, bottom, half_page_down, half_page_up,
 # open, back, menu, move_menu, step_left, step_right, filter, preview, scope,
 # team, unassigned, backlog, by_person, refresh, claude, claude_edit, chat,
-# sessions, finish, palette, worktree, browser, open_mr, ignore, help, suspend,
+# sessions, finish, palette, worktree, browser, open_mr, ignore, verdict, help,
+# suspend,
 # group_by_project, ticket, description, threads, previous_view, next_view,
 # in a review thread reply and resolve, and on the settings screen reset,
 # save, test, discard. Alt+number always switches views, and Ctrl-] always

@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 16)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                        Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"│   !482 ✓ 1/2 ✎2  Export invoices as CSV  group/api  KAN-1                                       │ "
+"╰─────────────────────────────────────────────────────────────────────────────────────────────────╯ "
+"                              ╭ Review api!77 ───────────────────────╮                              "
+"╭ Waiting for my review 1 ────│ Fix rounding                         │────────────────────────────╮ "
+"│ ▸ !77 ● 0/1  Fix rounding  g│ by Grace                             │                            │ "
+"╰─────────────────────────────│                                      │────────────────────────────╯ "
+"╭ group/api !77 ──────────────│ a  Approve                           │─────────────────────────────╮"
+"│Fix rounding                 │ x  Request changes                   │                             │"
+"│!77 ● 0/1                    │                                      │                             │"
+"│                             ╰──── j/k choose · ⏎ give · esc cancel ╯                             │"
+"│Branch     KAN-4-fix                                                                              │"
+"│Author     Grace                                                                                  │"
+"╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
+" j/k move  / filter  ⏎ panel  a chat  c/C claude  s sessions  v verdict  d desc synced 14 Nov 22:13 "

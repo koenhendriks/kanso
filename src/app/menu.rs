@@ -149,6 +149,14 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
             false,
         ));
     }
+    if let Ok(mr) = super::review::of_ticket(state, &key) {
+        items.push(item(
+            &format!("Approve or request changes ({})", mr.reference()),
+            Some('v'),
+            MenuAction::Verdict,
+            false,
+        ));
+    }
     items.push(item("Ignore", Some('i'), MenuAction::Ignore, false));
 
     state.modal = Some(Modal::Actions(ActionMenu {
@@ -348,6 +356,16 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
         MenuAction::Ignore => {
             super::ignore::ignore(state, crate::domain::ignored::Target::Ticket(key))
         }
+        MenuAction::Verdict => match super::review::of_ticket(state, &key) {
+            Ok(mr) => {
+                let id = mr.id.clone();
+                super::review::open_for(state, id)
+            }
+            Err(why) => {
+                state.notice = Some(Notice::info(why));
+                vec![]
+            }
+        },
         MenuAction::MoveTo => vec![],
     }
 }

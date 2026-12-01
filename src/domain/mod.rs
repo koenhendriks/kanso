@@ -15,5 +15,7 @@ pub use issue::{
     Comment, Comments, Issue, IssueKey, Me, Parent, Person, Sprint, Status, StatusCategory,
     Transition,
 };
-pub use mr::{GitlabUser, JiraMrRef, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
+pub use mr::{
+    GitlabUser, JiraMrRef, MergeRequest, MrDetail, MrId, MrState, MyReview, PipelineStatus, Verdict,
+};
 pub use session::{ClaudeSession, OtherSession, Sessions};

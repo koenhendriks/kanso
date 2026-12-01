@@ -10,7 +10,9 @@ pub use client::{GitlabClient, GitlabError};
 
 use crate::domain::link::keys_in;
 use crate::domain::mr::{FailedJob, MrRole, ReviewThread, ThreadNote};
-use crate::domain::{GitlabUser, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
+use crate::domain::{
+    GitlabUser, MergeRequest, MrDetail, MrId, MrState, MyReview, PipelineStatus, Verdict,
+};
 
 /// How far back merged merge requests are fetched, so Done tickets keep
 /// their (merged) badge for a while.
@@ -26,6 +28,7 @@ fragment Mr on MergeRequest {
   author { username name }
   reviewers { nodes { id username name } }
   assignees { nodes { id username name } }
+  reviewStates: reviewers { nodes { username mergeRequestInteraction { reviewState } } }
 }"#;
 
 const MINE: &str = r#"
@@ -61,6 +64,22 @@ query Merged($first: Int!) {
       nodes { ...Mr }
     }
   }
+}"#;
+
+/// The latest notes, system ones included: a system note of mine
+/// ("requested changes") marks when I gave my verdict.
+const NOTES: &str = r#"
+query Notes($path: ID!, $iid: String!) {
+  project(fullPath: $path) {
+    mergeRequest(iid: $iid) {
+      notes(last: 100) { nodes { system createdAt author { username bot } } }
+    }
+  }
+}"#;
+
+const REQUEST_CHANGES: &str = r#"
+mutation RequestChanges($path: ID!, $iid: String!) {
+  mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors }
 }"#;
 
 const DETAIL: &str = r#"
@@ -195,6 +214,19 @@ pub async fn fetch_snapshot(
     }
 
     let mut mrs: Vec<MergeRequest> = by_id.into_values().collect();
+    for mr in mrs
+        .iter_mut()
+        .filter(|mr| mr.state == MrState::Opened && mr.my_review == MyReview::ChangesRequested)
+    {
+        match answered_since_me(client, mr, &me.username).await {
+            Ok(true) => mr.my_review = MyReview::ChangesAnswered,
+            Ok(false) => {}
+            Err(GitlabError::Query(message)) => {
+                warnings.push(format!("{}: {message}", mr.id));
+            }
+            Err(err) => return Err(err),
+        }
+    }
     mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
     Ok(GitlabSnapshot {
         me,
@@ -202,6 +234,79 @@ pub async fn fetch_snapshot(
         mrs,
         warnings,
     })
+}
+
+/// Whether someone (not a bot) commented on `mr` after my last note.
+async fn answered_since_me(
+    client: &GitlabClient,
+    mr: &MergeRequest,
+    me: &str,
+) -> Result<bool, GitlabError> {
+    let data: dto::Notes = client
+        .graphql(
+            NOTES,
+            json!({ "path": mr.project, "iid": mr.iid.to_string() }),
+        )
+        .await?;
+    let notes = data
+        .project
+        .and_then(|p| p.merge_request)
+        .map(|mr| mr.notes.nodes)
+        .unwrap_or_default();
+    Ok(answered(&notes, me))
+}
+
+fn answered(notes: &[dto::NoteMeta], me: &str) -> bool {
+    let at = |note: &dto::NoteMeta| -> Option<Timestamp> { note.created_at.as_ref()?.parse().ok() };
+    let by_me = |note: &dto::NoteMeta| note.author.as_ref().is_some_and(|a| a.username == me);
+    let Some(mine) = notes.iter().filter(|n| by_me(n)).filter_map(at).max() else {
+        return false;
+    };
+    notes.iter().any(|note| {
+        !note.system
+            && !by_me(note)
+            && note.author.as_ref().is_some_and(|a| !a.bot)
+            && at(note).is_some_and(|t| t > mine)
+    })
+}
+
+/// Approves `mr` or requests changes on it, as myself.
+pub async fn give_verdict(
+    client: &GitlabClient,
+    (project, iid): (&str, u64),
+    verdict: Verdict,
+) -> Result<(), GitlabError> {
+    match verdict {
+        Verdict::Approve => {
+            client
+                .rest_send(
+                    reqwest::Method::POST,
+                    &format!(
+                        "/projects/{}/merge_requests/{iid}/approve",
+                        project.replace('/', "%2F")
+                    ),
+                    &json!({}),
+                )
+                .await
+        }
+        Verdict::RequestChanges => {
+            let data: dto::RequestChanges = client
+                .graphql(
+                    REQUEST_CHANGES,
+                    json!({ "path": project, "iid": iid.to_string() }),
+                )
+                .await?;
+            match data.merge_request_request_changes {
+                Some(payload) if !payload.errors.is_empty() => {
+                    Err(GitlabError::Query(payload.errors.join("; ")))
+                }
+                Some(_) => Ok(()),
+                None => Err(GitlabError::Query(
+                    "GitLab did not record the requested changes".to_owned(),
+                )),
+            }
+        }
+    }
 }
 
 /// My most recently merged merge requests, newest merge first, and whether
@@ -494,6 +599,17 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         merge_status: raw.detailed_merge_status.unwrap_or_default().to_lowercase(),
         authored_by_me: author.username == me,
         author,
+        my_review: if raw.review_states.nodes.iter().any(|r| {
+            r.username == me
+                && r.merge_request_interaction
+                    .as_ref()
+                    .and_then(|i| i.review_state.as_deref())
+                    == Some("REQUESTED_CHANGES")
+        }) {
+            MyReview::ChangesRequested
+        } else {
+            MyReview::Open
+        },
         reviewers: raw.reviewers.nodes.iter().map(gql_user).collect(),
         reviewer_ids: raw.reviewers.nodes.iter().filter_map(gql_id).collect(),
         assignees: raw.assignees.nodes.iter().map(gql_user).collect(),
@@ -660,6 +776,7 @@ fn map_rest(raw: dto::RestMr, host: &str) -> Option<MergeRequest> {
         authored_by_me: false,
         review_requested: false,
         partial: true,
+        my_review: MyReview::Open,
     })
 }
 
@@ -827,6 +944,56 @@ mod tests {
                 "{remote}"
             );
         }
+    }
+
+    #[test]
+    fn changes_are_answered_by_a_person_commenting_after_my_last_note() {
+        let note = |system: bool, at: &str, who: &str, bot: bool| dto::NoteMeta {
+            system,
+            created_at: Some(at.to_owned()),
+            author: Some(dto::NoteAuthor {
+                username: who.to_owned(),
+                bot,
+            }),
+        };
+        // My thread, then my "requested changes" system note.
+        let mut notes = vec![
+            note(false, "2026-11-30T10:00:00Z", "me", false),
+            note(true, "2026-11-30T10:05:00Z", "me", false),
+            note(false, "2026-11-30T09:00:00Z", "ann", false),
+            note(true, "2026-11-30T11:00:00Z", "ann", false),
+            note(false, "2026-11-30T11:00:00Z", "ci-bot", true),
+        ];
+        assert!(!answered(&notes, "me"), "older notes, pushes and bots");
+        notes.push(note(false, "2026-11-30T12:00:00Z", "ann", false));
+        assert!(answered(&notes, "me"));
+        notes.push(note(false, "2026-11-30T13:00:00Z", "me", false));
+        assert!(
+            !answered(&notes, "me"),
+            "my reply hands it back to the author"
+        );
+    }
+
+    #[test]
+    fn my_requested_changes_come_from_my_reviewer_state() {
+        let raw = |state: &str| -> dto::Mr {
+            serde_json::from_value(json!({
+                "iid": "8", "title": "Fix", "sourceBranch": "fix", "state": "opened",
+                "updatedAt": "2026-11-25T10:00:00Z", "project": {"fullPath": "group/api"},
+                "author": {"username": "ann", "name": "Ann"},
+                "reviewStates": {"nodes": [
+                    {"username": "me", "mergeRequestInteraction": {"reviewState": state}},
+                    {"username": "bob", "mergeRequestInteraction": {"reviewState": "REQUESTED_CHANGES"}}
+                ]}
+            }))
+            .unwrap()
+        };
+        let host = "https://git.example.com";
+        assert_eq!(
+            map(raw("REQUESTED_CHANGES"), "me", host).my_review,
+            MyReview::ChangesRequested
+        );
+        assert_eq!(map(raw("UNREVIEWED"), "me", host).my_review, MyReview::Open);
     }
 
     #[test]
