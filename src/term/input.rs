@@ -28,6 +28,7 @@ impl InputTask {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
                         Msg::Key(normalize(key))
                     }
+                    Some(Ok(Event::Mouse(mouse))) => Msg::Mouse(mouse),
                     Some(Ok(Event::Resize(..))) => Msg::Resize,
                     Some(Ok(Event::Paste(text))) => Msg::Paste(text),
                     Some(Ok(other)) => {

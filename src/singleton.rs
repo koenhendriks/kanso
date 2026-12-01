@@ -18,7 +18,10 @@ const OUTER_TMUX: &str = "KANSO_OUTER_TMUX";
 
 /// Read when the server starts: no status line and no prefix key, so the
 /// session looks and behaves like Kanso in a plain terminal. A Kanso that
-/// fails stays on screen, its error readable, until the next start.
+/// fails stays on screen, its error readable, until the next start. Mouse
+/// and extended keys are forwarded so the embedded Claude gets the wheel
+/// and tells Shift+Enter (a new line) from Enter; the kitty (`csi-u`) form
+/// is the one crossterm parses.
 const CONFIG: &str = "\
 set -g status off
 set -g prefix None
@@ -26,14 +29,15 @@ set -g prefix2 None
 unbind-key -a
 unbind-key -a -T root
 set -g escape-time 0
-set -g mouse off
+set -g mouse on
 set -g focus-events on
 set -g set-clipboard on
 set -g allow-passthrough on
 set -g window-size latest
 set -g default-terminal tmux-256color
 set -as terminal-features ',*:RGB,*:hyperlinks,*:extkeys'
-set -g extended-keys on
+set -g extended-keys always
+set -g extended-keys-format csi-u
 set -g remain-on-exit failed
 ";
 

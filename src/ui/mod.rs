@@ -43,13 +43,18 @@ pub struct Drawn {
     /// For each row of the focused merge request panel, how far its
     /// content reaches below the view (see `GitlabState::panel_rooms`).
     pub panel_rooms: Vec<u16>,
+    /// Where the open Claude session was drawn, for placing mouse events
+    /// inside its grid: `(x, y, width, height)`.
+    pub claude_session: Option<(u16, u16, u16, u16)>,
 }
 
 pub fn view(frame: &mut Frame, state: &State) -> Drawn {
     merge_requests::take_panel_rooms();
+    claude::take_session_rect();
     draw(frame, state);
     Drawn {
         panel_rooms: merge_requests::take_panel_rooms(),
+        claude_session: claude::take_session_rect().map(|r| (r.x, r.y, r.width, r.height)),
     }
 }
 

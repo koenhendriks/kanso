@@ -2,7 +2,8 @@
 //! Claude session. Kanso reads crossterm key events; the program in the
 //! pseudo terminal expects what a real terminal would have written.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+use tui_term::vt100;
 
 /// `application_cursor` is the program's cursor key mode (vt100's `DECCKM`),
 /// which changes what plain arrows send.
@@ -94,6 +95,57 @@ pub fn paste(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// A mouse event as the SGR sequence (`CSI < b ; col ; row M/m`) a program
+/// in SGR mouse mode reads. `col`/`row` are 1-based, inside the program's
+/// grid. `None` when the program asked for no mouse, the encoding is not
+/// SGR (Claude Code uses SGR), or this kind is not reported in the mode it
+/// asked for.
+pub fn mouse_sgr(
+    kind: MouseEventKind,
+    mode: vt100::MouseProtocolMode,
+    encoding: vt100::MouseProtocolEncoding,
+    col: u16,
+    row: u16,
+) -> Option<Vec<u8>> {
+    use vt100::MouseProtocolMode as Mode;
+    if mode == Mode::None || encoding != vt100::MouseProtocolEncoding::Sgr {
+        return None;
+    }
+    let (button, press) = mouse_button(kind)?;
+    // Motion (drag, hover) only when the program asked for it.
+    let is_motion = button & 0x20 != 0;
+    let is_hover = matches!(kind, MouseEventKind::Moved);
+    if is_hover && mode != Mode::AnyMotion {
+        return None;
+    }
+    if is_motion && !is_hover && !matches!(mode, Mode::ButtonMotion | Mode::AnyMotion) {
+        return None;
+    }
+    let end = if press { 'M' } else { 'm' };
+    Some(format!("\x1b[<{button};{col};{row}{end}").into_bytes())
+}
+
+/// The SGR button code and whether it is a press (`M`) or release (`m`).
+fn mouse_button(kind: MouseEventKind) -> Option<(u16, bool)> {
+    use crossterm::event::MouseButton::{Left, Middle, Right};
+    let code = |b| match b {
+        Left => 0,
+        Middle => 1,
+        Right => 2,
+    };
+    Some(match kind {
+        MouseEventKind::Down(b) => (code(b), true),
+        MouseEventKind::Up(b) => (code(b), false),
+        // Motion carries bit 0x20; held-button drags add the button.
+        MouseEventKind::Drag(b) => (code(b) + 32, true),
+        MouseEventKind::Moved => (35, true),
+        MouseEventKind::ScrollUp => (64, true),
+        MouseEventKind::ScrollDown => (65, true),
+        MouseEventKind::ScrollLeft => (66, true),
+        MouseEventKind::ScrollRight => (67, true),
+    })
+}
+
 fn control(c: char) -> Option<u8> {
     match c {
         'a'..='z' => Some(c as u8 - b'a' + 1),
@@ -153,5 +205,40 @@ mod tests {
     fn paste_is_bracketed_when_asked_for() {
         assert_eq!(paste("a\nb", true), b"\x1b[200~a\nb\x1b[201~");
         assert_eq!(paste("a", false), b"a");
+    }
+
+    #[test]
+    fn mouse_is_sgr_only_for_what_the_program_asked_for() {
+        use vt100::MouseProtocolEncoding::{Default, Sgr};
+        use vt100::MouseProtocolMode::{AnyMotion, ButtonMotion, None as Off, Press};
+
+        let wheel = MouseEventKind::ScrollUp;
+        assert_eq!(
+            mouse_sgr(wheel, Press, Sgr, 5, 3).unwrap(),
+            b"\x1b[<64;5;3M"
+        );
+        // Nothing when the program wants no mouse, or a non-SGR encoding.
+        assert!(mouse_sgr(wheel, Off, Sgr, 5, 3).is_none());
+        assert!(mouse_sgr(wheel, Press, Default, 5, 3).is_none());
+
+        // A left press and its release.
+        let down = MouseEventKind::Down(crossterm::event::MouseButton::Left);
+        let up = MouseEventKind::Up(crossterm::event::MouseButton::Left);
+        assert_eq!(mouse_sgr(down, Press, Sgr, 1, 1).unwrap(), b"\x1b[<0;1;1M");
+        assert_eq!(mouse_sgr(up, Press, Sgr, 1, 1).unwrap(), b"\x1b[<0;1;1m");
+
+        // Drag only once the program asked for motion; hover only for AnyMotion.
+        let drag = MouseEventKind::Drag(crossterm::event::MouseButton::Left);
+        assert!(mouse_sgr(drag, Press, Sgr, 2, 2).is_none());
+        assert_eq!(
+            mouse_sgr(drag, ButtonMotion, Sgr, 2, 2).unwrap(),
+            b"\x1b[<32;2;2M"
+        );
+        let moved = MouseEventKind::Moved;
+        assert!(mouse_sgr(moved, ButtonMotion, Sgr, 2, 2).is_none());
+        assert_eq!(
+            mouse_sgr(moved, AnyMotion, Sgr, 2, 2).unwrap(),
+            b"\x1b[<35;2;2M"
+        );
     }
 }

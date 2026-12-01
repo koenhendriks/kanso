@@ -427,6 +427,9 @@ pub struct ClaudeView {
     pub confirm_stop: Option<String>,
     pub pane: ClaudePane,
     pub filter: ListFilter,
+    /// Where the open session was last drawn `(x, y, width, height)`, so a
+    /// mouse event can be placed inside its grid and sent to Claude.
+    pub session_rect: Option<(u16, u16, u16, u16)>,
 }
 
 /// The Claude view's section of sessions Kanso did not start.

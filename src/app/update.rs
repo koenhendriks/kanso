@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::chat;
 use super::claude_view;
@@ -16,9 +16,9 @@ use super::palette;
 use super::review;
 use super::settings;
 use super::state::{
-    ClaudeFocus, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter, Loadable,
-    MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem, Selection,
-    SettingsFocus, State, TextField, TicketPane, TicketRow, View,
+    ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
+    Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem,
+    Selection, SettingsFocus, State, TextField, TicketPane, TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -211,8 +211,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         // Nothing to draw again: it says what was just drawn.
         Msg::Drawn(drawn) => {
             state.gitlab.panel_rooms = drawn.panel_rooms;
+            state.claude_view.session_rect = drawn.claude_session;
             vec![]
         }
+        Msg::Mouse(mouse) => mouse_event(state, mouse),
         Msg::Tick => {
             if state.animating() {
                 state.spinner = state.spinner.wrapping_add(1);
@@ -494,6 +496,56 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             vec![]
         }
+    }
+}
+
+/// A mouse event. While the Claude session has the keys it goes to Claude,
+/// placed in its grid as the SGR sequence it reads; elsewhere the wheel
+/// scrolls the focused list, as the arrow keys do.
+fn mouse_event(state: &mut State, mouse: MouseEvent) -> Vec<Cmd> {
+    // A modal (palette, menu, prompt) owns the screen; the mouse waits.
+    if state.modal.is_some() {
+        return vec![];
+    }
+    if state.focus() == Focus::Claude(ClaudeFocus::Session) {
+        return forward_mouse_to_claude(state, mouse);
+    }
+    let action = match mouse.kind {
+        MouseEventKind::ScrollUp => Action::Up,
+        MouseEventKind::ScrollDown => Action::Down,
+        _ => return vec![],
+    };
+    state.dirty = true;
+    state.notice = None;
+    act(state, action)
+}
+
+/// Translates a mouse event into the open Claude session's grid and encodes
+/// it as the SGR mouse sequence Claude reads; `None` when the pointer is not
+/// over Claude, Claude asked for no mouse, or the kind is not reported.
+fn forward_mouse_to_claude(state: &mut State, mouse: MouseEvent) -> Vec<Cmd> {
+    let Some((x, y, w, h)) = state.claude_view.session_rect else {
+        return vec![];
+    };
+    if mouse.column < x || mouse.row < y || mouse.column >= x + w || mouse.row >= y + h {
+        return vec![];
+    }
+    let ClaudePane::Shown { screen, .. } = &state.claude_view.pane else {
+        return vec![];
+    };
+    let (mode, encoding) = {
+        let parser = screen.lock();
+        let screen = parser.screen();
+        (
+            screen.mouse_protocol_mode(),
+            screen.mouse_protocol_encoding(),
+        )
+    };
+    let col = mouse.column - x + 1;
+    let row = mouse.row - y + 1;
+    match crate::term::keys::mouse_sgr(mouse.kind, mode, encoding, col, row) {
+        Some(bytes) => vec![Cmd::TermInput(bytes)],
+        None => vec![],
     }
 }
 

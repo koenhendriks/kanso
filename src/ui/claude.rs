@@ -12,6 +12,17 @@ use crate::app::state::{ClaudePane, Others, Side, State};
 use crate::claude::transcript::Activity;
 use crate::domain::{ClaudeSession, OtherSession};
 
+thread_local! {
+    /// Where the open Claude session was last drawn, so `update` can place
+    /// mouse events inside its grid (see `claude_view::mouse`).
+    static SESSION_RECT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// The rect the embedded Claude filled on the last frame, if any.
+pub fn take_session_rect() -> Option<Rect> {
+    SESSION_RECT.take()
+}
+
 /// Width of the session list beside an open session.
 fn sidebar_width(width: u16) -> u16 {
     (width / 4).clamp(24, 40).min(width / 2)
@@ -52,6 +63,8 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             };
             let rule = vec![Line::styled("│", style); usize::from(line.height)];
             frame.render_widget(Paragraph::new(rule), line);
+            // Mouse over this rect, while it has the keys, goes to Claude.
+            SESSION_RECT.set((*side == Side::Session).then_some(session));
             (session, *side)
         }
     };
