@@ -62,6 +62,8 @@ pub enum MenuAction {
     CopyMrLink,
     /// Assign its merge request to me (GitLab).
     AssignMrToMe,
+    /// Add me as a reviewer of its merge request (GitLab).
+    ReviewMr,
     Ignore,
     ClaudeSessions,
 }
@@ -93,6 +95,7 @@ pub enum MrAction {
     Open,
     CopyLink,
     AssignToMe,
+    ReviewMe,
 }
 
 /// The dropdown Enter opens on a ticket.

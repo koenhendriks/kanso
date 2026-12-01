@@ -18,6 +18,23 @@ pub struct User {
     pub name: String,
 }
 
+/// A user from GraphQL carrying the global id (`gid://gitlab/User/123`),
+/// for reviewers and assignees whose numeric id a write needs.
+#[derive(Debug, Deserialize)]
+pub struct GqlUser {
+    pub id: String,
+    pub username: String,
+    pub name: String,
+}
+
+/// A user from the REST API, whose `id` is already numeric.
+#[derive(Debug, Deserialize)]
+pub struct RestUser {
+    pub id: u64,
+    pub username: String,
+    pub name: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Username {
     pub username: String,
@@ -138,9 +155,9 @@ pub struct Mr {
     pub project: FullPath,
     pub author: User,
     #[serde(default)]
-    pub reviewers: Nodes<User>,
+    pub reviewers: Nodes<GqlUser>,
     #[serde(default)]
-    pub assignees: Nodes<User>,
+    pub assignees: Nodes<GqlUser>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,9 +257,9 @@ pub struct RestMr {
     pub head_pipeline: Option<RestPipeline>,
     pub author: Option<User>,
     #[serde(default)]
-    pub reviewers: Vec<User>,
+    pub reviewers: Vec<RestUser>,
     #[serde(default)]
-    pub assignees: Vec<User>,
+    pub assignees: Vec<RestUser>,
     pub references: Option<References>,
 }
 

@@ -12,6 +12,7 @@ use super::state::{
 };
 use crate::claude::Intent;
 use crate::claude::prompt::PromptKind;
+use crate::domain::mr::MrRole;
 use crate::domain::{IssueKey, Person, Status, Transition};
 
 /// How long a move made here wins over what Jira's search still reports;
@@ -90,11 +91,19 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
                 MenuAction::CopyMrLink,
                 false,
             ));
-            if !only.assigned_to(&me_username) {
+            if !only.has(MrRole::Assignee, &me_username) {
                 items.push(item(
                     &format!("Assign merge request to me ({})", only.reference()),
                     Some('A'),
                     MenuAction::AssignMrToMe,
+                    false,
+                ));
+            }
+            if !only.has(MrRole::Reviewer, &me_username) {
+                items.push(item(
+                    &format!("Review merge request ({})", only.reference()),
+                    Some('R'),
+                    MenuAction::ReviewMr,
                     false,
                 ));
             }
@@ -116,6 +125,12 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
                 "Assign merge request to me",
                 Some('A'),
                 MenuAction::AssignMrToMe,
+                true,
+            ));
+            items.push(item(
+                "Review merge request",
+                Some('R'),
+                MenuAction::ReviewMr,
                 true,
             ));
         }
@@ -260,6 +275,7 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
         MenuAction::OpenMr => mrs(MrAction::Open),
         MenuAction::CopyMrLink => mrs(MrAction::CopyLink),
         MenuAction::AssignMrToMe => mrs(MrAction::AssignToMe),
+        MenuAction::ReviewMr => mrs(MrAction::ReviewMe),
         _ => None,
     };
     if let Some(submenu) = submenu {
@@ -310,10 +326,17 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             .first()
             .map(|mr| vec![super::update::copy_mr_link(mr)])
             .unwrap_or_default(),
-        MenuAction::AssignMrToMe => match state.linked_mrs(&key).first().map(|mr| mr.id.clone()) {
-            Some(id) => super::update::assign_mr_to_me(state, &id),
-            None => vec![],
-        },
+        MenuAction::AssignMrToMe | MenuAction::ReviewMr => {
+            let role = if action == MenuAction::ReviewMr {
+                MrRole::Reviewer
+            } else {
+                MrRole::Assignee
+            };
+            match state.linked_mrs(&key).first().map(|mr| mr.id.clone()) {
+                Some(id) => super::update::add_me_to_mr(state, &id, role),
+                None => vec![],
+            }
+        }
         MenuAction::CopyParentLink => match state.issue(&key).and_then(|i| i.parent.as_ref()) {
             Some(parent) => vec![Cmd::Copy {
                 text: parent.url.clone(),
@@ -490,7 +513,8 @@ fn choose_in_submenu(state: &mut State) -> Vec<Cmd> {
                     .get(&id)
                     .map(|mr| vec![super::update::copy_mr_link(mr)])
                     .unwrap_or_default(),
-                MrAction::AssignToMe => super::update::assign_mr_to_me(state, &id),
+                MrAction::AssignToMe => super::update::add_me_to_mr(state, &id, MrRole::Assignee),
+                MrAction::ReviewMe => super::update::add_me_to_mr(state, &id, MrRole::Reviewer),
             }
         }
         Some(Submenu::Move { cursor }) => {

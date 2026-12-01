@@ -9,7 +9,7 @@ use serde_json::json;
 pub use client::{GitlabClient, GitlabError};
 
 use crate::domain::link::keys_in;
-use crate::domain::mr::{FailedJob, ReviewThread, ThreadNote};
+use crate::domain::mr::{FailedJob, MrRole, ReviewThread, ThreadNote};
 use crate::domain::{GitlabUser, MergeRequest, MrDetail, MrId, MrState, PipelineStatus};
 
 /// How far back merged merge requests are fetched, so Done tickets keep
@@ -24,8 +24,8 @@ fragment Mr on MergeRequest {
   headPipeline { id status }
   project { fullPath }
   author { username name }
-  reviewers { nodes { username name } }
-  assignees { nodes { username name } }
+  reviewers { nodes { id username name } }
+  assignees { nodes { id username name } }
 }"#;
 
 const MINE: &str = r#"
@@ -251,19 +251,21 @@ fn numeric_id(gid: &str) -> Option<u64> {
     gid.rsplit('/').next()?.parse().ok()
 }
 
-/// Sets the merge request's assignees (`assignee_ids`, by numeric id, which
-/// is all the REST API takes); an empty list unassigns everyone.
-pub async fn assign(
+/// Sets the merge request's whole list of people in `role` (`assignee_ids`
+/// or `reviewer_ids`, by numeric id, which is all the REST API takes); an
+/// empty list clears that role.
+pub async fn set_people(
     client: &GitlabClient,
     (project, iid): (&str, u64),
-    assignees: &[u64],
+    role: MrRole,
+    ids: &[u64],
 ) -> Result<(), GitlabError> {
     let project = project.replace('/', "%2F");
     client
         .rest_send(
             reqwest::Method::PUT,
             &format!("/projects/{project}/merge_requests/{iid}"),
-            &json!({ "assignee_ids": assignees }),
+            &json!({ role.field(): ids }),
         )
         .await
 }
@@ -492,24 +494,10 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         merge_status: raw.detailed_merge_status.unwrap_or_default().to_lowercase(),
         authored_by_me: author.username == me,
         author,
-        reviewers: raw
-            .reviewers
-            .nodes
-            .into_iter()
-            .map(|u| GitlabUser {
-                username: u.username,
-                name: u.name,
-            })
-            .collect(),
-        assignees: raw
-            .assignees
-            .nodes
-            .into_iter()
-            .map(|u| GitlabUser {
-                username: u.username,
-                name: u.name,
-            })
-            .collect(),
+        reviewers: raw.reviewers.nodes.iter().map(gql_user).collect(),
+        reviewer_ids: raw.reviewers.nodes.iter().filter_map(gql_id).collect(),
+        assignees: raw.assignees.nodes.iter().map(gql_user).collect(),
+        assignee_ids: raw.assignees.nodes.iter().filter_map(gql_id).collect(),
         web_url: if raw.web_url.is_empty() {
             format!("{host}/{project}/-/merge_requests/{iid}")
         } else {
@@ -520,6 +508,24 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         mentions: raw.description.as_deref().map(keys_in).unwrap_or_default(),
         review_requested: false,
         partial: false,
+    }
+}
+
+fn gql_user(u: &dto::GqlUser) -> GitlabUser {
+    GitlabUser {
+        username: u.username.clone(),
+        name: u.name.clone(),
+    }
+}
+
+fn gql_id(u: &dto::GqlUser) -> Option<u64> {
+    numeric_id(&u.id)
+}
+
+fn rest_user(u: dto::RestUser) -> GitlabUser {
+    GitlabUser {
+        username: u.username,
+        name: u.name,
     }
 }
 
@@ -639,22 +645,10 @@ fn map_rest(raw: dto::RestMr, host: &str) -> Option<MergeRequest> {
                 name: u.name,
             },
         ),
-        reviewers: raw
-            .reviewers
-            .into_iter()
-            .map(|u| GitlabUser {
-                username: u.username,
-                name: u.name,
-            })
-            .collect(),
-        assignees: raw
-            .assignees
-            .into_iter()
-            .map(|u| GitlabUser {
-                username: u.username,
-                name: u.name,
-            })
-            .collect(),
+        reviewer_ids: raw.reviewers.iter().map(|u| u.id).collect(),
+        reviewers: raw.reviewers.into_iter().map(rest_user).collect(),
+        assignee_ids: raw.assignees.iter().map(|u| u.id).collect(),
+        assignees: raw.assignees.into_iter().map(rest_user).collect(),
         web_url: if raw.web_url.is_empty() {
             format!("{host}/{project}/-/merge_requests/{iid}")
         } else {
@@ -742,21 +736,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assigns_a_merge_request_by_numeric_id() {
+    async fn sets_assignees_and_reviewers_by_numeric_id() {
         use wiremock::matchers::{body_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
+        let at = "/api/v4/projects/group%2Fapi/merge_requests/482";
         Mock::given(method("PUT"))
-            .and(path("/api/v4/projects/group%2Fapi/merge_requests/482"))
+            .and(path(at))
             .and(body_json(json!({"assignee_ids": [7]})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(at))
+            .and(body_json(json!({"reviewer_ids": [3, 7]})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(1)
             .mount(&server)
             .await;
 
         let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
-        assign(&client, ("group/api", 482), &[7]).await.unwrap();
+        set_people(&client, ("group/api", 482), MrRole::Assignee, &[7])
+            .await
+            .unwrap();
+        set_people(&client, ("group/api", 482), MrRole::Reviewer, &[3, 7])
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -831,7 +838,7 @@ mod tests {
             "approvedBy": {"nodes": []}, "resolvableDiscussionsCount": 3, "resolvedDiscussionsCount": 1,
             "conflicts": false, "headPipeline": {"status": "FAILED"},
             "project": {"fullPath": "group/api"}, "author": {"username": "me", "name": "Me"},
-            "reviewers": {"nodes": [{"username": "rev", "name": "Rev"}]}
+            "reviewers": {"nodes": [{"id": "gid://gitlab/User/5", "username": "rev", "name": "Rev"}]}
         }))
         .unwrap();
         let mr = map(raw, "me", "https://git.example.com");

@@ -777,6 +777,8 @@ fn mr(iid: u64, branch: &str, title: &str, author: &str, now: Timestamp) -> Merg
         author: user(author),
         reviewers: vec![],
         assignees: vec![],
+        reviewer_ids: vec![],
+        assignee_ids: vec![],
         web_url: format!("https://gitlab.example.com/{PROJECT}/-/merge_requests/{iid}"),
         pipeline_id: Some(format!("{}", 90_000 + iid)),
         updated_at: now - (500 - iid as i64).minutes(),

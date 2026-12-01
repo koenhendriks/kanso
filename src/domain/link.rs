@@ -98,6 +98,8 @@ pub(crate) mod tests {
             },
             reviewers: vec![],
             assignees: vec![],
+            reviewer_ids: vec![],
+            assignee_ids: vec![],
             web_url: format!("https://gitlab.example.com/group/api/-/merge_requests/{iid}"),
             updated_at: Timestamp::from_second(iid as i64).unwrap(),
             merged_at: None,

@@ -10,6 +10,31 @@ use super::issue::IssueKey;
 #[serde(transparent)]
 pub struct MrId(pub String);
 
+/// A person's role on a merge request that Kanso can put me into.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MrRole {
+    Assignee,
+    Reviewer,
+}
+
+impl MrRole {
+    /// The REST field that sets this role's whole list, by numeric id.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Assignee => "assignee_ids",
+            Self::Reviewer => "reviewer_ids",
+        }
+    }
+
+    /// `assigned` / `a reviewer`, for notices.
+    pub fn done(self) -> &'static str {
+        match self {
+            Self::Assignee => "assigned to you",
+            Self::Reviewer => "a reviewer on",
+        }
+    }
+}
+
 impl MrId {
     pub fn new(project: &str, iid: u64) -> Self {
         Self(format!("{project}!{iid}"))
@@ -116,6 +141,13 @@ pub struct MergeRequest {
     pub reviewers: Vec<GitlabUser>,
     #[serde(default)]
     pub assignees: Vec<GitlabUser>,
+    /// Numeric GitLab ids of the reviewers and assignees above, to add
+    /// myself without dropping them (the REST API sets the whole list by
+    /// id). Empty for merge requests Kanso only partly knows.
+    #[serde(default)]
+    pub reviewer_ids: Vec<u64>,
+    #[serde(default)]
+    pub assignee_ids: Vec<u64>,
     pub web_url: String,
     pub updated_at: Timestamp,
     #[serde(default)]
@@ -172,6 +204,8 @@ impl JiraMrRef {
             },
             reviewers: vec![],
             assignees: vec![],
+            reviewer_ids: vec![],
+            assignee_ids: vec![],
             web_url: self.url.clone(),
             updated_at: Timestamp::UNIX_EPOCH,
             merged_at: None,
@@ -188,8 +222,30 @@ impl MergeRequest {
         format!("!{}", self.iid)
     }
 
-    pub fn assigned_to(&self, username: &str) -> bool {
-        self.assignees.iter().any(|a| a.username == username)
+    /// Whether `username` is already in the given role.
+    pub fn has(&self, role: MrRole, username: &str) -> bool {
+        self.people(role).iter().any(|u| u.username == username)
+    }
+
+    pub fn people(&self, role: MrRole) -> &[GitlabUser] {
+        match role {
+            MrRole::Assignee => &self.assignees,
+            MrRole::Reviewer => &self.reviewers,
+        }
+    }
+
+    pub fn people_mut(&mut self, role: MrRole) -> &mut Vec<GitlabUser> {
+        match role {
+            MrRole::Assignee => &mut self.assignees,
+            MrRole::Reviewer => &mut self.reviewers,
+        }
+    }
+
+    pub fn ids(&self, role: MrRole) -> &[u64] {
+        match role {
+            MrRole::Assignee => &self.assignee_ids,
+            MrRole::Reviewer => &self.reviewer_ids,
+        }
     }
 
     /// Approvals given and required, e.g. (1, 2). `None` when the project

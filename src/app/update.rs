@@ -24,6 +24,7 @@ use crate::claude::Intent;
 use crate::domain::Scope;
 use crate::domain::ignored::Target;
 use crate::domain::link::ticket_keys;
+use crate::domain::mr::MrRole;
 use crate::domain::mr::ReviewThread;
 use crate::domain::notify;
 use crate::domain::{Issue, IssueKey, MergeRequest, MrId, MrState};
@@ -373,22 +374,26 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             vec![]
         }
-        Msg::MrAssigned { id, result } => {
+        Msg::MrPeopleSet { id, role, result } => {
             state.dirty = true;
             let what = id.short().to_owned();
             match result {
-                Ok(()) => state.notice = Some(Notice::info(format!("{what} is assigned to you"))),
+                Ok(()) => {
+                    state.notice = Some(Notice::info(format!("{what}: you are {}", role.done())))
+                }
                 Err(error) => {
-                    // The optimistic assignee (added in `act`) was wrong; drop
-                    // it, and the next sync has the truth anyway.
+                    // The optimistic change (made in `act`) was wrong; drop me
+                    // from that role, and the next sync has the truth anyway.
                     if let Some(me) = state.gitlab.me.as_ref().map(|me| me.username.clone()) {
                         for mr in state.gitlab.all_mut(&id) {
-                            mr.assignees.retain(|a| a.username != me);
+                            mr.people_mut(role).retain(|u| u.username != me);
                         }
                     }
-                    state.notice = Some(Notice::error(format!(
-                        "Could not assign {what} to you: {error}"
-                    )));
+                    let verb = match role {
+                        MrRole::Assignee => "assign",
+                        MrRole::Reviewer => "add you as a reviewer to",
+                    };
+                    state.notice = Some(Notice::error(format!("Could not {verb} {what}: {error}")));
                 }
             }
             vec![]
@@ -534,10 +539,14 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         };
     }
-    if action == Action::AssignMrToMe {
+    if let Some(role) = match action {
+        Action::AssignMrToMe => Some(MrRole::Assignee),
+        Action::ReviewMr => Some(MrRole::Reviewer),
+        _ => None,
+    } {
         let id = state.mr_in_view().map(|mr| mr.id.clone());
         return match id {
-            Some(id) => assign_mr_to_me(state, &id),
+            Some(id) => add_me_to_mr(state, &id, role),
             None => {
                 state.notice = Some(Notice::info("No merge request here"));
                 vec![]
@@ -794,11 +803,12 @@ fn open_mr_in_view(state: &mut State) -> Vec<Cmd> {
 }
 
 /// `y`: the merge request's title, linking to it.
-/// `A`: assign the merge request `id` to me. Adds me to its assignees at
-/// once (every list that holds it), so the change shows before the write
-/// answers; `Msg::MrAssigned` undoes that on failure.
-pub(super) fn assign_mr_to_me(state: &mut State, id: &MrId) -> Vec<Cmd> {
-    let Some(assignee) = state.gitlab.me_id else {
+/// `A`/`R`: add me to the merge request `id` as an assignee or a reviewer,
+/// keeping whoever is there. Shows me in that role at once (every list that
+/// holds it), before the write answers; `Msg::MrPeopleSet` undoes it on
+/// failure.
+pub(super) fn add_me_to_mr(state: &mut State, id: &MrId, role: MrRole) -> Vec<Cmd> {
+    let Some(me_id) = state.gitlab.me_id else {
         state.notice = Some(Notice::info(
             "Who you are on GitLab is not known yet; try again after the next sync",
         ));
@@ -807,25 +817,38 @@ pub(super) fn assign_mr_to_me(state: &mut State, id: &MrId) -> Vec<Cmd> {
     let Some(me) = state.gitlab.me.clone() else {
         return vec![];
     };
-    let Some((project, iid)) = state.gitlab.get(id).map(|mr| (mr.project.clone(), mr.iid)) else {
+    let Some(mr) = state.gitlab.get(id) else {
         return vec![];
     };
-    if state
-        .gitlab
-        .get(id)
-        .is_some_and(|mr| mr.assigned_to(&me.username))
-    {
-        state.notice = Some(Notice::info(format!("{} is already yours", id.short())));
+    let (project, iid) = (mr.project.clone(), mr.iid);
+    if mr.has(role, &me.username) {
+        let already = match role {
+            MrRole::Assignee => "already assigned to you",
+            MrRole::Reviewer => "already yours to review",
+        };
+        state.notice = Some(Notice::info(format!("{} is {already}", id.short())));
         return vec![];
     }
-    for mr in state.gitlab.all_mut(id) {
-        mr.assignees.push(me.clone());
+    // The whole list to set: the current ids plus mine, without repeats.
+    let mut ids = mr.ids(role).to_vec();
+    if !ids.contains(&me_id) {
+        ids.push(me_id);
     }
-    vec![Cmd::AssignMr {
+    for mr in state.gitlab.all_mut(id) {
+        mr.people_mut(role).push(me.clone());
+        if !mr.ids(role).contains(&me_id) {
+            match role {
+                MrRole::Assignee => mr.assignee_ids.push(me_id),
+                MrRole::Reviewer => mr.reviewer_ids.push(me_id),
+            }
+        }
+    }
+    vec![Cmd::SetMrPeople {
         id: id.clone(),
         project,
         iid,
-        assignee,
+        role,
+        ids,
     }]
 }
 
@@ -4536,49 +4559,70 @@ mod tests {
     }
 
     #[test]
-    fn capital_a_assigns_the_merge_request_in_view_to_me() {
-        use crate::domain::link::tests::mr;
-
+    fn a_and_r_add_me_to_the_merge_request_in_view() {
         use crate::domain::PipelineStatus;
+        use crate::domain::link::tests::mr;
+        use crate::domain::mr::MrRole;
 
         let mut state = kan_board();
         let mut export = mr(4, "KAN-1-export", "Export");
+        // Another reviewer, with a numeric id, must survive my joining.
+        export.reviewers = vec![crate::domain::GitlabUser {
+            username: "grace".into(),
+            name: "Grace".into(),
+        }];
+        export.reviewer_ids = vec![3];
         // A failed pipeline puts it on the dashboard too.
         export.pipeline = Some(PipelineStatus::Failed);
         update(&mut state, gitlab_snapshot(vec![export]));
         let id = MrId::new("group/api", 4);
 
-        // In the Merge requests view: fires the write and shows me at once.
+        // A assigns me (I am the only assignee), in the Merge requests view.
         update(&mut state, alt('3'));
         let cmds = update(&mut state, key('A'));
         assert!(matches!(
             cmds.as_slice(),
-            [Cmd::AssignMr { id: got, project, iid, assignee }]
-                if *got == id && project == "group/api" && *iid == 4 && *assignee == 1
+            [Cmd::SetMrPeople { id: got, project, iid, role, ids }]
+                if *got == id && project == "group/api" && *iid == 4
+                    && *role == MrRole::Assignee && *ids == vec![1]
         ));
-        assert!(
-            state.gitlab.get(&id).unwrap().assigned_to("me"),
-            "added to the assignees before the write answers"
-        );
+        assert!(state.gitlab.get(&id).unwrap().has(MrRole::Assignee, "me"));
 
-        // Already mine: a notice, no second write.
-        assert!(update(&mut state, key('A')).is_empty());
+        // R adds me as a reviewer, keeping Grace (id 3) ahead of me.
+        let cmds = update(&mut state, key('R'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SetMrPeople { role, ids, .. }]
+                if *role == MrRole::Reviewer && *ids == vec![3, 1]
+        ));
+        let reviewers = &state.gitlab.get(&id).unwrap().reviewers;
+        assert_eq!(reviewers.len(), 2);
+        assert!(reviewers.iter().any(|r| r.username == "grace"));
+        assert!(reviewers.iter().any(|r| r.username == "me"));
 
-        // A failed write drops the optimistic assignee.
+        // Already a reviewer: a notice, no second write.
+        assert!(update(&mut state, key('R')).is_empty());
+
+        // A failed write drops me from that role only.
         update(
             &mut state,
-            Msg::MrAssigned {
+            Msg::MrPeopleSet {
                 id: id.clone(),
+                role: MrRole::Reviewer,
                 result: Err("boom".into()),
             },
         );
-        assert!(!state.gitlab.get(&id).unwrap().assigned_to("me"));
+        assert!(!state.gitlab.get(&id).unwrap().has(MrRole::Reviewer, "me"));
+        assert!(state.gitlab.get(&id).unwrap().has(MrRole::Assignee, "me"));
         assert!(state.notice.as_ref().is_some_and(|n| n.error));
 
         // From the dashboard it works on the row's merge request too.
         update(&mut state, alt('1'));
-        let cmds = update(&mut state, key('A'));
-        assert!(matches!(cmds.as_slice(), [Cmd::AssignMr { id: got, .. }] if *got == id));
+        let cmds = update(&mut state, key('R'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SetMrPeople { id: got, role, .. }] if *got == id && *role == MrRole::Reviewer
+        ));
     }
 
     #[test]

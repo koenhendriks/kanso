@@ -17,6 +17,7 @@ use crate::claude::{self, Intent, Prepared, tmux};
 use crate::config::{Config, ConfigDoc, RepoConfig, settings};
 use crate::domain::ClaudeSession;
 use crate::domain::ignored::{Ignored, Target};
+use crate::domain::mr::MrRole;
 use crate::domain::notify::Notification;
 use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
@@ -126,12 +127,14 @@ pub enum Cmd {
         key: IssueKey,
         account_id: Option<String>,
     },
-    /// Assigns a merge request to me (`assignee` is my numeric GitLab id).
-    AssignMr {
+    /// Sets a merge request's assignees or reviewers (the whole list, by
+    /// numeric id), to add me without dropping the others.
+    SetMrPeople {
         id: MrId,
         project: String,
         iid: u64,
-        assignee: u64,
+        role: MrRole,
+        ids: Vec<u64>,
     },
     /// Moves a ticket into a sprint, then assigns it to this account when
     /// `account_id` is given.
@@ -712,23 +715,28 @@ impl Executor {
                     let _ = tx.send(Msg::Merged { limit, result });
                 });
             }
-            Cmd::AssignMr {
+            Cmd::SetMrPeople {
                 id,
                 project,
                 iid,
-                assignee,
+                role,
+                ids,
             } => {
                 let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
                 tokio::spawn(async move {
-                    let request = Request::write(format!("assign {project}!{iid} to me"));
+                    let verb = match role {
+                        MrRole::Assignee => "assign",
+                        MrRole::Reviewer => "add a reviewer to",
+                    };
+                    let request = Request::write(format!("{verb} {project}!{iid}"));
                     let result = match &gitlab {
-                        Some(client) => gitlab::assign(client, (&project, iid), &[assignee])
+                        Some(client) => gitlab::set_people(client, (&project, iid), role, &ids)
                             .await
                             .map_err(|e| e.to_string()),
                         None => Err(NO_GITLAB.to_owned()),
                     };
                     let result = request.finish(result);
-                    let _ = tx.send(Msg::MrAssigned { id, result });
+                    let _ = tx.send(Msg::MrPeopleSet { id, role, result });
                 });
             }
             Cmd::Assign { key, account_id } => {

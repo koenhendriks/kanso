@@ -19,6 +19,7 @@ use crate::claude::Intent;
 use crate::claude::prompt::PromptKind;
 use crate::config::settings::FIELDS;
 use crate::domain::ignored::Target as Ignorable;
+use crate::domain::mr::MrRole;
 use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
 /// Results listed at most.
@@ -259,6 +260,8 @@ pub enum Do {
     CopyMrLink,
     /// Assign its merge request (an MR's own, a ticket's first) to me.
     AssignMrToMe,
+    /// Add me as a reviewer of its merge request.
+    ReviewMr,
     /// The address of the ticket it belongs to.
     CopyTicketLink,
     CopyParentLink,
@@ -767,9 +770,11 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
         let key = if is_ticket { "m" } else { "y" };
         list.push((Do::CopyMrLink, "Copy its merge request's link", key));
         list.push((Do::AssignMrToMe, "Assign its merge request to me", "A"));
+        list.push((Do::ReviewMr, "Review its merge request", "R"));
     }
     if is_mr {
         list.push((Do::AssignMrToMe, "Assign to me", "A"));
+        list.push((Do::ReviewMr, "Review (add me as a reviewer)", "R"));
     }
     list.extend(ignore);
     list
@@ -1292,13 +1297,17 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         });
         return cmds;
     }
-    if matches!(what, Do::OpenMr | Do::CopyMrLink | Do::AssignMrToMe) {
+    if matches!(
+        what,
+        Do::OpenMr | Do::CopyMrLink | Do::AssignMrToMe | Do::ReviewMr
+    ) {
         let Some(id) = mr_of(state, target) else {
             state.notice = Some(Notice::info("No merge request is linked to this"));
             return cmds;
         };
         cmds.extend(match (what, state.gitlab.get(&id)) {
-            (Do::AssignMrToMe, _) => update::assign_mr_to_me(state, &id),
+            (Do::AssignMrToMe, _) => update::add_me_to_mr(state, &id, MrRole::Assignee),
+            (Do::ReviewMr, _) => update::add_me_to_mr(state, &id, MrRole::Reviewer),
             (Do::CopyMrLink, Some(mr)) => vec![update::copy_mr_link(mr)],
             _ => {
                 let ticket = state
@@ -1649,6 +1658,7 @@ mod tests {
             assert!(has(&state, &target, Do::GoToTicket), "{target:?}");
             assert!(has(&state, &target, Do::CopyTicketLink), "{target:?}");
             assert!(has(&state, &target, Do::AssignMrToMe), "{target:?}");
+            assert!(has(&state, &target, Do::ReviewMr), "{target:?}");
             if !matches!(target, Target::Mr { .. }) {
                 assert!(has(&state, &target, Do::CopyMrLink), "{target:?}");
                 assert!(has(&state, &target, Do::OpenMr), "{target:?}");

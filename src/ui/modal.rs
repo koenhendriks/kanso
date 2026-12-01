@@ -205,6 +205,10 @@ fn render_menu(frame: &mut Frame, state: &State, menu: &ActionMenu, anchor: Opti
             action: MrAction::AssignToMe,
             ..
         } => " Assign to me ",
+        Submenu::Mrs {
+            action: MrAction::ReviewMe,
+            ..
+        } => " Review ",
     };
     frame.render_widget(Clear, sub);
     frame.render_widget(
