@@ -408,6 +408,9 @@ fn claude_activity(
     let Some(projects) = transcript::projects_dir() else {
         return Default::default();
     };
+    // Claude Code's own status catches a turn that looks finished in the
+    // transcript but is still busy (a background agent, a permission prompt).
+    let statuses = crate::claude::processes::session_statuses();
     let mut activity = HashMap::new();
     let mut titles = HashMap::new();
     for session in sessions {
@@ -421,7 +424,8 @@ fn claude_activity(
         match transcript::read_tail(&path) {
             Ok(tail) => {
                 if let Some(now) = transcript::activity(&tail) {
-                    activity.insert(session.session_id.clone(), now);
+                    let status = statuses.get(&session.session_id).map(String::as_str);
+                    activity.insert(session.session_id.clone(), now.with_status(status));
                 }
             }
             Err(err) => {

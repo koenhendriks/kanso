@@ -151,6 +151,29 @@ struct Record {
     name: Option<String>,
     /// The process's start time as `/proc/<pid>/stat` gives it.
     proc_start: Option<String>,
+    /// Claude Code's own view of the session: `busy` while it works (a
+    /// turn, a background agent, a permission prompt), `idle` when it waits
+    /// for the user.
+    status: Option<String>,
+}
+
+/// Claude Code's status (`busy` / `idle`) for each live session, by session
+/// id, read from its records in `~/.claude/sessions`. Only processes that
+/// are still running are kept, so a crashed session's stale status is left
+/// out.
+pub fn session_statuses() -> HashMap<String, String> {
+    let Some(sessions) = super::transcript::projects_dir()
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|base| base.join("sessions"))
+    else {
+        return HashMap::new();
+    };
+    records(&sessions)
+        .into_iter()
+        .filter(|(pid, record)| record.started_as(&PathBuf::from(format!("/proc/{pid}"))))
+        .filter_map(|(_, record)| Some((record.session_id, record.status?)))
+        .collect()
 }
 
 impl Record {

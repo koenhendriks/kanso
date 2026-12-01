@@ -22,6 +22,19 @@ pub enum Activity {
     },
 }
 
+impl Activity {
+    /// Claude Code's own status corrects a turn the transcript reads as
+    /// finished but that is really busy: a background agent it waits on, or
+    /// a permission prompt. `busy` there means working, not waiting for me.
+    pub fn with_status(self, status: Option<&str>) -> Self {
+        if matches!(self, Self::Waiting { .. }) && status == Some("busy") {
+            Self::Working
+        } else {
+            self
+        }
+    }
+}
+
 /// How much of the end of a transcript is read: enough for the last turn's
 /// entries, which can carry large tool results.
 const TAIL_BYTES: u64 = 256 * 1024;
@@ -178,6 +191,21 @@ mod tests {
             Some(Activity::Waiting {
                 since: Some(AT.parse().unwrap())
             })
+        );
+    }
+
+    #[test]
+    fn a_busy_status_turns_a_finished_looking_turn_back_to_working() {
+        let done = Activity::Waiting { since: None };
+        // Claude Code says it is still busy (a background agent): working.
+        assert_eq!(done.with_status(Some("busy")), Activity::Working);
+        // Idle or no record: the transcript's reading stands.
+        assert_eq!(done.with_status(Some("idle")), done);
+        assert_eq!(done.with_status(None), done);
+        // A working turn is never turned into waiting.
+        assert_eq!(
+            Activity::Working.with_status(Some("idle")),
+            Activity::Working
         );
     }
 
