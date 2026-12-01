@@ -4,7 +4,20 @@ Terminal cockpit for Jira, GitLab merge requests and Claude Code. `docs/PLAN.md`
 
 ## Architecture
 
-Elm-style: keys and async results arrive as `Msg`, `app::update` changes `State` and returns `Cmd`s, the `Executor` (`app/cmd.rs`) runs them on tokio and answers with new `Msg`s. `ui::view` renders `&State` and nothing else. Network, disk and process work belongs in a `Cmd`, keeping `update` pure and testable.
+Elm-style: keys, mouse and async results arrive as `Msg`, `app::update` changes `State` and returns `Cmd`s, the `Executor` (`app/cmd.rs`) runs them on tokio and answers with new `Msg`s. `ui::view` renders `&State` and returns a small `Drawn` the loop sends back as `Msg::Drawn` (for things only the render knows). Network, disk and process work belongs in a `Cmd`, keeping `update` pure and testable.
+
+## Map of the code
+
+Start here to find where a change goes. User-facing behavior is documented in `README.md`; this file is how it is built.
+
+- `app/` is the core. `state.rs` holds all UI state, the `Focus` map and helpers like `mr_in_view`, `ticket_in_view`, `list_filter`. `update.rs` is the pure `update`/`act` that turn keys and mouse into state changes and `Cmd`s. `cmd.rs` is the `Cmd` enum and the `Executor` (all I/O). `msg.rs` is the `Msg` enum. `keymap.rs` maps keys to `Action`s per view and allows remapping.
+- Per-screen logic in `app/`: `dashboard.rs`, `claude_view.rs`, `menu.rs` (the board card menu), `palette.rs` (`Ctrl+K`), `create.rs` (new tickets), `review.rs` (approve / request changes), `chat.rs`, `ignore.rs`, `settings.rs`, `thread.rs`, plus `launch.rs` (starting Claude) and `claude_task.rs` (what `c` asks).
+- `ui/` has `view` and one renderer per screen, `keys.rs` (status-bar hints and the `?` help), `theme.rs`, `images.rs`, `links.rs` (OSC 8 hyperlinks), `glyphs.rs` (ASCII mode).
+- `domain/` is pure types and logic, no I/O: `issue`, `mr` (`MergeRequest`, `MrRole`), `board`, `filter` (`TextFilter`), `link`, `markdown`, `session`, `notify`, `ignored`.
+- `jira/` and `gitlab/` are the API clients: `client.rs` (HTTP), `dto.rs` (wire types), `mod.rs` (map to `domain`, and the read/write calls).
+- `claude/` launches and tracks sessions: `launch.rs`, `tmux.rs` (the `tmux -L kanso` server), `task.rs`/`prompt.rs`/`context.rs` (what Claude is told), `transcript.rs` (working or waiting), `processes.rs` (sessions Kanso did not start).
+- `term/` is the terminal and the embedded Claude: `tui.rs` (raw mode, alt screen, mouse and kitty keys), `input.rs` (crossterm events to `Msg`), `keys.rs` (crossterm key and mouse to the bytes a pty expects), `embed.rs` (the pty and its `vt100` screen).
+- Top level: `singleton.rs` (the one-instance `tmux -L kanso-ui`), `config/`, `store/` (SQLite cache), `sync/` (poll loops), `setup/` (first-run wizard), `doctor.rs`, `demo.rs`, `cli.rs`, `paths.rs`.
 
 ## State machines
 
@@ -46,6 +59,35 @@ Every feature that adds something to look at (a view, a pane, a panel section, a
 2. A new kind of work gets a `PromptKind`, a default prompt in `prompts/<name>.md` (opening with a `<!-- -->` comment that says when it is used and lists its variables), and its context in `claude/context.rs`.
 3. Cover it in `c_starts_claude_for_whatever_is_focused` (`app/update.rs`), and list it in the README's Claude Code sessions table.
 4. Keep `c/C claude` in that screen's hints in `ui::keys::keys`.
+
+## Actions that work everywhere, and the palette
+
+Many merge request and ticket actions (`O`, `y`, `Y`, `A`, `R`, `v`) act on whatever is in view, not one screen. They resolve the target through `State::mr_in_view()` or `ticket_in_view()`, which pick it per `Focus` in `state.rs`. To add one: bind the key in `keymap.rs` for each view's block (and `common`, which covers the board and the ticket detail), handle it once near the top of `act` before the per-view dispatch, and add the hint in `ui::keys::keys` wherever the related action already shows.
+
+The palette (`app/palette.rs`) is the other place every action must appear. `candidates` builds an `Entry` for everything; `actions(state, target)` lists what one target can do, and a shared block there adds the related ticket's and merge request's actions to every entry, so a new kind of entry gets them without new code. `run` dispatches a chosen `Do`, usually by calling the same `update::` helper the key uses. `results` lists what is in view first (`Kind::InView`, built by `in_view`). Action keys must stay unique per target: a test checks.
+
+## Filtering
+
+`/` filters the list in view. `ListFilter` (in `state.rs`) is held per view: the board, the dashboard, `gitlab`, `claude_view` and the settings each have their own, and `State::list_filter`/`list_filter_mut` pick the one the current view shows. The board filter is fuzzy (`TextFilter::new`); every other list matches whole words (`TextFilter::words`), since fuzzy over long rows matches too much. Each list builder applies its own filter; opening an item the filter hides clears the filter.
+
+## The embedded Claude terminal
+
+A Claude session runs in its own `tmux -L kanso` session; `term/embed.rs` drives it over a pty and keeps its screen with `vt100`. While the shown session has the keys, `claude_view::key` and the mouse handler turn crossterm events into the bytes a real terminal would send (`term/keys.rs`: `bytes` for keys, `mouse_sgr` for the wheel and clicks) and write them to the pty as `Cmd::TermInput`.
+
+Modified keys (Shift+Enter, Shift+Tab) and the mouse need the kitty keyboard protocol and mouse reporting. `term/tui.rs` turns both on for Kanso's own terminal; the `tmux -L kanso-ui` config in `singleton.rs` forwards them (`extended-keys always`, `extended-keys-format csi-u`, `mouse on`), because crossterm parses only the `csi-u` form, not tmux's default `CSI 27 ~`. The embedded `tmux -L kanso` passes the forwarded bytes straight through to Claude, so it needs nothing extra. That config is read only when the server starts, so a change to it is not live until Kanso is fully quit (see Running).
+
+The Claude pane's rect and the merge request panel's scroll measurements are things only the render knows: `ui::view` returns them in `Drawn`, the loop sends `Msg::Drawn`, and `update` stores them (to place mouse events in Claude's grid, and to scroll a long description).
+
+## GitLab and Jira
+
+Reads and writes live in `gitlab/mod.rs` and `jira/mod.rs`, over `gitlab/client.rs` (GraphQL and REST) and `jira/client.rs`; `dto.rs` holds the wire types and `map`/`from_*` turn them into `domain` types. A write is a `Cmd` that calls one of these and answers with a `Msg`; it goes through `Request::write` for logging. GitLab sets assignees and reviewers as a whole list by numeric id (`set_people`), so to add yourself you send the current ids plus yours, never a bare `[me]`.
+
+## Running and trying changes
+
+- `cargo run -- demo` opens the UI on made-up data, without Jira or GitLab: the quickest way to try keys, and what the README screenshots and the insta snapshots come from.
+- `cargo run -- --here` runs in the current terminal instead of taking over the `tmux -L kanso-ui` singleton, which is easier to start and stop while developing.
+- After changing the singleton's tmux config, quit a running Kanso fully with `q` (not `Ctrl-z`, which keeps the old server) before testing, or the new config is not read.
+- To update the binary the user runs: `cargo install --path . --locked --root ~/.local`.
 
 ## Checks
 

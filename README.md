@@ -63,7 +63,7 @@ The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers whi
 
 ## Tickets
 
-`Enter` on a card opens its action menu: open the details, move the ticket to another status, assign or unassign yourself, start Claude, create its worktree, open it in Jira, copy its link or show its merge request. Each item's key picks it directly; `t` opens the menu with "Move to" unfolded.
+`Enter` on a card opens its action menu: open the details, move the ticket to another status, assign or unassign yourself, start Claude, create its worktree, open it in Jira, copy its link, and (when it has a merge request) show it, copy its link, assign it to you, add you as a reviewer or give a review verdict. Each item's key picks it directly; `t` opens the menu with "Move to" unfolded.
 
 ![The action menu on a ticket](docs/images/action-menu.png)
 
