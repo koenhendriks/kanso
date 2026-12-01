@@ -25,12 +25,13 @@ fragment Mr on MergeRequest {
   project { fullPath }
   author { username name }
   reviewers { nodes { username name } }
+  assignees { nodes { username name } }
 }"#;
 
 const MINE: &str = r#"
 query Mine {
   currentUser {
-    username name
+    id username name
     authoredMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) { nodes { ...Mr } }
     reviewRequestedMergeRequests(state: opened, first: 50, sort: UPDATED_DESC) { nodes { ...Mr } }
   }
@@ -81,6 +82,10 @@ query Detail($path: ID!, $iid: String!) {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GitlabSnapshot {
     pub me: GitlabUser,
+    /// My numeric GitLab id (`gid://gitlab/User/123` → 123), for assigning
+    /// merge requests, which the REST API takes by id, not username.
+    #[serde(default)]
+    pub me_id: Option<u64>,
     pub mrs: Vec<MergeRequest>,
     /// Projects that could not be read; the rest of the snapshot is still valid.
     #[serde(skip)]
@@ -111,6 +116,7 @@ pub async fn fetch_snapshot(
         .graphql(&format!("{MINE}\n{MR_FIELDS}"), json!({}))
         .await?;
     let user = mine.current_user.ok_or(GitlabError::Unauthorized)?;
+    let me_id = numeric_id(&user.id);
     let me = GitlabUser {
         username: user.username,
         name: user.name,
@@ -190,7 +196,12 @@ pub async fn fetch_snapshot(
 
     let mut mrs: Vec<MergeRequest> = by_id.into_values().collect();
     mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
-    Ok(GitlabSnapshot { me, mrs, warnings })
+    Ok(GitlabSnapshot {
+        me,
+        me_id,
+        mrs,
+        warnings,
+    })
 }
 
 /// My most recently merged merge requests, newest merge first, and whether
@@ -231,6 +242,28 @@ pub async fn reply(
             reqwest::Method::POST,
             &format!("{}/notes", discussion_path(project, iid, discussion)),
             &json!({ "body": body }),
+        )
+        .await
+}
+
+/// The number at the end of a GraphQL global id (`gid://gitlab/User/123`).
+fn numeric_id(gid: &str) -> Option<u64> {
+    gid.rsplit('/').next()?.parse().ok()
+}
+
+/// Sets the merge request's assignees (`assignee_ids`, by numeric id, which
+/// is all the REST API takes); an empty list unassigns everyone.
+pub async fn assign(
+    client: &GitlabClient,
+    (project, iid): (&str, u64),
+    assignees: &[u64],
+) -> Result<(), GitlabError> {
+    let project = project.replace('/', "%2F");
+    client
+        .rest_send(
+            reqwest::Method::PUT,
+            &format!("/projects/{project}/merge_requests/{iid}"),
+            &json!({ "assignee_ids": assignees }),
         )
         .await
 }
@@ -468,6 +501,15 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
                 name: u.name,
             })
             .collect(),
+        assignees: raw
+            .assignees
+            .nodes
+            .into_iter()
+            .map(|u| GitlabUser {
+                username: u.username,
+                name: u.name,
+            })
+            .collect(),
         web_url: if raw.web_url.is_empty() {
             format!("{host}/{project}/-/merge_requests/{iid}")
         } else {
@@ -605,6 +647,14 @@ fn map_rest(raw: dto::RestMr, host: &str) -> Option<MergeRequest> {
                 name: u.name,
             })
             .collect(),
+        assignees: raw
+            .assignees
+            .into_iter()
+            .map(|u| GitlabUser {
+                username: u.username,
+                name: u.name,
+            })
+            .collect(),
         web_url: if raw.web_url.is_empty() {
             format!("{host}/{project}/-/merge_requests/{iid}")
         } else {
@@ -682,6 +732,31 @@ mod tests {
             .await
             .unwrap();
         resolve(&client, at).await.unwrap();
+    }
+
+    #[test]
+    fn numeric_id_reads_the_tail_of_a_global_id() {
+        assert_eq!(numeric_id("gid://gitlab/User/123"), Some(123));
+        assert_eq!(numeric_id("123"), Some(123));
+        assert_eq!(numeric_id("gid://gitlab/User/"), None);
+    }
+
+    #[tokio::test]
+    async fn assigns_a_merge_request_by_numeric_id() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/projects/group%2Fapi/merge_requests/482"))
+            .and(body_json(json!({"assignee_ids": [7]})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
+        assign(&client, ("group/api", 482), &[7]).await.unwrap();
     }
 
     #[test]

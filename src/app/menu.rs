@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::cmd::Cmd;
 use super::launch;
 use super::state::{
-    ActionMenu, Direction, Loadable, MenuAction, MenuItem, Modal, MoveTarget, Notice,
+    ActionMenu, Direction, Loadable, MenuAction, MenuItem, Modal, MoveTarget, MrAction, Notice,
     PendingAssign, PendingMove, PendingSprint, State, Submenu,
 };
 use crate::claude::Intent;
@@ -29,6 +29,12 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
         .zip(issue.assignee.as_ref())
         .is_some_and(|(me, assignee)| assignee.account_id == me.account_id);
     let mrs = state.linked_mrs(&key);
+    let me_username = state
+        .gitlab
+        .me
+        .as_ref()
+        .map(|me| me.username.clone())
+        .unwrap_or_default();
     let mut items = vec![
         item("Open details", Some('⏎'), MenuAction::OpenDetail, false),
         item("Move to", Some('t'), MenuAction::MoveTo, true),
@@ -84,6 +90,14 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
                 MenuAction::CopyMrLink,
                 false,
             ));
+            if !only.assigned_to(&me_username) {
+                items.push(item(
+                    &format!("Assign merge request to me ({})", only.reference()),
+                    Some('A'),
+                    MenuAction::AssignMrToMe,
+                    false,
+                ));
+            }
         }
         _ => {
             items.push(item(
@@ -96,6 +110,12 @@ pub fn open(state: &mut State, with_move: bool) -> Vec<Cmd> {
                 "Copy merge request link",
                 Some('m'),
                 MenuAction::CopyMrLink,
+                true,
+            ));
+            items.push(item(
+                "Assign merge request to me",
+                Some('A'),
+                MenuAction::AssignMrToMe,
                 true,
             ));
         }
@@ -234,16 +254,12 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
     };
     let key = menu.key.clone();
     let several_mrs = state.linked_mrs(&key).len() > 1;
+    let mrs = |action| several_mrs.then_some(Submenu::Mrs { cursor: 0, action });
     let submenu = match action {
         MenuAction::MoveTo => Some(Submenu::Move { cursor: 0 }),
-        MenuAction::OpenMr if several_mrs => Some(Submenu::Mrs {
-            cursor: 0,
-            copy: false,
-        }),
-        MenuAction::CopyMrLink if several_mrs => Some(Submenu::Mrs {
-            cursor: 0,
-            copy: true,
-        }),
+        MenuAction::OpenMr => mrs(MrAction::Open),
+        MenuAction::CopyMrLink => mrs(MrAction::CopyLink),
+        MenuAction::AssignMrToMe => mrs(MrAction::AssignToMe),
         _ => None,
     };
     if let Some(submenu) = submenu {
@@ -294,6 +310,10 @@ pub(super) fn activate(state: &mut State, action: MenuAction) -> Vec<Cmd> {
             .first()
             .map(|mr| vec![super::update::copy_mr_link(mr)])
             .unwrap_or_default(),
+        MenuAction::AssignMrToMe => match state.linked_mrs(&key).first().map(|mr| mr.id.clone()) {
+            Some(id) => super::update::assign_mr_to_me(state, &id),
+            None => vec![],
+        },
         MenuAction::CopyParentLink => match state.issue(&key).and_then(|i| i.parent.as_ref()) {
             Some(parent) => vec![Cmd::Copy {
                 text: parent.url.clone(),
@@ -457,18 +477,20 @@ fn choose_in_submenu(state: &mut State) -> Vec<Cmd> {
     };
     let key = menu.key.clone();
     match menu.submenu {
-        Some(Submenu::Mrs { cursor, copy }) => {
-            let copied = state
-                .linked_mrs(&key)
-                .get(cursor)
-                .filter(|_| copy)
-                .map(|mr| super::update::copy_mr_link(mr));
-            let id = state.linked_mrs(&key).get(cursor).map(|mr| mr.id.clone());
+        Some(Submenu::Mrs { cursor, action }) => {
+            let Some(id) = state.linked_mrs(&key).get(cursor).map(|mr| mr.id.clone()) else {
+                state.modal = None;
+                return vec![];
+            };
             state.modal = None;
-            match (copied, id) {
-                (Some(cmd), _) => vec![cmd],
-                (None, Some(id)) => super::update::show_mr(state, &key, id),
-                (None, None) => vec![],
+            match action {
+                MrAction::Open => super::update::show_mr(state, &key, id),
+                MrAction::CopyLink => state
+                    .gitlab
+                    .get(&id)
+                    .map(|mr| vec![super::update::copy_mr_link(mr)])
+                    .unwrap_or_default(),
+                MrAction::AssignToMe => super::update::assign_mr_to_me(state, &id),
             }
         }
         Some(Submenu::Move { cursor }) => {

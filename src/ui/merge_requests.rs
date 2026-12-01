@@ -204,6 +204,10 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
     }
     if !mr.partial {
         lines.push(fact("Author", mr.author.name.clone()));
+        if !mr.assignees.is_empty() {
+            let names: Vec<&str> = mr.assignees.iter().map(|a| a.name.as_str()).collect();
+            lines.push(fact("Assigned", names.join(", ")));
+        }
         if !mr.reviewers.is_empty() {
             let names: Vec<&str> = mr.reviewers.iter().map(|r| r.name.as_str()).collect();
             lines.push(fact("Reviewers", names.join(", ")));

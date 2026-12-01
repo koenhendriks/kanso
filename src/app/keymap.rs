@@ -33,6 +33,8 @@ pub enum Action {
     CopyLink,
     /// The address of the ticket in view.
     CopyTicketLink,
+    /// Assign the merge request in view to me (GitLab).
+    AssignMrToMe,
     Menu,
     MoveMenu,
     /// `H` / `L`: the ticket to the previous / next board column.
@@ -107,6 +109,7 @@ impl Action {
         ("open_mr", Action::OpenMr),
         ("copy_link", Action::CopyLink),
         ("copy_ticket_link", Action::CopyTicketLink),
+        ("assign_mr_to_me", Action::AssignMrToMe),
         ("menu", Action::Menu),
         ("move_menu", Action::MoveMenu),
         ("step_left", Action::StepLeft),
@@ -368,6 +371,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('Y') => Some(CopyTicketLink),
             KeyCode::Char('O') => Some(OpenMr),
+            KeyCode::Char('A') => Some(AssignMrToMe),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
@@ -395,6 +399,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('\\') => Some(GoToTicket),
             KeyCode::Char('O') => Some(OpenMr),
+            KeyCode::Char('A') => Some(AssignMrToMe),
             KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('Y') => Some(CopyTicketLink),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
@@ -443,6 +448,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('Y') => Some(CopyTicketLink),
+            KeyCode::Char('A') => Some(AssignMrToMe),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
             KeyCode::Esc => Some(Back),
@@ -476,6 +482,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('w') => Some(Worktree),
         KeyCode::Char('o') => Some(OpenInBrowser),
         KeyCode::Char('O') => Some(OpenMr),
+        KeyCode::Char('A') => Some(AssignMrToMe),
         KeyCode::Char('s') => Some(Sessions),
         _ => None,
     };

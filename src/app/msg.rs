@@ -61,6 +61,11 @@ pub enum Msg {
         key: IssueKey,
         result: Result<(), String>,
     },
+    /// A merge request was assigned to me (or the write failed).
+    MrAssigned {
+        id: MrId,
+        result: Result<(), String>,
+    },
     /// The move into `sprint`, then the assignment when one was asked for.
     TakenIntoSprint {
         key: IssueKey,

@@ -373,6 +373,26 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             vec![]
         }
+        Msg::MrAssigned { id, result } => {
+            state.dirty = true;
+            let what = id.short().to_owned();
+            match result {
+                Ok(()) => state.notice = Some(Notice::info(format!("{what} is assigned to you"))),
+                Err(error) => {
+                    // The optimistic assignee (added in `act`) was wrong; drop
+                    // it, and the next sync has the truth anyway.
+                    if let Some(me) = state.gitlab.me.as_ref().map(|me| me.username.clone()) {
+                        for mr in state.gitlab.all_mut(&id) {
+                            mr.assignees.retain(|a| a.username != me);
+                        }
+                    }
+                    state.notice = Some(Notice::error(format!(
+                        "Could not assign {what} to you: {error}"
+                    )));
+                }
+            }
+            vec![]
+        }
         Msg::TakenIntoSprint {
             key,
             sprint,
@@ -508,6 +528,16 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if action == Action::CopyLink && state.focus() != Focus::Dashboard {
         return match state.mr_in_view() {
             Some(mr) => vec![copy_mr_link(mr)],
+            None => {
+                state.notice = Some(Notice::info("No merge request here"));
+                vec![]
+            }
+        };
+    }
+    if action == Action::AssignMrToMe {
+        let id = state.mr_in_view().map(|mr| mr.id.clone());
+        return match id {
+            Some(id) => assign_mr_to_me(state, &id),
             None => {
                 state.notice = Some(Notice::info("No merge request here"));
                 vec![]
@@ -764,6 +794,41 @@ fn open_mr_in_view(state: &mut State) -> Vec<Cmd> {
 }
 
 /// `y`: the merge request's title, linking to it.
+/// `A`: assign the merge request `id` to me. Adds me to its assignees at
+/// once (every list that holds it), so the change shows before the write
+/// answers; `Msg::MrAssigned` undoes that on failure.
+pub(super) fn assign_mr_to_me(state: &mut State, id: &MrId) -> Vec<Cmd> {
+    let Some(assignee) = state.gitlab.me_id else {
+        state.notice = Some(Notice::info(
+            "Who you are on GitLab is not known yet; try again after the next sync",
+        ));
+        return vec![];
+    };
+    let Some(me) = state.gitlab.me.clone() else {
+        return vec![];
+    };
+    let Some((project, iid)) = state.gitlab.get(id).map(|mr| (mr.project.clone(), mr.iid)) else {
+        return vec![];
+    };
+    if state
+        .gitlab
+        .get(id)
+        .is_some_and(|mr| mr.assigned_to(&me.username))
+    {
+        state.notice = Some(Notice::info(format!("{} is already yours", id.short())));
+        return vec![];
+    }
+    for mr in state.gitlab.all_mut(id) {
+        mr.assignees.push(me.clone());
+    }
+    vec![Cmd::AssignMr {
+        id: id.clone(),
+        project,
+        iid,
+        assignee,
+    }]
+}
+
 pub(super) fn copy_mr_link(mr: &crate::domain::MergeRequest) -> Cmd {
     let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
     Cmd::CopyLink {
@@ -2657,6 +2722,7 @@ mod tests {
                     username: "me".into(),
                     name: "Me".into(),
                 },
+                me_id: Some(1),
                 mrs,
                 warnings: vec![],
             }),
@@ -4467,6 +4533,52 @@ mod tests {
             }
         );
         assert_eq!(shown[1].kind, palette::Kind::InView, "its ticket");
+    }
+
+    #[test]
+    fn capital_a_assigns_the_merge_request_in_view_to_me() {
+        use crate::domain::link::tests::mr;
+
+        use crate::domain::PipelineStatus;
+
+        let mut state = kan_board();
+        let mut export = mr(4, "KAN-1-export", "Export");
+        // A failed pipeline puts it on the dashboard too.
+        export.pipeline = Some(PipelineStatus::Failed);
+        update(&mut state, gitlab_snapshot(vec![export]));
+        let id = MrId::new("group/api", 4);
+
+        // In the Merge requests view: fires the write and shows me at once.
+        update(&mut state, alt('3'));
+        let cmds = update(&mut state, key('A'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::AssignMr { id: got, project, iid, assignee }]
+                if *got == id && project == "group/api" && *iid == 4 && *assignee == 1
+        ));
+        assert!(
+            state.gitlab.get(&id).unwrap().assigned_to("me"),
+            "added to the assignees before the write answers"
+        );
+
+        // Already mine: a notice, no second write.
+        assert!(update(&mut state, key('A')).is_empty());
+
+        // A failed write drops the optimistic assignee.
+        update(
+            &mut state,
+            Msg::MrAssigned {
+                id: id.clone(),
+                result: Err("boom".into()),
+            },
+        );
+        assert!(!state.gitlab.get(&id).unwrap().assigned_to("me"));
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+
+        // From the dashboard it works on the row's merge request too.
+        update(&mut state, alt('1'));
+        let cmds = update(&mut state, key('A'));
+        assert!(matches!(cmds.as_slice(), [Cmd::AssignMr { id: got, .. }] if *got == id));
     }
 
     #[test]

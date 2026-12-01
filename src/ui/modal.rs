@@ -5,7 +5,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
-use crate::app::state::{ActionMenu, LaunchProgress, Loadable, Modal, State, Submenu, TextField};
+use crate::app::state::{
+    ActionMenu, LaunchProgress, Loadable, Modal, MrAction, State, Submenu, TextField,
+};
 use crate::app::textarea::TextArea;
 use crate::claude::task::Task;
 
@@ -191,8 +193,18 @@ fn render_menu(frame: &mut Frame, state: &State, menu: &ActionMenu, anchor: Opti
     );
     let title = match submenu {
         Submenu::Move { .. } => " Move to ",
-        Submenu::Mrs { copy: false, .. } => " Merge requests ",
-        Submenu::Mrs { copy: true, .. } => " Copy link to ",
+        Submenu::Mrs {
+            action: MrAction::Open,
+            ..
+        } => " Merge requests ",
+        Submenu::Mrs {
+            action: MrAction::CopyLink,
+            ..
+        } => " Copy link to ",
+        Submenu::Mrs {
+            action: MrAction::AssignToMe,
+            ..
+        } => " Assign to me ",
     };
     frame.render_widget(Clear, sub);
     frame.render_widget(

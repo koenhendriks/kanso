@@ -14,6 +14,14 @@ impl MrId {
     pub fn new(project: &str, iid: u64) -> Self {
         Self(format!("{project}!{iid}"))
     }
+
+    /// `group/api!4` shown as `api!4`: the last path segment and the number.
+    pub fn short(&self) -> &str {
+        match self.0.rsplit_once('/') {
+            Some((_, short)) => short,
+            None => &self.0,
+        }
+    }
 }
 
 impl fmt::Display for MrId {
@@ -106,6 +114,8 @@ pub struct MergeRequest {
     pub merge_status: String,
     pub author: GitlabUser,
     pub reviewers: Vec<GitlabUser>,
+    #[serde(default)]
+    pub assignees: Vec<GitlabUser>,
     pub web_url: String,
     pub updated_at: Timestamp,
     #[serde(default)]
@@ -161,6 +171,7 @@ impl JiraMrRef {
                 name: String::new(),
             },
             reviewers: vec![],
+            assignees: vec![],
             web_url: self.url.clone(),
             updated_at: Timestamp::UNIX_EPOCH,
             merged_at: None,
@@ -175,6 +186,10 @@ impl JiraMrRef {
 impl MergeRequest {
     pub fn reference(&self) -> String {
         format!("!{}", self.iid)
+    }
+
+    pub fn assigned_to(&self, username: &str) -> bool {
+        self.assignees.iter().any(|a| a.username == username)
     }
 
     /// Approvals given and required, e.g. (1, 2). `None` when the project

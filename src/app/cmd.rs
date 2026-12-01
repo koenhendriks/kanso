@@ -126,6 +126,13 @@ pub enum Cmd {
         key: IssueKey,
         account_id: Option<String>,
     },
+    /// Assigns a merge request to me (`assignee` is my numeric GitLab id).
+    AssignMr {
+        id: MrId,
+        project: String,
+        iid: u64,
+        assignee: u64,
+    },
     /// Moves a ticket into a sprint, then assigns it to this account when
     /// `account_id` is given.
     TakeIntoSprint {
@@ -703,6 +710,25 @@ impl Executor {
                     };
                     let result = request.finish(result);
                     let _ = tx.send(Msg::Merged { limit, result });
+                });
+            }
+            Cmd::AssignMr {
+                id,
+                project,
+                iid,
+                assignee,
+            } => {
+                let (gitlab, tx) = (self.gitlab.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::write(format!("assign {project}!{iid} to me"));
+                    let result = match &gitlab {
+                        Some(client) => gitlab::assign(client, (&project, iid), &[assignee])
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err(NO_GITLAB.to_owned()),
+                    };
+                    let result = request.finish(result);
+                    let _ = tx.send(Msg::MrAssigned { id, result });
                 });
             }
             Cmd::Assign { key, account_id } => {

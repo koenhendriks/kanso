@@ -464,6 +464,7 @@ mod tests {
                         username: "me".into(),
                         name: "Me".into(),
                     },
+                    me_id: Some(1),
                     mrs: vec![red, green, asked],
                     warnings: vec![],
                 }),
@@ -612,6 +613,7 @@ mod tests {
                 username: "me".into(),
                 name: "Me".into(),
             },
+            me_id: Some(1),
             mrs: vec![export.clone(), review],
             warnings: vec![],
         });

@@ -257,6 +257,8 @@ pub enum Do {
     CopyLink,
     /// The link of its merge request (a ticket's first), as rich text.
     CopyMrLink,
+    /// Assign its merge request (an MR's own, a ticket's first) to me.
+    AssignMrToMe,
     /// The address of the ticket it belongs to.
     CopyTicketLink,
     CopyParentLink,
@@ -764,6 +766,10 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
         // On a ticket `y` copies the ticket's own link.
         let key = if is_ticket { "m" } else { "y" };
         list.push((Do::CopyMrLink, "Copy its merge request's link", key));
+        list.push((Do::AssignMrToMe, "Assign its merge request to me", "A"));
+    }
+    if is_mr {
+        list.push((Do::AssignMrToMe, "Assign to me", "A"));
     }
     list.extend(ignore);
     list
@@ -1286,12 +1292,13 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         });
         return cmds;
     }
-    if matches!(what, Do::OpenMr | Do::CopyMrLink) {
+    if matches!(what, Do::OpenMr | Do::CopyMrLink | Do::AssignMrToMe) {
         let Some(id) = mr_of(state, target) else {
             state.notice = Some(Notice::info("No merge request is linked to this"));
             return cmds;
         };
         cmds.extend(match (what, state.gitlab.get(&id)) {
+            (Do::AssignMrToMe, _) => update::assign_mr_to_me(state, &id),
             (Do::CopyMrLink, Some(mr)) => vec![update::copy_mr_link(mr)],
             _ => {
                 let ticket = state
@@ -1537,6 +1544,7 @@ mod tests {
                 username: "me".into(),
                 name: "Me".into(),
             },
+            me_id: Some(1),
             mrs: vec![mr(4, "KAN-1-export", "Export as CSV")],
             warnings: vec![],
         });
@@ -1640,6 +1648,7 @@ mod tests {
         ] {
             assert!(has(&state, &target, Do::GoToTicket), "{target:?}");
             assert!(has(&state, &target, Do::CopyTicketLink), "{target:?}");
+            assert!(has(&state, &target, Do::AssignMrToMe), "{target:?}");
             if !matches!(target, Target::Mr { .. }) {
                 assert!(has(&state, &target, Do::CopyMrLink), "{target:?}");
                 assert!(has(&state, &target, Do::OpenMr), "{target:?}");

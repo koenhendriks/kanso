@@ -60,6 +60,8 @@ pub enum MenuAction {
     CopyParentLink,
     /// Its merge request's title, linking to it, as rich text.
     CopyMrLink,
+    /// Assign its merge request to me (GitLab).
+    AssignMrToMe,
     Ignore,
     ClaudeSessions,
 }
@@ -78,12 +80,19 @@ pub enum Submenu {
     Move {
         cursor: usize,
     },
-    /// The ticket's merge requests, to open one or, with `copy`, to copy
-    /// its link.
+    /// The ticket's merge requests, to do `action` to the one picked.
     Mrs {
         cursor: usize,
-        copy: bool,
+        action: MrAction,
     },
+}
+
+/// What picking a merge request in the ticket menu's submenu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MrAction {
+    Open,
+    CopyLink,
+    AssignToMe,
 }
 
 /// The dropdown Enter opens on a ticket.
@@ -696,6 +705,8 @@ pub const TEAM_SECTION: &str = "Team, needs approval";
 pub struct GitlabState {
     pub enabled: bool,
     pub me: Option<GitlabUser>,
+    /// My numeric GitLab id, for assigning merge requests to myself.
+    pub me_id: Option<u64>,
     pub mrs: HashMap<MrId, MergeRequest>,
     /// Merge requests Jira links to tickets that GitLab has not provided
     /// (yet): state and URL only.
@@ -1197,6 +1208,17 @@ impl GitlabState {
             .or_else(|| self.merged.iter().find(|mr| mr.id == *id))
             .or_else(|| self.partial.get(id))
             .or_else(|| self.searched.get(id))
+    }
+
+    /// Every copy of a merge request across the lists that hold it, to
+    /// change all at once (an assignee set now, before the next sync).
+    pub fn all_mut(&mut self, id: &MrId) -> Vec<&mut MergeRequest> {
+        let mut out: Vec<&mut MergeRequest> = Vec::new();
+        out.extend(self.mrs.get_mut(id));
+        out.extend(self.merged.iter_mut().filter(|mr| mr.id == *id));
+        out.extend(self.partial.get_mut(id));
+        out.extend(self.searched.get_mut(id));
+        out
     }
 
     /// Ids Jira links that GitLab should fetch even when they are in a
@@ -1856,6 +1878,7 @@ impl State {
         let before = self.gitlab.selection();
         let gitlab = &mut self.gitlab;
         gitlab.me = Some(snapshot.me);
+        gitlab.me_id = snapshot.me_id;
         gitlab.warnings = snapshot.warnings;
         gitlab.mrs = snapshot
             .mrs

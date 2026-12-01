@@ -776,6 +776,7 @@ fn mr(iid: u64, branch: &str, title: &str, author: &str, now: Timestamp) -> Merg
         merge_status: "mergeable".into(),
         author: user(author),
         reviewers: vec![],
+        assignees: vec![],
         web_url: format!("https://gitlab.example.com/{PROJECT}/-/merge_requests/{iid}"),
         pipeline_id: Some(format!("{}", 90_000 + iid)),
         updated_at: now - (500 - iid as i64).minutes(),
@@ -869,8 +870,10 @@ fn gitlab(now: Timestamp) -> GitlabSnapshot {
     );
     lazy.review_requested = false;
 
+    export.assignees = vec![user(ME)];
     GitlabSnapshot {
         me: user(ME),
+        me_id: Some(1),
         mrs: vec![
             export,
             retry,

@@ -37,6 +37,8 @@ pub struct Mine {
 
 #[derive(Debug, Deserialize)]
 pub struct MineUser {
+    /// `gid://gitlab/User/123`.
+    pub id: String,
     pub username: String,
     pub name: String,
     #[serde(rename = "authoredMergeRequests", default)]
@@ -137,6 +139,8 @@ pub struct Mr {
     pub author: User,
     #[serde(default)]
     pub reviewers: Nodes<User>,
+    #[serde(default)]
+    pub assignees: Nodes<User>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -237,6 +241,8 @@ pub struct RestMr {
     pub author: Option<User>,
     #[serde(default)]
     pub reviewers: Vec<User>,
+    #[serde(default)]
+    pub assignees: Vec<User>,
     pub references: Option<References>,
 }
 
