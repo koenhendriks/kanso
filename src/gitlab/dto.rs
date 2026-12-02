@@ -206,8 +206,6 @@ pub struct NoteMeta {
 #[derive(Debug, Deserialize)]
 pub struct NoteAuthor {
     pub username: String,
-    #[serde(default)]
-    pub bot: bool,
 }
 
 #[derive(Debug, Deserialize)]

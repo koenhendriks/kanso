@@ -72,7 +72,7 @@ const NOTES: &str = r#"
 query Notes($path: ID!, $iid: String!) {
   project(fullPath: $path) {
     mergeRequest(iid: $iid) {
-      notes(last: 100) { nodes { system createdAt author { username bot } } }
+      notes(last: 100) { nodes { system createdAt author { username } } }
     }
   }
 }"#;
@@ -236,7 +236,7 @@ pub async fn fetch_snapshot(
     })
 }
 
-/// Whether someone (not a bot) commented on `mr` after my last note.
+/// Whether the author commented on `mr` after my last note.
 async fn answered_since_me(
     client: &GitlabClient,
     mr: &MergeRequest,
@@ -253,21 +253,23 @@ async fn answered_since_me(
         .and_then(|p| p.merge_request)
         .map(|mr| mr.notes.nodes)
         .unwrap_or_default();
-    Ok(answered(&notes, me))
+    Ok(answered(&notes, me, &mr.author.username))
 }
 
-fn answered(notes: &[dto::NoteMeta], me: &str) -> bool {
+/// The author answered my requested changes: a comment of theirs on the
+/// merge request after my last note. Another reviewer also commenting is not
+/// an answer to my feedback, and system notes and pushes do not count, so it
+/// stays on the author until they reply.
+fn answered(notes: &[dto::NoteMeta], me: &str, author: &str) -> bool {
     let at = |note: &dto::NoteMeta| -> Option<Timestamp> { note.created_at.as_ref()?.parse().ok() };
-    let by_me = |note: &dto::NoteMeta| note.author.as_ref().is_some_and(|a| a.username == me);
-    let Some(mine) = notes.iter().filter(|n| by_me(n)).filter_map(at).max() else {
+    let by =
+        |note: &dto::NoteMeta, who: &str| note.author.as_ref().is_some_and(|a| a.username == who);
+    let Some(mine) = notes.iter().filter(|n| by(n, me)).filter_map(at).max() else {
         return false;
     };
-    notes.iter().any(|note| {
-        !note.system
-            && !by_me(note)
-            && note.author.as_ref().is_some_and(|a| !a.bot)
-            && at(note).is_some_and(|t| t > mine)
-    })
+    notes
+        .iter()
+        .any(|note| !note.system && by(note, author) && at(note).is_some_and(|t| t > mine))
 }
 
 /// Approves `mr` or requests changes on it, as myself.
@@ -947,29 +949,37 @@ mod tests {
     }
 
     #[test]
-    fn changes_are_answered_by_a_person_commenting_after_my_last_note() {
-        let note = |system: bool, at: &str, who: &str, bot: bool| dto::NoteMeta {
+    fn changes_are_answered_only_when_the_author_replies_after_my_last_note() {
+        let note = |system: bool, at: &str, who: &str| dto::NoteMeta {
             system,
             created_at: Some(at.to_owned()),
             author: Some(dto::NoteAuthor {
                 username: who.to_owned(),
-                bot,
             }),
         };
-        // My thread, then my "requested changes" system note.
+        // My thread, then my "requested changes" system note. "ann" is the
+        // author, "rev" another reviewer.
         let mut notes = vec![
-            note(false, "2026-11-30T10:00:00Z", "me", false),
-            note(true, "2026-11-30T10:05:00Z", "me", false),
-            note(false, "2026-11-30T09:00:00Z", "ann", false),
-            note(true, "2026-11-30T11:00:00Z", "ann", false),
-            note(false, "2026-11-30T11:00:00Z", "ci-bot", true),
+            note(false, "2026-11-30T10:00:00Z", "me"),
+            note(true, "2026-11-30T10:05:00Z", "me"),
+            note(false, "2026-11-30T09:00:00Z", "ann"),
+            note(true, "2026-11-30T11:00:00Z", "ann"),
         ];
-        assert!(!answered(&notes, "me"), "older notes, pushes and bots");
-        notes.push(note(false, "2026-11-30T12:00:00Z", "ann", false));
-        assert!(answered(&notes, "me"));
-        notes.push(note(false, "2026-11-30T13:00:00Z", "me", false));
+        assert!(!answered(&notes, "me", "ann"), "older notes and pushes");
+
+        // Another reviewer commenting is not the author answering me.
+        notes.push(note(false, "2026-11-30T11:30:00Z", "rev"));
         assert!(
-            !answered(&notes, "me"),
+            !answered(&notes, "me", "ann"),
+            "another reviewer is not an answer"
+        );
+
+        notes.push(note(false, "2026-11-30T12:00:00Z", "ann"));
+        assert!(answered(&notes, "me", "ann"), "the author replied");
+
+        notes.push(note(false, "2026-11-30T13:00:00Z", "me"));
+        assert!(
+            !answered(&notes, "me", "ann"),
             "my reply hands it back to the author"
         );
     }

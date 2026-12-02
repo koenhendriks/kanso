@@ -174,8 +174,8 @@ pub enum MyReview {
     /// I requested changes and nobody answered since my last note: the
     /// author has the next move.
     ChangesRequested,
-    /// I requested changes and someone commented after my last note, so it
-    /// waits on me again. Re-requesting my review makes GitLab drop the
+    /// I requested changes and the author commented after my last note, so
+    /// it waits on me again. Re-requesting my review makes GitLab drop the
     /// requested changes altogether.
     ChangesAnswered,
 }
