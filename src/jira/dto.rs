@@ -109,6 +109,19 @@ pub struct IssueFields {
     pub updated: String,
     pub description: Option<serde_json::Value>,
     pub parent: Option<ParentRef>,
+    #[serde(default)]
+    pub attachment: Vec<Attachment>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attachment {
+    pub filename: String,
+    #[serde(default)]
+    pub mime_type: String,
+    /// A direct download URL on the Jira host, e.g.
+    /// `.../rest/api/3/attachment/content/<id>`.
+    pub content: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -286,4 +299,4 @@ pub struct CreatedIssue {
     pub key: String,
 }
 
-pub const ISSUE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description,parent";
+pub const ISSUE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description,parent,attachment";

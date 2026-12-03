@@ -155,6 +155,7 @@ fn board_view(
                     mrs: &mrs,
                     comments: state.comments.get(&issue.key).map(|(_, c)| c),
                     folds: state.ticket_folds,
+                    images: &state.ticket_images,
                 },
                 (open.scroll, open.pane),
                 true,
@@ -178,6 +179,7 @@ fn board_view(
                             mrs: &linked,
                             comments: None,
                             folds: state.ticket_folds,
+                            images: &state.ticket_images,
                         },
                         (0, crate::app::state::TicketPane::Ticket),
                         false,
@@ -999,6 +1001,26 @@ mod tests {
 
         state.gitlab.pane = MrPane::Image { index: 1 };
         assert_snapshot!("image_full_size", render(&state, 90, 10));
+    }
+
+    #[test]
+    fn ticket_description_images_are_rows_with_their_status() {
+        use crate::app::state::Loadable;
+
+        let mut state = state();
+        let key = crate::domain::IssueKey::from("KAN-1");
+        if let Some(issue) = state.issues.get_mut(&key) {
+            issue.description_md = "Adds a CSV export.\n\n![Dialog](https://x.test/content/1)\n\n![Result](https://x.test/content/2)".into();
+        }
+        state.open_detail(Some(key));
+        state
+            .ticket_images
+            .insert("https://x.test/content/1".into(), Loadable::Loading);
+        state.ticket_images.insert(
+            "https://x.test/content/2".into(),
+            Loadable::Failed("404 Not Found".into()),
+        );
+        assert_snapshot!(render(&state, 100, 20));
     }
 
     #[test]

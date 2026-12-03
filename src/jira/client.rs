@@ -101,6 +101,21 @@ impl JiraClient {
         &self.host
     }
 
+    /// The raw bytes behind an absolute attachment URL. Jira redirects the
+    /// content endpoint to signed media storage; reqwest follows it and drops
+    /// the credentials on the cross-host hop, which is what that storage wants.
+    pub async fn bytes(&self, url: &str) -> Result<Vec<u8>, JiraError> {
+        let response = self
+            .http
+            .get(url)
+            .basic_auth(&self.email, Some(self.token.expose_secret()))
+            .send()
+            .await
+            .map_err(JiraError::Network)?;
+        let response = Self::check(response, url).await?;
+        Ok(response.bytes().await.map_err(JiraError::Network)?.to_vec())
+    }
+
     async fn get<T: DeserializeOwned>(
         &self,
         path: &str,

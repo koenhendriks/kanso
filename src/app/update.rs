@@ -275,6 +275,17 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             );
             vec![]
         }
+        Msg::TicketImage { url, result } => {
+            state.dirty = true;
+            state.ticket_images.insert(
+                url,
+                match result {
+                    Ok(image) => Loadable::Ready(image),
+                    Err(error) => Loadable::Failed(error),
+                },
+            );
+            vec![]
+        }
         Msg::Issue { key, result } => {
             let loaded = result.is_ok();
             state.outside.insert(
@@ -810,7 +821,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 
         _ => {}
     }
-    vec![]
+    // Board navigation and the preview toggle land here; load the description's
+    // images for whatever ticket is now shown.
+    fetch_ticket_images(state)
 }
 
 /// Fetches review threads and failed jobs for the open merge requests of
@@ -818,7 +831,30 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
     let mut cmds = fetch_mr_details(state);
     cmds.extend(fetch_comments(state, true));
+    cmds.extend(fetch_ticket_images(state));
     cmds
+}
+
+/// Images in the shown ticket's description, fetched once each. Only when the
+/// detail or the board's preview is on screen, since that is where they show.
+fn fetch_ticket_images(state: &mut State) -> Vec<Cmd> {
+    if state.opened().is_none() && !state.preview {
+        return vec![];
+    }
+    let Some(issue) = state.selected_issue() else {
+        return vec![];
+    };
+    let urls: Vec<String> = crate::domain::markdown::images_in(&issue.description_md)
+        .into_iter()
+        .map(|image| image.src)
+        .filter(|src| src.starts_with("http") && !state.ticket_images.contains_key(src))
+        .collect();
+    urls.into_iter()
+        .map(|url| {
+            state.ticket_images.insert(url.clone(), Loadable::Loading);
+            Cmd::FetchTicketImage { url }
+        })
+        .collect()
 }
 
 /// The selected ticket's comments, unless already loaded for its current

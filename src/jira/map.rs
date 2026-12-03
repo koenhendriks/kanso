@@ -70,6 +70,16 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         summary: parent.fields.map(|f| f.summary).unwrap_or_default(),
         key: IssueKey(parent.key),
     });
+    // Images in the description reference an attachment by file name; the
+    // attachment list has the URL Kanso fetches it from.
+    let images = adf::Attachments::new(
+        fields
+            .attachment
+            .into_iter()
+            .filter(|a| a.mime_type.starts_with("image/"))
+            .map(|a| (a.filename, a.content))
+            .collect(),
+    );
 
     Issue {
         key: IssueKey(raw.key),
@@ -84,7 +94,7 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         description_md: fields
             .description
             .as_ref()
-            .map(adf::to_markdown)
+            .map(|doc| adf::to_markdown_with(doc, &images))
             .unwrap_or_default(),
         updated: parse_timestamp(&fields.updated).unwrap_or(Timestamp::UNIX_EPOCH),
         url,

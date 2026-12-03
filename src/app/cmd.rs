@@ -122,6 +122,10 @@ pub enum Cmd {
         project: String,
         src: String,
     },
+    /// An image attached to a ticket, by its Jira attachment URL.
+    FetchTicketImage {
+        url: String,
+    },
     /// Assigns the issue to this account, or unassigns it with `None`.
     Assign {
         key: IssueKey,
@@ -784,6 +788,17 @@ impl Executor {
                     };
                     let result = request.finish(result);
                     let _ = tx.send(Msg::Image { src, result });
+                });
+            }
+            Cmd::FetchTicketImage { url } => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::start(format!("ticket image {url}"));
+                    let result = jira::fetch_image(&jira, &url)
+                        .await
+                        .map(|image| crate::app::state::ImageData(Arc::new(image)));
+                    let result = request.finish(result);
+                    let _ = tx.send(Msg::TicketImage { url, result });
                 });
             }
             Cmd::FetchIssue(key) => {

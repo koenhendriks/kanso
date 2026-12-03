@@ -1449,6 +1449,9 @@ pub struct State {
     /// Per ticket: its `updated` time when the comments were fetched, and
     /// them. A new comment changes `updated`, which fetches them again.
     pub comments: HashMap<IssueKey, (Timestamp, Loadable<Comments>)>,
+    /// Images in ticket descriptions, by their attachment URL. Jira's, kept
+    /// apart from GitLab's in `GitlabState::images` since they fetch differently.
+    pub ticket_images: HashMap<String, Loadable<ImageData>>,
     /// Chats with Claude, by the key of their session.
     pub chats: HashMap<IssueKey, Chat>,
     pub pending_moves: HashMap<IssueKey, PendingMove>,
@@ -1511,6 +1514,7 @@ impl State {
             notice: None,
             transitions: HashMap::new(),
             comments: HashMap::new(),
+            ticket_images: HashMap::new(),
             chats: HashMap::new(),
             pending_moves: HashMap::new(),
             pending_assigns: HashMap::new(),

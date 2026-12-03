@@ -3,11 +3,35 @@
 //! Covers the nodes that show up in normal ticket descriptions. Unknown nodes
 //! fall back to rendering their children, so text is never silently dropped.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
+/// Resolves an attachment's filename to a URL Kanso can fetch it from, so an
+/// image in a description renders instead of reading `[attachment]`. A media
+/// node names its file in `alt`; the issue's attachment list has the URL.
+#[derive(Default)]
+pub struct Attachments(HashMap<String, String>);
+
+impl Attachments {
+    pub fn new(by_filename: HashMap<String, String>) -> Self {
+        Self(by_filename)
+    }
+
+    fn url(&self, filename: &str) -> Option<&str> {
+        self.0.get(filename).map(String::as_str)
+    }
+}
+
 pub fn to_markdown(doc: &Value) -> String {
+    to_markdown_with(doc, &Attachments::default())
+}
+
+/// Like [`to_markdown`], resolving media nodes to Markdown images against the
+/// issue's attachments. Without a match a media node stays a text placeholder.
+pub fn to_markdown_with(doc: &Value, atts: &Attachments) -> String {
     let mut out = String::new();
-    blocks(children(doc), &mut out, "");
+    blocks(children(doc), &mut out, "", atts);
     out.trim_end().to_owned()
 }
 
@@ -32,7 +56,7 @@ fn attr_str<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
 
 /// Renders block nodes separated by blank lines. `indent` prefixes every line
 /// after the first, which is how list item continuations stay inside the item.
-fn blocks(nodes: &[Value], out: &mut String, indent: &str) {
+fn blocks(nodes: &[Value], out: &mut String, indent: &str, atts: &Attachments) {
     for (i, node) in nodes.iter().enumerate() {
         if i > 0 {
             out.push('\n');
@@ -40,11 +64,11 @@ fn blocks(nodes: &[Value], out: &mut String, indent: &str) {
             out.push('\n');
             out.push_str(indent);
         }
-        block(node, out, indent);
+        block(node, out, indent, atts);
     }
 }
 
-fn block(node: &Value, out: &mut String, indent: &str) {
+fn block(node: &Value, out: &mut String, indent: &str, atts: &Attachments) {
     match node_type(node) {
         "paragraph" => inline_children(node, out, indent),
         "heading" => {
@@ -56,10 +80,10 @@ fn block(node: &Value, out: &mut String, indent: &str) {
             out.push(' ');
             inline_children(node, out, indent);
         }
-        "bulletList" => list(node, out, indent, None),
+        "bulletList" => list(node, out, indent, None, atts),
         "orderedList" => {
             let start = attr(node, "order").and_then(Value::as_u64).unwrap_or(1);
-            list(node, out, indent, Some(start));
+            list(node, out, indent, Some(start), atts);
         }
         "codeBlock" => {
             let lang = attr_str(node, "language").unwrap_or("");
@@ -71,7 +95,7 @@ fn block(node: &Value, out: &mut String, indent: &str) {
         }
         "blockquote" | "panel" => {
             let mut inner = String::new();
-            blocks(children(node), &mut inner, "");
+            blocks(children(node), &mut inner, "", atts);
             let quoted: Vec<String> = inner
                 .lines()
                 .map(|l| format!("> {l}").trim_end().to_owned())
@@ -79,11 +103,11 @@ fn block(node: &Value, out: &mut String, indent: &str) {
             push_lines(out, &quoted.join("\n"), indent);
         }
         "rule" => out.push_str("---"),
-        "table" => table(node, out, indent),
-        "mediaSingle" | "mediaGroup" => out.push_str("[attachment]"),
+        "table" => table(node, out, indent, atts),
+        "mediaSingle" | "mediaGroup" => media(node, out, atts),
         _ => {
             if children(node).iter().any(is_block) {
-                blocks(children(node), out, indent);
+                blocks(children(node), out, indent, atts);
             } else {
                 inline_children(node, out, indent);
             }
@@ -108,7 +132,7 @@ fn is_block(node: &Value) -> bool {
     )
 }
 
-fn list(node: &Value, out: &mut String, indent: &str, start: Option<u64>) {
+fn list(node: &Value, out: &mut String, indent: &str, start: Option<u64>, atts: &Attachments) {
     for (i, item) in children(node).iter().enumerate() {
         if i > 0 {
             out.push('\n');
@@ -125,12 +149,31 @@ fn list(node: &Value, out: &mut String, indent: &str, start: Option<u64>) {
                 out.push('\n');
                 out.push_str(&child_indent);
             }
-            block(child, out, &child_indent);
+            block(child, out, &child_indent, atts);
         }
     }
 }
 
-fn table(node: &Value, out: &mut String, indent: &str) {
+/// A `mediaSingle`/`mediaGroup` as one Markdown image per media child, each on
+/// its own line so the renderer places it. A node names its file in `alt`;
+/// matched to an attachment it becomes `![alt](url)`, else a text placeholder.
+fn media(node: &Value, out: &mut String, atts: &Attachments) {
+    let items: Vec<String> = children(node)
+        .iter()
+        .filter(|child| node_type(child) == "media")
+        .map(|child| {
+            let alt = attr_str(child, "alt").unwrap_or("").trim();
+            match atts.url(alt) {
+                Some(url) => format!("![{alt}]({url})"),
+                None if alt.is_empty() => "[attachment]".to_owned(),
+                None => format!("[{alt}]"),
+            }
+        })
+        .collect();
+    out.push_str(&items.join("\n"));
+}
+
+fn table(node: &Value, out: &mut String, indent: &str, atts: &Attachments) {
     let rows: Vec<Vec<String>> = children(node)
         .iter()
         .map(|row| {
@@ -138,7 +181,7 @@ fn table(node: &Value, out: &mut String, indent: &str) {
                 .iter()
                 .map(|cell| {
                     let mut text = String::new();
-                    blocks(children(cell), &mut text, "");
+                    blocks(children(cell), &mut text, "", atts);
                     text.replace('\n', " ").replace('|', "\\|")
                 })
                 .collect()
@@ -796,6 +839,33 @@ mod tests {
             to_markdown(&doc),
             "## Goal\n\nMake **exports** use `csv`, see [docs](https://x.test)"
         );
+    }
+
+    fn media_single(alt: &str) -> Value {
+        json!({
+            "type": "mediaSingle",
+            "content": [{"type": "media", "attrs": {"type": "file", "alt": alt}}],
+        })
+    }
+
+    #[test]
+    fn media_becomes_an_image_when_its_attachment_is_known() {
+        let doc = doc(vec![
+            para(vec![text("Before")]),
+            media_single("shot.png"),
+            media_single("missing.png"),
+        ]);
+        let atts = Attachments::new(
+            [("shot.png".to_owned(), "https://x.test/content/7".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(
+            to_markdown_with(&doc, &atts),
+            "Before\n\n![shot.png](https://x.test/content/7)\n\n[missing.png]"
+        );
+        // Without the attachment list the image is just named.
+        assert_eq!(to_markdown(&doc), "Before\n\n[shot.png]\n\n[missing.png]");
     }
 
     #[test]

@@ -23,6 +23,34 @@ pub struct JiraSnapshot {
     pub mr_links: HashMap<IssueKey, Vec<JiraMrRef>>,
 }
 
+/// Huge screenshots are scaled down before they reach the terminal renderer.
+const IMAGE_MAX_SIDE: u32 = 2400;
+
+/// An image attached to a ticket, decoded and scaled down when huge. `url` is
+/// the attachment's content URL (`Attachment.content`), fetched with the
+/// client's credentials.
+pub async fn fetch_image(client: &JiraClient, url: &str) -> Result<image::DynamicImage, String> {
+    let bytes = client.bytes(url).await.map_err(|err| err.to_string())?;
+    // A sign-in page answers with 200 too, so the bytes decide.
+    tokio::task::spawn_blocking(move || {
+        image::load_from_memory(&bytes)
+            .map(|image| {
+                if image.width().max(image.height()) > IMAGE_MAX_SIDE {
+                    image.resize(
+                        IMAGE_MAX_SIDE,
+                        IMAGE_MAX_SIDE,
+                        image::imageops::FilterType::Triangle,
+                    )
+                } else {
+                    image
+                }
+            })
+            .map_err(|err| format!("not an image Jira served ({err})"))
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
 pub fn board_jql(filter_id: &str, config: &JiraConfig, sprint: Option<u64>) -> String {
     let mut clauses = vec![format!("filter = {filter_id}")];
     if let Some(id) = sprint {

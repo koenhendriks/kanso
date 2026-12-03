@@ -54,6 +54,11 @@ pub enum Msg {
         src: String,
         result: Result<crate::app::state::ImageData, String>,
     },
+    /// An image attached to a ticket, by its Jira attachment URL.
+    TicketImage {
+        url: String,
+        result: Result<crate::app::state::ImageData, String>,
+    },
     JobLog {
         job_id: u64,
         result: Result<Vec<String>, String>,

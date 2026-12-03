@@ -1,20 +1,31 @@
+use std::collections::HashMap;
 use std::ops::Range;
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Rect, Size};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{mr, theme, thread};
+use super::merge_requests::{INLINE_IMAGE_ROWS, image_line};
+use super::{images, mr, theme, thread};
 use crate::app::state::{
-    DetailState, GitlabState, ItemView, Loadable, ReviewItem, TicketFolds, TicketPane, TicketRow,
-    TicketSection,
+    DetailState, GitlabState, ImageData, ItemView, Loadable, ReviewItem, TicketFolds, TicketPane,
+    TicketRow, TicketSection,
 };
 use crate::domain::{Comments, Issue, MergeRequest, MrState};
 
 /// A ticket's merge request with its review detail, when loaded.
 pub type LinkedMr<'a> = (&'a MergeRequest, Option<&'a DetailState>);
+
+/// A description image waiting to be drawn over the blank rows kept for it,
+/// `line` rows into the laid-out detail.
+struct Placed {
+    line: usize,
+    key: String,
+    image: ImageData,
+    size: Size,
+}
 
 /// What the detail shows of one ticket.
 pub struct Ticket<'a> {
@@ -23,6 +34,8 @@ pub struct Ticket<'a> {
     /// `None` where they are not loaded, as in the board's preview.
     pub comments: Option<&'a Loadable<Comments>>,
     pub folds: TicketFolds,
+    /// Description images, by their attachment URL (`State::ticket_images`).
+    pub images: &'a HashMap<String, Loadable<ImageData>>,
 }
 
 /// `focused` is the full detail view (with `pane` for thread navigation);
@@ -40,6 +53,7 @@ pub fn render(
         mrs,
         comments,
         folds,
+        images,
     } = ticket;
     let pane = if focused { pane } else { TicketPane::Ticket };
     let items = open_items(mrs);
@@ -151,6 +165,7 @@ pub fn render(
     // requests view; wrapped rows stay inside it.
     let indented = inner.width.saturating_sub(2);
     let mut picked = None;
+    let mut placed: Vec<Placed> = Vec::new();
     let header = |lines: &mut Vec<Line<'static>>,
                   picked: &mut Option<Range<usize>>,
                   section,
@@ -200,11 +215,34 @@ pub fn render(
         if issue.description_md.trim().is_empty() {
             lines.push(Line::styled("  No description.", theme::muted()));
         } else {
-            lines.extend(thread::wrap_indented(
-                thread::markdown(&issue.description_md, indented),
-                inner.width,
-                "  ",
-            ));
+            for part in thread::markdown_parts(&issue.description_md, indented) {
+                match part {
+                    thread::Part::Lines(text) => {
+                        lines.extend(thread::wrap_indented(text, inner.width, "  "));
+                    }
+                    thread::Part::Image(image) => {
+                        let loaded = images.get(&image.src);
+                        let size = match loaded {
+                            Some(Loadable::Ready(data)) => {
+                                images::inline_size(&data.0, Size::new(indented, INLINE_IMAGE_ROWS))
+                            }
+                            _ => None,
+                        };
+                        lines.push(image_line(&image.label(), loaded, false, spinner));
+                        if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
+                            placed.push(Placed {
+                                line: lines.len(),
+                                key: image.src.clone(),
+                                image: data.clone(),
+                                size,
+                            });
+                            // Its rows, and one to keep what follows off the image.
+                            let rows = usize::from(size.height);
+                            lines.extend((0..=rows).map(|_| Line::default()));
+                        }
+                    }
+                }
+            }
         }
     }
     if let Some(comments) = comments {
@@ -226,6 +264,12 @@ pub fn render(
 
     // While picking a thread, follow the selection instead of the scroll.
     let scroll = picked.map_or(scroll, |range| thread::scroll_to(&lines, range, inner));
+    // Where each image sits once the text is wrapped, read before the lines
+    // are handed to the Paragraph.
+    let rows_above: Vec<u16> = placed
+        .iter()
+        .map(|p| thread::wrapped_rows(&lines[..p.line], inner.width))
+        .collect();
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -233,6 +277,17 @@ pub fn render(
             .block(block),
         area,
     );
+    for (p, above) in placed.iter().zip(rows_above) {
+        let top = i32::from(above) - i32::from(scroll);
+        images::render_inline(
+            frame,
+            inner,
+            &p.key,
+            &p.image.0,
+            p.size,
+            (2, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
+        );
+    }
 }
 
 /// The ticket's latest comments as a conversation, newest at the bottom,

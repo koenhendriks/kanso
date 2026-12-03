@@ -334,7 +334,12 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                                 let rows = size.map_or(0, |s| usize::from(s.height));
                                 let start = lines.len();
                                 let selected = is_cursor(start, start + 1 + rows);
-                                lines.push(image_line(&image.label(), loaded, selected, state));
+                                lines.push(image_line(
+                                    &image.label(),
+                                    loaded,
+                                    selected,
+                                    state.spinner,
+                                ));
                                 if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
                                     placed.push(Placed {
                                         line: lines.len(),
@@ -523,7 +528,7 @@ pub fn render_image(frame: &mut Frame, area: Rect, state: &State, index: usize) 
 }
 
 /// Rows a description image takes in the side panel at most.
-const INLINE_IMAGE_ROWS: u16 = 14;
+pub(super) const INLINE_IMAGE_ROWS: u16 = 14;
 
 /// An image waiting to be drawn over the blank lines from `line` on.
 struct Placed {
@@ -534,11 +539,11 @@ struct Placed {
 }
 
 /// The selectable caption above an image: its name, or how loading went.
-fn image_line(
+pub(super) fn image_line(
     label: &str,
     loaded: Option<&Loadable<ImageData>>,
     selected: bool,
-    state: &State,
+    spinner: usize,
 ) -> Line<'static> {
     let current = theme::current();
     let (marker, style) = if selected {
@@ -558,7 +563,7 @@ fn image_line(
     ];
     match loaded {
         None | Some(Loadable::Loading) => spans.push(Span::styled(
-            format!("  {} loading", SPINNER[state.spinner % SPINNER.len()]),
+            format!("  {} loading", SPINNER[spinner % SPINNER.len()]),
             theme::muted(),
         )),
         Some(Loadable::Failed(error)) => spans.push(Span::styled(
