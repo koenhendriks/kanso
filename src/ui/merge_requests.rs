@@ -383,11 +383,13 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                                     "",
                                 )
                             };
+                            let replies = reply_lines(thread, inner_width);
                             let start = lines.len();
-                            let end = start + head(false).len() + body.len();
+                            let end = start + head(false).len() + body.len() + replies.len();
                             let selected = is_cursor(start, end);
                             lines.extend(head(selected));
                             lines.extend(body);
+                            lines.extend(replies);
                         }
                     }
 
@@ -620,12 +622,62 @@ fn thread_line(thread: &ReviewThread, selected: bool) -> Line<'static> {
     if let Some(location) = &thread.location {
         spans.push(Span::styled(format!("  {location}"), theme::muted()));
     }
-    match thread.replies.len() {
-        0 => {}
-        1 => spans.push(Span::styled("  · 1 reply", theme::muted())),
-        n => spans.push(Span::styled(format!("  · {n} replies"), theme::muted())),
+    let count = thread.replies.len();
+    if count > 0 {
+        let word = if count == 1 { "reply" } else { "replies" };
+        let names = reply_names(thread);
+        let text = if names.is_empty() {
+            format!("  · {count} {word}")
+        } else {
+            format!("  · {count} {word}; {names}")
+        };
+        spans.push(Span::styled(text, theme::muted()));
     }
     Line::from(spans)
+}
+
+/// Who replied, by first name, the first three without repeats; a fourth
+/// becomes an ellipsis.
+fn reply_names(thread: &ReviewThread) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for note in &thread.replies {
+        let first = note
+            .author
+            .split_whitespace()
+            .next()
+            .unwrap_or(&note.author);
+        if !first.is_empty() && !names.contains(&first) {
+            names.push(first);
+        }
+    }
+    let mut shown = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    if names.len() > 3 {
+        shown.push_str(", …");
+    }
+    shown
+}
+
+/// Each reply under a thread's first message, indented behind a line.
+fn reply_lines(thread: &ReviewThread, width: u16) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    for note in &thread.replies {
+        let mut block = vec![Line::styled(note.author.clone(), theme::bold())];
+        block.extend(
+            note.body
+                .lines()
+                .take(6)
+                .map(|l| Line::raw(crate::domain::markdown::name_images(l))),
+        );
+        let mut wrapped = thread::wrap_indented(block, width, "    │ ");
+        // The line down the left that marks the reply is dimmed; the text is not.
+        for line in &mut wrapped {
+            if let Some(bar) = line.spans.first_mut() {
+                bar.style = theme::muted();
+            }
+        }
+        out.append(&mut wrapped);
+    }
+    out
 }
 
 fn job_line(job: &FailedJob, selected: bool) -> Line<'static> {
