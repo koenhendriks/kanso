@@ -18,10 +18,12 @@ const OUTER_TMUX: &str = "KANSO_OUTER_TMUX";
 
 /// Read when the server starts: no status line and no prefix key, so the
 /// session looks and behaves like Kanso in a plain terminal. A Kanso that
-/// fails stays on screen, its error readable, until the next start. Mouse
-/// and extended keys are forwarded so the embedded Claude gets the wheel
-/// and tells Shift+Enter (a new line) from Enter; the kitty (`csi-u`) form
-/// is the one crossterm parses.
+/// fails stays on screen, its error readable, until the next start. Extended
+/// keys are forwarded so the embedded Claude tells Shift+Enter (a new line)
+/// from Enter; the kitty (`csi-u`) form is the one crossterm parses. Mouse
+/// reporting starts off and is turned on (`set_mouse`) only while a Claude
+/// session has the keys, so elsewhere the terminal keeps its own selection
+/// and link clicking.
 const CONFIG: &str = "\
 set -g status off
 set -g prefix None
@@ -29,7 +31,7 @@ set -g prefix2 None
 unbind-key -a
 unbind-key -a -T root
 set -g escape-time 0
-set -g mouse on
+set -g mouse off
 set -g focus-events on
 set -g set-clipboard on
 set -g allow-passthrough on
@@ -106,6 +108,26 @@ pub fn enter(config_file: &Path) -> std::io::Result<()> {
         .env_remove("TMUX")
         .exec();
     Err(error)
+}
+
+/// Turns mouse reporting on or off in Kanso's own tmux server, to match the
+/// terminal: on while the embedded Claude session has the keys (so the wheel
+/// forwards to it), off everywhere else (so the terminal's own selection and
+/// link clicking keep working). A no-op when Kanso runs without its session.
+pub fn set_mouse(on: bool) {
+    if !inside() {
+        return;
+    }
+    let value = if on { "on" } else { "off" };
+    let result = tmux()
+        .args(["set", "-g", "mouse", value])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Err(err) = result {
+        tracing::debug!(%err, "could not toggle mouse in Kanso's tmux session");
+    }
 }
 
 /// Ctrl-z: the terminal goes back to the shell, Kanso keeps running.

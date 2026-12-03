@@ -18,6 +18,8 @@ static DETACHED: AtomicBool = AtomicBool::new(false);
 /// Whether the kitty keyboard protocol was turned on, so it is turned off
 /// again exactly once on the matching restore.
 static ENHANCED_KEYS: AtomicBool = AtomicBool::new(false);
+/// Whether mouse reporting is on, so `set_mouse` toggles it only on a change.
+static MOUSE: AtomicBool = AtomicBool::new(false);
 
 /// Restores the terminal when dropped, so an early `?` return out of the app
 /// loop cannot leave the shell in raw mode.
@@ -40,13 +42,10 @@ pub fn init() -> io::Result<(DefaultTerminal, Guard)> {
 pub fn enter() -> io::Result<()> {
     enable_raw_mode()?;
     ACTIVE.store(true, Ordering::SeqCst);
-    execute!(
-        stdout(),
-        EnterAlternateScreen,
-        EnableBracketedPaste,
-        EnableMouseCapture,
-        Hide
-    )?;
+    execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste, Hide)?;
+    // The mouse is captured only while a Claude session has the keys (see
+    // `set_mouse`), so everywhere else the terminal keeps its own text
+    // selection and link clicking.
     // The kitty keyboard protocol, so modified keys the legacy encoding
     // cannot tell apart arrive whole: Shift+Enter (a newline in Claude)
     // apart from Enter above all. Terminals without it ignore the request;
@@ -63,10 +62,25 @@ pub fn enter() -> io::Result<()> {
 }
 
 /// Safe to call any number of times, from any path (panic hook, Drop, signals).
+/// Turns mouse reporting on or off: on while the embedded Claude session has
+/// the keys, so its wheel scrolls; off everywhere else, so the terminal's own
+/// selection and link clicking keep working. Tracked so it is toggled once.
+pub fn set_mouse(on: bool) {
+    if MOUSE.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    let _ = if on {
+        execute!(stdout(), EnableMouseCapture)
+    } else {
+        execute!(stdout(), DisableMouseCapture)
+    };
+}
+
 pub fn restore() -> io::Result<()> {
     if !ACTIVE.swap(false, Ordering::SeqCst) {
         return Ok(());
     }
+    MOUSE.store(false, Ordering::SeqCst);
     if ENHANCED_KEYS.swap(false, Ordering::SeqCst) {
         let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
     }

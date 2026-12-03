@@ -220,6 +220,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     let mut spinner = tokio::time::interval(SPINNER_TICK);
     let mut next_draw = Instant::now();
     let mut suspend_asked = false;
+    let mut mouse_on = false;
 
     // Every exit, errors included, goes through tui::shutdown below.
     let result: Result<()> = async {
@@ -229,6 +230,21 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
                 // The terminal was the shell's meanwhile.
                 ui::images::forget();
                 state.dirty = true;
+                // `restore` turned mouse reporting off; re-enable it below if
+                // the Claude session still has the keys.
+                mouse_on = false;
+            }
+            // Capture the mouse only while the embedded Claude session has the
+            // keys, so its wheel scrolls; off everywhere else, so the terminal
+            // keeps its own text selection and link clicking.
+            let want = matches!(
+                state.focus(),
+                state::Focus::Claude(state::ClaudeFocus::Session)
+            );
+            if want != mouse_on {
+                tui::set_mouse(want);
+                crate::singleton::set_mouse(want);
+                mouse_on = want;
             }
             if state.dirty && Instant::now() >= next_draw {
                 let mut drawn = ui::Drawn::default();
