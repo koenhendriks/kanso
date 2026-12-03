@@ -2060,8 +2060,30 @@ impl State {
         }
     }
 
+    /// Running Claude sessions Kanso started, split into those working and
+    /// those waiting for me (a turn that ended). Drives the Claude tab's
+    /// count and its spinner. Sessions Kanso did not start are left out:
+    /// their activity is not read.
+    pub fn claude_counts(&self) -> (usize, usize) {
+        use crate::claude::transcript::Activity;
+        let mut working = 0;
+        let mut waiting = 0;
+        for session in self.sessions.iter() {
+            if session.finished_at.is_some() || !self.session_running(session) {
+                continue;
+            }
+            match self.claude.get(&session.session_id) {
+                Some(Activity::Waiting { .. }) => waiting += 1,
+                // Working, or no transcript read yet (freshly started).
+                _ => working += 1,
+            }
+        }
+        (working, waiting)
+    }
+
     pub fn animating(&self) -> bool {
-        self.gitlab.sync.in_flight
+        self.claude_counts().0 > 0
+            || self.gitlab.sync.in_flight
             || self.gitlab.merged_loading
             || self.sync.in_flight
             || self

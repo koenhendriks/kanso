@@ -10,6 +10,9 @@ use crate::app::state::{State, View};
 /// The tabs plus the border line under them.
 pub const HEIGHT: u16 = 2;
 
+/// Frames for the Claude tab's "working" spinner.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let block = Block::new()
         .borders(Borders::BOTTOM)
@@ -42,6 +45,28 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     );
 }
 
+/// The live count beside the Claude tab: a braille spinner with how many
+/// sessions are working, and a dot with how many wait for me. Empty when no
+/// session Kanso started is running.
+fn claude_badge(state: &State) -> Vec<Span<'static>> {
+    let (working, waiting) = state.claude_counts();
+    let mut spans = Vec::new();
+    if working > 0 {
+        let frame = SPINNER[state.spinner % SPINNER.len()];
+        spans.push(Span::styled(
+            format!(" {frame} {working}"),
+            theme::bold().fg(theme::accent()),
+        ));
+    }
+    if waiting > 0 {
+        spans.push(Span::styled(
+            format!(" ● {waiting}"),
+            Style::new().fg(theme::current().green),
+        ));
+    }
+    spans
+}
+
 fn tabs(state: &State, compact: bool) -> Line<'static> {
     let mut spans = vec![
         Span::styled(
@@ -65,9 +90,15 @@ fn tabs(state: &State, compact: bool) -> Line<'static> {
         if active || !compact {
             spans.push(Span::styled(format!(" {} ", view.number()), number));
             spans.push(Span::styled(view.title(), title));
+            if view == View::Claude {
+                spans.extend(claude_badge(state));
+            }
             spans.push(Span::raw("  "));
         } else {
             spans.push(Span::styled(format!(" {}", view.number()), number));
+            if view == View::Claude {
+                spans.extend(claude_badge(state));
+            }
         }
     }
     if compact && spans.last().is_some_and(|s| s.content != "  ") {

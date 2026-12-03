@@ -860,6 +860,22 @@ mod tests {
     }
 
     #[test]
+    fn claude_counts_split_running_sessions_into_working_and_waiting() {
+        use crate::claude::transcript::Activity;
+        let now = Timestamp::now();
+        let mut state = state(now);
+        // Two sessions run (work, job); each works until its transcript says
+        // otherwise. Sessions that are not running do not count.
+        assert_eq!(state.claude_counts(), (2, 0));
+        state
+            .claude
+            .insert("work".into(), Activity::Waiting { since: Some(now) });
+        assert_eq!(state.claude_counts(), (1, 1), "one waits for me");
+        state.claude.insert("job".into(), Activity::Working);
+        assert_eq!(state.claude_counts(), (1, 1));
+    }
+
+    #[test]
     fn running_sessions_come_first_then_the_last_two_weeks() {
         let now = Timestamp::now();
         let state = state(now);
