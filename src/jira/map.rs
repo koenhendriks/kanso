@@ -70,16 +70,15 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         summary: parent.fields.map(|f| f.summary).unwrap_or_default(),
         key: IssueKey(parent.key),
     });
-    // Images in the description reference an attachment by file name; the
-    // attachment list has the URL Kanso fetches it from.
-    let images = adf::Attachments::new(
-        fields
-            .attachment
-            .into_iter()
-            .filter(|a| a.mime_type.starts_with("image/"))
-            .map(|a| (a.filename, a.content))
-            .collect(),
-    );
+    // Images in a description or comment reference an attachment by file name;
+    // the attachment list has the URL Kanso fetches it from.
+    let image_attachments: std::collections::HashMap<String, String> = fields
+        .attachment
+        .into_iter()
+        .filter(|a| a.mime_type.starts_with("image/"))
+        .map(|a| (a.filename, a.content))
+        .collect();
+    let images = adf::Attachments::new(image_attachments.clone());
 
     Issue {
         key: IssueKey(raw.key),
@@ -101,11 +100,14 @@ pub fn issue(raw: dto::Issue, rank: u32, host: &str) -> Issue {
         rank,
         sprint: None,
         parent,
+        image_attachments,
     }
 }
 
-/// Jira lists them newest first; Kanso shows them as a conversation.
-pub fn comments(page: dto::CommentPage) -> Comments {
+/// Jira lists them newest first; Kanso shows them as a conversation. `images`
+/// resolves the issue's attachments so a comment's images render like the
+/// description's.
+pub fn comments(page: dto::CommentPage, images: &adf::Attachments) -> Comments {
     let total = page.total.max(page.comments.len());
     let mut latest: Vec<Comment> = page
         .comments
@@ -115,7 +117,11 @@ pub fn comments(page: dto::CommentPage) -> Comments {
                 .author
                 .map_or_else(|| "Someone".to_owned(), |a| a.display_name),
             created: parse_timestamp(&raw.created),
-            body_md: raw.body.as_ref().map(adf::to_markdown).unwrap_or_default(),
+            body_md: raw
+                .body
+                .as_ref()
+                .map(|doc| adf::to_markdown_with(doc, images))
+                .unwrap_or_default(),
         })
         .collect();
     latest.reverse();
@@ -237,7 +243,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let comments = comments(page);
+        let comments = comments(page, &adf::Attachments::default());
         assert_eq!(comments.total, 7);
         let read: Vec<(&str, &str)> = comments
             .latest
@@ -245,6 +251,33 @@ mod tests {
             .map(|c| (c.author.as_str(), c.body_md.trim()))
             .collect();
         assert_eq!(read, [("Someone", "First"), ("Grace", "Second")]);
+    }
+
+    #[test]
+    fn comment_images_resolve_against_the_issue_attachments() {
+        let page: dto::CommentPage = serde_json::from_value(serde_json::json!({
+            "total": 1,
+            "comments": [{
+                "author": { "accountId": "2", "displayName": "Grace" },
+                "created": "2026-11-21T10:00:00.000+0000",
+                "body": { "type": "doc", "version": 1, "content": [
+                    { "type": "mediaSingle", "content": [
+                        { "type": "media", "attrs": { "type": "file", "alt": "shot.png" } }
+                    ]}
+                ]}
+            }]
+        }))
+        .unwrap();
+        let images = adf::Attachments::new(
+            [("shot.png".to_owned(), "https://x.test/content/9".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        let comments = comments(page, &images);
+        assert_eq!(
+            comments.latest[0].body_md,
+            "![shot.png](https://x.test/content/9)"
+        );
     }
 
     #[test]

@@ -16,8 +16,116 @@ use crate::app::state::{ImageData, Loadable};
 use crate::domain::markdown::{Chunk, ImageRef, split};
 use crate::domain::mr::ReviewThread;
 
-/// Rows an image in a thread takes at most.
-const IMAGE_ROWS: u16 = 16;
+/// Rows an image takes at most: more in a thread's own view than in the
+/// description, which shares the panel with the rest of the ticket.
+pub(super) const IMAGE_ROWS: u16 = 16;
+pub(super) const DESCRIPTION_IMAGE_ROWS: u16 = 14;
+
+/// An image waiting to be drawn over the blank rows kept for it, `line` rows
+/// into the laid-out panel and `col` columns in (its body's indent). Built by
+/// [`markdown_body`], drawn by [`draw_images`].
+pub(super) struct Placed {
+    line: usize,
+    col: i16,
+    key: String,
+    image: ImageData,
+    size: Size,
+}
+
+/// How a Markdown body is laid out in its box: the width inside the borders,
+/// the tallest an image may be, and the columns every row (and image) sits in.
+pub(super) struct BodyLayout<'a> {
+    pub inner_width: u16,
+    pub max_rows: u16,
+    pub indent: &'a str,
+}
+
+/// Appends `body` to `lines` as Markdown wrapped to `layout`, each image a
+/// caption row (see [`image_caption`]) with blank rows kept under it for the
+/// picture that [`draw_images`] then draws. `on_image(start, rows)` lets the
+/// caller mark the image's rows as a selectable target and say whether it is
+/// the selected one (which highlights the caption); callers without selection
+/// pass `|_, _| false`.
+pub(super) fn markdown_body(
+    body: &str,
+    layout: BodyLayout,
+    (images, spinner): (&HashMap<String, Loadable<ImageData>>, usize),
+    mut on_image: impl FnMut(usize, usize) -> bool,
+    lines: &mut Vec<Line<'static>>,
+    placed: &mut Vec<Placed>,
+) {
+    let BodyLayout {
+        inner_width,
+        max_rows,
+        indent,
+    } = layout;
+    let col = indent.chars().count() as u16;
+    let width = inner_width.saturating_sub(col);
+    for part in markdown_parts(body, width) {
+        match part {
+            Part::Lines(text) => lines.extend(wrap_indented(text, inner_width, indent)),
+            Part::Image(image) => {
+                let loaded = images.get(&image.src);
+                let size = match loaded {
+                    Some(Loadable::Ready(data)) => {
+                        super::images::inline_size(&data.0, Size::new(width, max_rows))
+                    }
+                    _ => None,
+                };
+                let rows = size.map_or(0, |s| usize::from(s.height));
+                let selected = on_image(lines.len(), rows);
+                lines.push(image_caption(
+                    indent,
+                    &image.label(),
+                    loaded,
+                    selected,
+                    spinner,
+                ));
+                if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
+                    placed.push(Placed {
+                        line: lines.len(),
+                        col: col as i16,
+                        key: image.src.clone(),
+                        image: data.clone(),
+                        size,
+                    });
+                    // Its rows, and one to keep what follows off the image.
+                    lines.extend((0..=rows).map(|_| Line::default()));
+                }
+            }
+        }
+    }
+}
+
+/// Where each placed image sits once the text is wrapped, read before the
+/// lines are handed to a `Paragraph` (which takes them by value).
+pub(super) fn rows_above(lines: &[Line], placed: &[Placed], width: u16) -> Vec<u16> {
+    placed
+        .iter()
+        .map(|p| wrapped_rows(&lines[..p.line], width))
+        .collect()
+}
+
+/// Draws each placed image over the rows kept for it, scrolled with the text.
+pub(super) fn draw_images(
+    frame: &mut Frame,
+    inner: Rect,
+    placed: &[Placed],
+    rows_above: &[u16],
+    scroll: u16,
+) {
+    for (p, above) in placed.iter().zip(rows_above) {
+        let top = i32::from(*above) - i32::from(scroll);
+        super::images::render_inline(
+            frame,
+            inner,
+            &p.key,
+            &p.image.0,
+            p.size,
+            (p.col, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
+        );
+    }
+}
 
 /// One thread with all its replies, scrollable, messages separated by a
 /// thin rule. Images are drawn where they are once fetched (see
@@ -31,8 +139,7 @@ pub fn render(
     let current = theme::current();
     let inner_width = area.width.saturating_sub(2);
     let mut lines = Vec::new();
-    // Each image goes over the blank lines from `line` on, once drawn.
-    let mut placed: Vec<(usize, String, ImageData, Size)> = Vec::new();
+    let mut placed = Vec::new();
     if let Some(location) = &thread.location {
         lines.push(Line::styled(location.clone(), theme::muted()));
         lines.push(Line::default());
@@ -64,28 +171,18 @@ pub fn render(
             ));
         }
         lines.push(Line::from(head));
-        // Indented under the author, and wrapped here so a line is a row,
-        // which is what placing the images needs.
-        let width = inner_width.saturating_sub(2);
-        for part in markdown_parts(body, width) {
-            match part {
-                Part::Lines(text) => lines.extend(wrap_indented(text, inner_width, "  ")),
-                Part::Image(image) => {
-                    let loaded = images.get(&image.src);
-                    lines.push(image_caption(&image, loaded, spinner));
-                    let size = match loaded {
-                        Some(Loadable::Ready(data)) => {
-                            super::images::inline_size(&data.0, Size::new(width, IMAGE_ROWS))
-                        }
-                        _ => None,
-                    };
-                    if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
-                        placed.push((lines.len(), image.src.clone(), data.clone(), size));
-                        lines.extend((0..=size.height).map(|_| Line::default()));
-                    }
-                }
-            }
-        }
+        markdown_body(
+            body,
+            BodyLayout {
+                inner_width,
+                max_rows: IMAGE_ROWS,
+                indent: "  ",
+            },
+            (images, spinner),
+            |_, _| false,
+            &mut lines,
+            &mut placed,
+        );
         lines.push(Line::default());
     }
 
@@ -101,10 +198,7 @@ pub fn render(
             .right_aligned(),
         );
     let inner = block.inner(area);
-    let rows_above: Vec<u16> = placed
-        .iter()
-        .map(|(line, ..)| wrapped_rows(&lines[..*line], inner.width))
-        .collect();
+    let rows_above = rows_above(&lines, &placed, inner.width);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -112,29 +206,34 @@ pub fn render(
             .block(block),
         area,
     );
-    for ((_, key, image, size), above) in placed.iter().zip(rows_above) {
-        let top = i32::from(above) - i32::from(scroll);
-        super::images::render_inline(
-            frame,
-            inner,
-            key,
-            &image.0,
-            *size,
-            (2, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
-        );
-    }
+    draw_images(frame, inner, &placed, &rows_above, scroll);
 }
 
-/// The line above an image in a thread: its name, or how fetching it went.
-fn image_caption(
-    image: &ImageRef,
+/// The caption row above an image: its name and how fetching it went, with a
+/// cursor marker and the key to open it full size when it is selected. `indent`
+/// aligns it with the body it sits in.
+pub(super) fn image_caption(
+    indent: &str,
+    label: &str,
     loaded: Option<&Loadable<ImageData>>,
+    selected: bool,
     spinner: usize,
 ) -> Line<'static> {
     let current = theme::current();
+    let (glyph, label_style) = if selected {
+        (
+            "▸ ",
+            Style::new()
+                .fg(current.on_accent)
+                .bg(current.accent)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        ("▣ ", theme::muted())
+    };
     let mut spans = vec![
-        Span::styled("  ▣ ", Style::new().fg(current.accent)),
-        Span::styled(image.label(), theme::muted()),
+        Span::styled(format!("{indent}{glyph}"), Style::new().fg(current.accent)),
+        Span::styled(label.to_owned(), label_style),
     ];
     match loaded {
         None | Some(Loadable::Loading) => spans.push(Span::styled(
@@ -145,6 +244,9 @@ fn image_caption(
             format!("  could not load: {error}"),
             Style::new().fg(current.red),
         )),
+        Some(Loadable::Ready(_)) if selected => {
+            spans.push(Span::styled("  ⏎ full size", theme::muted()));
+        }
         Some(Loadable::Ready(_)) => {}
     }
     Line::from(spans)

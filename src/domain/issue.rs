@@ -106,6 +106,11 @@ pub struct Issue {
     /// The epic or story it is a part of.
     #[serde(default)]
     pub parent: Option<Parent>,
+    /// Image attachments by file name, for resolving the images a comment's
+    /// Markdown references (the description's are already resolved into
+    /// `description_md`). Only images, since only they are shown.
+    #[serde(default)]
+    pub image_attachments: std::collections::HashMap<String, String>,
 }
 
 /// The latest comments on a ticket, oldest first, and how many it has.

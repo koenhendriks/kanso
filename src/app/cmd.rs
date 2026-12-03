@@ -113,9 +113,11 @@ pub enum Cmd {
     /// A ticket that is not on the board.
     FetchIssue(IssueKey),
     /// The latest comments of a ticket, for its detail, as of its `updated`.
+    /// `images` resolves the attachments a comment's Markdown references.
     FetchComments {
         key: IssueKey,
         updated: Timestamp,
+        images: HashMap<String, String>,
     },
     /// An image from a description of a merge request in `project`.
     FetchImage {
@@ -822,13 +824,18 @@ impl Executor {
                     });
                 });
             }
-            Cmd::FetchComments { key, updated } => {
+            Cmd::FetchComments {
+                key,
+                updated,
+                images,
+            } => {
                 let (jira, tx) = (self.jira.clone(), self.tx.clone());
                 tokio::spawn(async move {
+                    let images = crate::jira::adf::Attachments::new(images);
                     let request = Request::start(format!("comments of {key}"));
                     let result = request
                         .finish(jira.comments(&key.0, COMMENTS_SHOWN).await)
-                        .map(crate::jira::map::comments);
+                        .map(|page| crate::jira::map::comments(page, &images));
                     let _ = tx.send(Msg::Comments {
                         key,
                         updated,

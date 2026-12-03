@@ -220,7 +220,10 @@ async fn build_context(req: &Request, log: git::Log<'_>) -> String {
                         .comments(&issue.key.0, CONTEXT_COMMENTS_FETCHED)
                         .await
                     {
-                        Ok(page) => Some(crate::jira::map::comments(page)),
+                        Ok(page) => Some(crate::jira::map::comments(
+                            page,
+                            &crate::jira::adf::Attachments::default(),
+                        )),
                         Err(err) => {
                             tracing::warn!(key = %issue.key, %err, "starting Claude without the comments");
                             log(format!(

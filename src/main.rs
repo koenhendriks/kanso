@@ -152,7 +152,10 @@ async fn print_context(paths: &Paths, key: &str) -> Result<()> {
         }
     };
     let comments = match client.comments(&key.0, 10).await {
-        Ok(page) => Some(jira::map::comments(page)),
+        Ok(page) => Some(jira::map::comments(
+            page,
+            &jira::adf::Attachments::default(),
+        )),
         Err(err) => {
             tracing::warn!(%key, %err, "leaving out the comments");
             None

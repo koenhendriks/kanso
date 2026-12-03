@@ -73,6 +73,7 @@ pub(crate) mod tests {
             rank,
             sprint: None,
             parent: None,
+            image_attachments: std::collections::HashMap::new(),
         }
     }
 

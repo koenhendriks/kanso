@@ -1,12 +1,12 @@
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect, Size};
+use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, images, mr, sections, theme, thread};
 use crate::app::state::{
-    DetailState, ImageData, ItemView, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
+    DetailState, ItemView, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
 };
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{MergeRequest, MrState};
@@ -185,7 +185,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
     // Where each panel row starts and ends, in `lines`.
     let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
     // Images go on top of blank lines reserved for them, once the text is drawn.
-    let mut placed: Vec<Placed> = Vec::new();
+    let mut placed = Vec::new();
     let mut lines = vec![Line::styled(mr.title.clone(), theme::bold())];
     let mut badge = vec![Span::raw("")];
     badge.extend(mr::badge(mr));
@@ -298,9 +298,8 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                     here
                 };
                 let folds = state.gitlab.folds;
-                // Inside the borders; rows are wrapped here so they keep their indent.
+                // Inside the borders; markdown_body wraps rows to keep their indent.
                 let inner_width = area.width.saturating_sub(2);
-                let width = inner_width.saturating_sub(2);
 
                 let description = detail.description.trim();
                 if !description.is_empty() {
@@ -314,44 +313,19 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
                         selected,
                         current.accent,
                     ));
-                    for part in thread::markdown_parts(description, width)
-                        .into_iter()
-                        .filter(|_| !folded)
-                    {
-                        match part {
-                            thread::Part::Lines(text) => {
-                                lines.extend(thread::wrap_indented(text, inner_width, "  "));
-                            }
-                            thread::Part::Image(image) => {
-                                let loaded = state.gitlab.images.get(&image.src);
-                                let size = match loaded {
-                                    Some(Loadable::Ready(data)) => images::inline_size(
-                                        &data.0,
-                                        Size::new(width, INLINE_IMAGE_ROWS),
-                                    ),
-                                    _ => None,
-                                };
-                                let rows = size.map_or(0, |s| usize::from(s.height));
-                                let start = lines.len();
-                                let selected = is_cursor(start, start + 1 + rows);
-                                lines.push(image_line(
-                                    &image.label(),
-                                    loaded,
-                                    selected,
-                                    state.spinner,
-                                ));
-                                if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
-                                    placed.push(Placed {
-                                        line: lines.len(),
-                                        key: image.src.clone(),
-                                        image: data.clone(),
-                                        size,
-                                    });
-                                    // Its rows, and one to keep what follows off the image.
-                                    lines.extend((0..=rows).map(|_| Line::default()));
-                                }
-                            }
-                        }
+                    if !folded {
+                        thread::markdown_body(
+                            description,
+                            thread::BodyLayout {
+                                inner_width,
+                                max_rows: thread::DESCRIPTION_IMAGE_ROWS,
+                                indent: "  ",
+                            },
+                            (&state.gitlab.images, state.spinner),
+                            |start, rows| is_cursor(start, start + 1 + rows),
+                            &mut lines,
+                            &mut placed,
+                        );
                     }
                     lines.push(Line::default());
                 }
@@ -452,10 +426,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
     if cursor.is_some() {
         PANEL_ROOMS.set(rooms(&lines, &rows, inner));
     }
-    let rows_above: Vec<u16> = placed
-        .iter()
-        .map(|p| thread::wrapped_rows(&lines[..p.line], inner.width))
-        .collect();
+    let rows_above = thread::rows_above(&lines, &placed, inner.width);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
@@ -463,17 +434,7 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             .block(block),
         area,
     );
-    for (p, above) in placed.iter().zip(rows_above) {
-        let top = i32::from(above) - i32::from(scroll);
-        images::render_inline(
-            frame,
-            inner,
-            &p.key,
-            &p.image.0,
-            p.size,
-            (2, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
-        );
-    }
+    thread::draw_images(frame, inner, &placed, &rows_above, scroll);
 }
 
 /// One of the description's images over the whole view.
@@ -525,57 +486,6 @@ pub fn render_image(frame: &mut Frame, area: Rect, state: &State, index: usize) 
             ..inner
         },
     );
-}
-
-/// Rows a description image takes in the side panel at most.
-pub(super) const INLINE_IMAGE_ROWS: u16 = 14;
-
-/// An image waiting to be drawn over the blank lines from `line` on.
-struct Placed {
-    line: usize,
-    key: String,
-    image: ImageData,
-    size: Size,
-}
-
-/// The selectable caption above an image: its name, or how loading went.
-pub(super) fn image_line(
-    label: &str,
-    loaded: Option<&Loadable<ImageData>>,
-    selected: bool,
-    spinner: usize,
-) -> Line<'static> {
-    let current = theme::current();
-    let (marker, style) = if selected {
-        (
-            "  ▸ ",
-            Style::new()
-                .fg(current.on_accent)
-                .bg(current.accent)
-                .add_modifier(Modifier::BOLD),
-        )
-    } else {
-        ("  ▣ ", theme::muted())
-    };
-    let mut spans = vec![
-        Span::styled(marker, Style::new().fg(current.accent)),
-        Span::styled(label.to_owned(), style),
-    ];
-    match loaded {
-        None | Some(Loadable::Loading) => spans.push(Span::styled(
-            format!("  {} loading", SPINNER[spinner % SPINNER.len()]),
-            theme::muted(),
-        )),
-        Some(Loadable::Failed(error)) => spans.push(Span::styled(
-            format!("  could not load: {error}"),
-            Style::new().fg(current.red),
-        )),
-        Some(Loadable::Ready(_)) if selected => {
-            spans.push(Span::styled("  ⏎ full size", theme::muted()));
-        }
-        Some(Loadable::Ready(_)) => {}
-    }
-    Line::from(spans)
 }
 
 /// `▾ Open threads 3`: folded sections point right, unfolded ones down.

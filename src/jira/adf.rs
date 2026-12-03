@@ -23,6 +23,7 @@ impl Attachments {
     }
 }
 
+#[cfg(test)]
 pub fn to_markdown(doc: &Value) -> String {
     to_markdown_with(doc, &Attachments::default())
 }

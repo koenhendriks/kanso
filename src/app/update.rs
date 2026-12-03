@@ -317,6 +317,8 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         Err(error) => Loadable::Failed(error),
                     };
                     state.dirty = true;
+                    // Comments can carry images of their own.
+                    return fetch_ticket_images(state);
                 }
                 // A newer request replaced this one, or nobody waits.
                 _ => tracing::debug!(%key, "dropping comments of an older request"),
@@ -835,26 +837,38 @@ pub(super) fn fetch_details(state: &mut State) -> Vec<Cmd> {
     cmds
 }
 
-/// Images in the shown ticket's description, fetched once each. Only when the
-/// detail or the board's preview is on screen, since that is where they show.
+/// Images in the shown ticket's description and loaded comments, fetched once
+/// each. Only when the detail or the board's preview is on screen, since that
+/// is where they show.
 fn fetch_ticket_images(state: &mut State) -> Vec<Cmd> {
     if state.opened().is_none() && !state.preview {
         return vec![];
     }
-    let Some(issue) = state.selected_issue() else {
+    let Some(key) = state.selected_key().cloned() else {
         return vec![];
     };
-    let urls: Vec<String> = crate::domain::markdown::images_in(&issue.description_md)
-        .into_iter()
-        .map(|image| image.src)
-        .filter(|src| src.starts_with("http") && !state.ticket_images.contains_key(src))
-        .collect();
-    urls.into_iter()
-        .map(|url| {
-            state.ticket_images.insert(url.clone(), Loadable::Loading);
-            Cmd::FetchTicketImage { url }
-        })
-        .collect()
+    // Owned so the borrow of `state` ends before `ticket_images` is written.
+    let bodies: Vec<String> = {
+        let Some(issue) = state.issue(&key) else {
+            return vec![];
+        };
+        let mut bodies = vec![issue.description_md.clone()];
+        if let Some((_, Loadable::Ready(comments))) = state.comments.get(&key) {
+            bodies.extend(comments.latest.iter().map(|c| c.body_md.clone()));
+        }
+        bodies
+    };
+    let mut cmds = Vec::new();
+    for body in &bodies {
+        for image in crate::domain::markdown::images_in(body) {
+            let url = image.src;
+            if url.starts_with("http") && !state.ticket_images.contains_key(&url) {
+                state.ticket_images.insert(url.clone(), Loadable::Loading);
+                cmds.push(Cmd::FetchTicketImage { url });
+            }
+        }
+    }
+    cmds
 }
 
 /// The selected ticket's comments, unless already loaded for its current
@@ -865,6 +879,7 @@ fn fetch_comments(state: &mut State, retry_failed: bool) -> Vec<Cmd> {
         return vec![];
     };
     let (key, updated) = (issue.key.clone(), issue.updated);
+    let images = issue.image_attachments.clone();
     let current = match state.comments.get(&key) {
         Some((at, Loadable::Failed(_))) => *at == updated && !retry_failed,
         Some((at, _)) => *at == updated,
@@ -876,7 +891,11 @@ fn fetch_comments(state: &mut State, retry_failed: bool) -> Vec<Cmd> {
     state
         .comments
         .insert(key.clone(), (updated, Loadable::Loading));
-    vec![Cmd::FetchComments { key, updated }]
+    vec![Cmd::FetchComments {
+        key,
+        updated,
+        images,
+    }]
 }
 
 fn fetch_mr_details(state: &mut State) -> Vec<Cmd> {

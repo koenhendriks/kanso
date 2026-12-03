@@ -298,7 +298,7 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             limit,
             result: Ok((merged(Timestamp::now()), false)),
         }),
-        Cmd::FetchComments { key, updated } => Some(Msg::Comments {
+        Cmd::FetchComments { key, updated, .. } => Some(Msg::Comments {
             key,
             updated,
             result: Ok(Default::default()),
@@ -712,6 +712,7 @@ fn jira(now: Timestamp) -> JiraSnapshot {
             url: format!("https://example.atlassian.net/browse/{}", t.key),
             rank: rank as u32,
             parent: None,
+            image_attachments: std::collections::HashMap::new(),
             sprint: Some(if t.backlog {
                 backlog.clone()
             } else {
