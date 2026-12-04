@@ -257,6 +257,26 @@ impl ConfigDoc {
         }
     }
 
+    /// Writes the Slack view's groups as `[[slack.groups]]`, in order,
+    /// replacing what was there; none leaves the key out.
+    pub fn set_slack_groups(&mut self, groups: &[super::SlackGroup]) {
+        let table = self.table("slack");
+        if groups.is_empty() {
+            table.remove("groups");
+            return;
+        }
+        let mut list = ArrayOfTables::new();
+        for group in groups {
+            let mut entry = Table::new();
+            entry.insert("name", value(group.name.as_str()));
+            let conversations: toml_edit::Array =
+                group.conversations.iter().map(String::as_str).collect();
+            entry.insert("conversations", value(conversations));
+            list.push(entry);
+        }
+        table.insert("groups", Item::ArrayOfTables(list));
+    }
+
     /// Takes the `[[repos]]` entry named `name` out, its match rules and
     /// commands with it. False when there is none.
     pub fn remove_repo(&mut self, name: &str) -> bool {
@@ -463,6 +483,44 @@ mod tests {
             ConfigDoc::open(&path).unwrap().missing(),
             Missing::default()
         );
+    }
+
+    #[test]
+    fn slack_groups_are_written_under_slack_and_read_back() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(&path, "[slack]\nenabled = true # mine\n").unwrap();
+        let groups = vec![
+            crate::config::SlackGroup {
+                name: "Dev Teams".into(),
+                conversations: vec!["#team-birch".into(), "#team-otter".into()],
+            },
+            crate::config::SlackGroup {
+                name: "Favorites".into(),
+                conversations: vec!["@mila".into()],
+            },
+        ];
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        doc.set_slack_groups(&groups);
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("enabled = true # mine"), "{text}");
+        assert!(
+            text.contains("[[slack.groups]]\nname = \"Dev Teams\"\nconversations = [\"#team-birch\", \"#team-otter\"]"),
+            "{text}"
+        );
+        #[derive(serde::Deserialize)]
+        struct File {
+            slack: crate::config::SlackConfig,
+        }
+        let file: File = toml::from_str(&text).unwrap();
+        assert_eq!(file.slack.groups, groups);
+
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        doc.set_slack_groups(&[]);
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("groups"), "{text}");
     }
 
     #[test]

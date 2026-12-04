@@ -47,6 +47,18 @@ enabled = true
 token = { keyring = "slack-token" }
 cookie = { keyring = "slack-cookie" }
 
+# Sections of your own in the Slack view's list, above Direct messages and
+# Channels. `a` there puts a conversation in one and writes it here; `x`
+# takes it out. A conversation is `#channel`, `@handle` for a direct message,
+# or its id.
+[[slack.groups]]
+name = "Dev Teams"
+conversations = ["#team-birch", "#team-otter"]
+
+[[slack.groups]]
+name = "Favorites"
+conversations = ["@mila"]
+
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
 # component or label named like the repo or an alias, or named in its summary

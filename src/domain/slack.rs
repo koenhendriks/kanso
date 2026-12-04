@@ -72,6 +72,66 @@ pub struct Recipient {
 }
 
 impl Directory {
+    /// `#otter-dev`, the person, or the others in a group message by name.
+    pub fn label(&self, conversation: &Conversation) -> String {
+        match &conversation.kind {
+            ConversationKind::Channel { .. } => format!("#{}", conversation.name),
+            ConversationKind::Direct { user } => self
+                .users
+                .iter()
+                .find(|u| u.id == *user)
+                .map_or_else(|| user.clone(), |u| u.label().to_owned()),
+            // Named by handles (see `slack::conversation`).
+            ConversationKind::Group => {
+                let me = self.users.iter().find(|u| u.id == self.me);
+                conversation
+                    .name
+                    .split(", ")
+                    .filter(|handle| me.is_none_or(|me| me.name != *handle))
+                    .map(|handle| {
+                        self.users
+                            .iter()
+                            .find(|u| u.name == handle)
+                            .map_or(handle, |u| u.label())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+    }
+
+    /// The conversation a group in the config names: `#channel`, `@handle`
+    /// (the direct message with that person) or its id.
+    pub fn find(&self, reference: &str) -> Option<&Conversation> {
+        if let Some(name) = reference.strip_prefix('#') {
+            return self
+                .conversations
+                .iter()
+                .find(|c| matches!(c.kind, ConversationKind::Channel { .. }) && c.name == name);
+        }
+        if let Some(handle) = reference.strip_prefix('@') {
+            let user = self.users.iter().find(|u| u.name == handle)?;
+            return self.conversations.iter().find(
+                |c| matches!(&c.kind, ConversationKind::Direct { user: id } if *id == user.id),
+            );
+        }
+        self.conversations.iter().find(|c| c.id == reference)
+    }
+
+    /// How a group in the config names `conversation`: readable where
+    /// [`Directory::find`] can read it back, else its id.
+    pub fn reference(&self, conversation: &Conversation) -> String {
+        match &conversation.kind {
+            ConversationKind::Channel { .. } => format!("#{}", conversation.name),
+            ConversationKind::Direct { user } => self
+                .users
+                .iter()
+                .find(|u| u.id == *user && !u.name.is_empty())
+                .map_or_else(|| conversation.id.clone(), |u| format!("@{}", u.name)),
+            ConversationKind::Group => conversation.id.clone(),
+        }
+    }
+
     /// Channels and group messages first, then people, both by name.
     pub fn recipients(&self) -> Vec<Recipient> {
         let mut channels: Vec<Recipient> = self
@@ -90,13 +150,9 @@ impl Directory {
                     }
                     ConversationKind::Group => "group".to_owned(),
                 };
-                let label = match c.kind {
-                    ConversationKind::Channel { .. } => format!("#{}", c.name),
-                    _ => c.name.clone(),
-                };
                 Some(Recipient {
                     target: Target::Conversation(c.id.clone()),
-                    label,
+                    label: self.label(c),
                     detail,
                 })
             })
@@ -742,6 +798,21 @@ mod tests {
             ],
             fetched: None,
         }
+    }
+
+    #[test]
+    fn groups_name_conversations_readably_and_find_them_back() {
+        let directory = directory();
+        for (id, written) in [("C1", "#otter-dev"), ("D1", "@marieke")] {
+            let conversation = directory.find(id).unwrap();
+            assert_eq!(directory.reference(conversation), written);
+            assert_eq!(directory.find(written).map(|c| c.id.as_str()), Some(id));
+        }
+        assert!(directory.find("#gone").is_none());
+        assert!(
+            directory.find("@marco").is_none(),
+            "no direct message with him"
+        );
     }
 
     #[test]

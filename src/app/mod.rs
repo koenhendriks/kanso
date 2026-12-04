@@ -323,7 +323,15 @@ async fn start_slack(
         }
     };
     let mut on = state::SlackOn::new(state::Loadable::Loading);
+    on.groups = config.slack.groups.clone();
     if let Some(store) = store {
+        match store
+            .load_value::<Vec<state::SlackSection>>(cmd::SLACK_FOLDS_KEY)
+            .await
+        {
+            Ok(folded) => on.folded = folded.unwrap_or_default().into_iter().collect(),
+            Err(err) => tracing::debug!(%err, "folded Slack sections not read"),
+        }
         match store
             .load_value::<crate::domain::slack::Directory>(cmd::SLACK_DIRECTORY_KEY)
             .await

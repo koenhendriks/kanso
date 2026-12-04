@@ -91,6 +91,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Send(_))) {
                 return share::key(state, key);
             }
+            if matches!(state.modal, Some(Modal::SlackGroup(_))) {
+                return slack_view::group_key(state, key);
+            }
             if state.modal == Some(Modal::Help) {
                 state.modal = None;
                 return vec![];
@@ -204,6 +207,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Send(_))) {
                 share::paste(state, &text);
+                state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::SlackGroup(_))) {
+                slack_view::group_paste(state, &text);
                 state.dirty = true;
             }
             if state.modal.is_none() {
@@ -5288,6 +5295,121 @@ mod tests {
     }
 
     #[test]
+    fn slack_conversations_go_in_groups_of_my_own_that_fold() {
+        use crate::app::slack_view::{ListRow, rows};
+        use crate::app::state::{Slack, SlackKey, SlackSection};
+        use crate::domain::slack::{Conversation, ConversationKind, SlackUser};
+
+        let mut state = kan_board();
+        state.slack = slack_on();
+        let Slack::On(on) = &mut state.slack else {
+            unreachable!()
+        };
+        let Loadable::Ready(directory) = &mut on.directory else {
+            unreachable!()
+        };
+        directory.users.push(SlackUser {
+            id: "U0".into(),
+            name: "me".into(),
+            real_name: "Me".into(),
+            display_name: String::new(),
+            email: None,
+        });
+        directory.conversations.push(Conversation {
+            id: "D1".into(),
+            kind: ConversationKind::Direct { user: "U1".into() },
+            name: String::new(),
+            members: None,
+        });
+        directory.conversations.push(Conversation {
+            id: "G1".into(),
+            kind: ConversationKind::Group,
+            name: "mila, me, sanne".into(),
+            members: Some(3),
+        });
+        let titles = |state: &State| -> Vec<String> {
+            rows(state)
+                .into_iter()
+                .map(|row| match row {
+                    ListRow::Section(section) => format!("{}:", section.title),
+                    ListRow::Conversation(row) => row.label,
+                })
+                .collect()
+        };
+        update(&mut state, alt('5'));
+        assert_eq!(
+            titles(&state),
+            [
+                "Direct messages:",
+                "Mila Peters",
+                "Group messages:",
+                "Mila Peters, sanne",
+                "Channels:",
+                "#otter-dev"
+            ],
+            "a group message apart, named by the others in it"
+        );
+
+        // `a` on #otter-dev, a new group by the name typed.
+        update(&mut state, key('G'));
+        assert!(update(&mut state, key('a')).is_empty());
+        update(&mut state, Msg::Paste("Dev Teams".into()));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        let [Cmd::SaveSlackGroups(groups)] = cmds.as_slice() else {
+            panic!("not saved: {cmds:?}");
+        };
+        assert_eq!(groups[0].name, "Dev Teams");
+        assert_eq!(groups[0].conversations, ["#otter-dev"]);
+        assert_eq!(titles(&state)[..2], ["Dev Teams:", "#otter-dev"]);
+        assert_eq!(
+            state.slack_view.selected,
+            Some(SlackKey::Conversation("C1".into())),
+            "the cursor goes along"
+        );
+
+        // An existing group is picked by part of its name.
+        update(&mut state, key('j'));
+        update(&mut state, key('j'));
+        update(&mut state, key('a'));
+        update(&mut state, Msg::Paste("dev".into()));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(
+            titles(&state)[..3],
+            ["Dev Teams:", "#otter-dev", "Mila Peters"]
+        );
+
+        // Its title folds it, the cursor stays on it.
+        update(&mut state, key('g'));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveSlackFolds(f)] if f.len() == 1));
+        assert_eq!(titles(&state)[..2], ["Dev Teams:", "Group messages:"]);
+        assert_eq!(
+            state.slack_view.selected,
+            Some(SlackKey::Section(SlackSection::Group("Dev Teams".into())))
+        );
+
+        // Filtering looks inside folded sections.
+        update(&mut state, key('/'));
+        update(&mut state, Msg::Paste("mila".into()));
+        assert_eq!(
+            titles(&state),
+            [
+                "Dev Teams:",
+                "Mila Peters",
+                "Group messages:",
+                "Mila Peters, sanne"
+            ]
+        );
+        update(&mut state, press(KeyCode::Esc));
+
+        // `x` on the group's title removes it.
+        update(&mut state, key('g'));
+        let cmds = update(&mut state, key('x'));
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveSlackGroups(g), _] if g.is_empty()));
+        assert_eq!(titles(&state)[0], "Direct messages:");
+    }
+
+    #[test]
     fn slack_conversations_are_read_and_answered_in_kanso() {
         use crate::app::state::{SlackFocus, SlackPane};
 
@@ -5306,7 +5428,7 @@ mod tests {
         state.slack = slack_on();
         let cmds = update(&mut state, alt('5'));
         assert!(matches!(cmds.as_slice(), [Cmd::SlackCounts { .. }]));
-        assert_eq!(state.slack_view.selected.as_deref(), Some("C1"));
+        assert_eq!(state.slack_view.conversation(), Some("C1"));
 
         let cmds = update(&mut state, press(KeyCode::Enter));
         assert!(matches!(cmds.as_slice(), [Cmd::SlackHistory(id)] if id == "C1"));

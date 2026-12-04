@@ -100,6 +100,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::Help => render_help(frame, state),
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
         Modal::Send(send) => super::share::render(frame, state, send),
+        Modal::SlackGroup(picker) => super::slack::render_group_picker(frame, state, picker),
     }
 }
 

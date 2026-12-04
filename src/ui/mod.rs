@@ -394,9 +394,15 @@ mod tests {
                 message("1700000300.000000", "U0", "Deploying `api` now"),
             ]),
         );
+        on.groups = vec![crate::config::SlackGroup {
+            name: "Favorites".into(),
+            conversations: vec!["D1".into()],
+        }];
+        on.folded
+            .insert(crate::app::state::SlackSection::Group("Favorites".into()));
         state.slack = Slack::On(Box::new(on));
         state.view = View::Slack;
-        state.slack_view.selected = Some("C1".into());
+        state.slack_view.selected = Some(crate::app::state::SlackKey::Conversation("C1".into()));
         state.slack_view.pane = SlackPane::Conversation {
             id: "C1".into(),
             reading: Reading {

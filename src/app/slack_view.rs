@@ -1,21 +1,23 @@
 //! The Slack view (S2 in `docs/SLACK.md`): conversations on the left, the
 //! open one (or a thread in it) beside them, read and answered in Kanso.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SlackEvent;
-use super::state::{Focus, Loadable, Notice, Reading, SlackFocus, SlackOn, SlackPane, State, View};
+use super::state::{
+    Focus, GroupPicker, Loadable, Modal, Notice, Reading, SlackFocus, SlackKey, SlackOn, SlackPane,
+    SlackSection, State, TextField, View,
+};
 use super::textarea::TextArea;
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{Subject, Task};
 use crate::domain::filter::TextFilter;
 use crate::domain::slack::{
-    Author, Conversation, ConversationKind, Directory, Message, Reference, permalink, references,
-    ts_after,
+    Author, ConversationKind, Directory, Message, Reference, permalink, references, ts_after,
 };
 use crate::domain::{IssueKey, MergeRequest};
 
@@ -29,8 +31,28 @@ const CLAUDE_MESSAGES: usize = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ListRow {
-    Heading(&'static str),
+    Section(SectionRow),
     Conversation(Row),
+}
+
+impl ListRow {
+    pub fn key(&self) -> SlackKey {
+        match self {
+            Self::Section(row) => SlackKey::Section(row.section.clone()),
+            Self::Conversation(row) => SlackKey::Conversation(row.id.clone()),
+        }
+    }
+}
+
+/// A section's title row, with what is in it whether folded or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionRow {
+    pub section: SlackSection,
+    pub title: String,
+    pub folded: bool,
+    pub count: usize,
+    pub unread: bool,
+    pub mentions: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,9 +64,18 @@ pub struct Row {
     pub mentions: u32,
 }
 
-/// Direct messages, then channels, each with the latest activity first;
-/// what Slack gave no activity for after, by name.
+/// The user's groups, then direct messages, then channels, each with the
+/// latest activity first (what Slack gave no activity for after, by name)
+/// and its conversations left out when folded. While filtering, folds are
+/// ignored and sections without a match left out.
 pub fn rows(state: &State) -> Vec<ListRow> {
+    list(state, false)
+}
+
+/// A row with its latest activity, to sort by.
+type Ranked = (Option<String>, Row);
+
+fn list(state: &State, unfold: bool) -> Vec<ListRow> {
     let Some(on) = state.slack.on() else {
         return vec![];
     };
@@ -52,10 +83,27 @@ pub fn rows(state: &State) -> Vec<ListRow> {
         return vec![];
     };
     let mut filter = TextFilter::words(state.slack_view.filter.query());
-    let mut direct = Vec::new();
-    let mut channels = Vec::new();
+    let filtering = filter.is_some();
+    // A conversation named in two groups shows in the first.
+    let mut grouped: HashMap<&str, usize> = HashMap::new();
+    for (index, group) in on.groups.iter().enumerate() {
+        for reference in &group.conversations {
+            if let Some(conversation) = directory.find(reference) {
+                grouped.entry(conversation.id.as_str()).or_insert(index);
+            }
+        }
+    }
+    let mut sections: Vec<(SlackSection, String, Vec<Ranked>)> = on
+        .groups
+        .iter()
+        .map(|g| (SlackSection::Group(g.name.clone()), g.name.clone(), vec![]))
+        .collect();
+    let direct = sections.len();
+    sections.push((SlackSection::Direct, "Direct messages".to_owned(), vec![]));
+    sections.push((SlackSection::Groups, "Group messages".to_owned(), vec![]));
+    sections.push((SlackSection::Channels, "Channels".to_owned(), vec![]));
     for conversation in &directory.conversations {
-        let label = label(directory, conversation);
+        let label = directory.label(conversation);
         if let Some(filter) = &mut filter
             && !filter.matches_text(&label)
         {
@@ -70,23 +118,24 @@ pub fn rows(state: &State) -> Vec<ListRow> {
                     _ => true,
                 }
         });
-        let row = (
-            latest,
-            Row {
-                id: conversation.id.clone(),
-                label,
-                unread,
-                mentions: activity.map_or(0, |a| if unread { a.mentions } else { 0 }),
-            },
-        );
-        match conversation.kind {
-            ConversationKind::Channel { .. } => channels.push(row),
-            ConversationKind::Direct { .. } | ConversationKind::Group => direct.push(row),
-        }
+        let row = Row {
+            id: conversation.id.clone(),
+            label,
+            unread,
+            mentions: activity.map_or(0, |a| if unread { a.mentions } else { 0 }),
+        };
+        let section = match (grouped.get(conversation.id.as_str()), &conversation.kind) {
+            (Some(group), _) => *group,
+            (None, ConversationKind::Direct { .. }) => direct,
+            (None, ConversationKind::Group) => direct + 1,
+            (None, ConversationKind::Channel { .. }) => direct + 2,
+        };
+        sections[section].2.push((latest, row));
     }
     let mut out = Vec::new();
-    for (title, mut list) in [("Direct messages", direct), ("Channels", channels)] {
-        if list.is_empty() {
+    for (section, title, mut list) in sections {
+        let own = matches!(section, SlackSection::Group(_));
+        if list.is_empty() && (filtering || !own) {
             continue;
         }
         list.sort_by(|(a_latest, a), (b_latest, b)| {
@@ -100,22 +149,20 @@ pub fn rows(state: &State) -> Vec<ListRow> {
             newer(a_latest, b_latest)
                 .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
         });
-        out.push(ListRow::Heading(title));
-        out.extend(list.into_iter().map(|(_, row)| ListRow::Conversation(row)));
+        let folded = !filtering && on.folded.contains(&section);
+        out.push(ListRow::Section(SectionRow {
+            folded,
+            count: list.len(),
+            unread: list.iter().any(|(_, row)| row.unread),
+            mentions: list.iter().map(|(_, row)| row.mentions).sum(),
+            section,
+            title,
+        }));
+        if !folded || unfold {
+            out.extend(list.into_iter().map(|(_, row)| ListRow::Conversation(row)));
+        }
     }
     out
-}
-
-pub fn label(directory: &Directory, conversation: &Conversation) -> String {
-    match &conversation.kind {
-        ConversationKind::Channel { .. } => format!("#{}", conversation.name),
-        ConversationKind::Direct { user } => directory
-            .users
-            .iter()
-            .find(|u| u.id == *user)
-            .map_or_else(|| user.clone(), |u| u.label().to_owned()),
-        ConversationKind::Group => conversation.name.clone(),
-    }
 }
 
 /// `#otter-dev` or the person's name, for titles and the log.
@@ -128,7 +175,7 @@ pub fn title(state: &State, id: &str) -> String {
             d.conversations
                 .iter()
                 .find(|c| c.id == id)
-                .map(|c| label(d, c))
+                .map(|c| d.label(c))
         })
         .unwrap_or_else(|| id.to_owned())
 }
@@ -230,7 +277,7 @@ pub fn link_in_view(state: &State) -> Option<String> {
     let directory = state.slack.on()?.directory()?;
     match &state.slack_view.pane {
         SlackPane::List => {
-            let id = state.slack_view.selected.as_ref()?;
+            let id = state.slack_view.conversation()?;
             Some(format!(
                 "{}/archives/{id}",
                 directory.team_url.trim_end_matches('/')
@@ -260,11 +307,13 @@ pub fn shown(state: &mut State) -> Vec<Cmd> {
     cmds
 }
 
-fn first(state: &State) -> Option<String> {
-    rows(state).into_iter().find_map(|row| match row {
-        ListRow::Conversation(row) => Some(row.id),
-        ListRow::Heading(_) => None,
-    })
+/// The first conversation shown, else the first section.
+fn first(state: &State) -> Option<SlackKey> {
+    let rows = rows(state);
+    rows.iter()
+        .find(|row| matches!(row, ListRow::Conversation(_)))
+        .or(rows.first())
+        .map(ListRow::key)
 }
 
 fn counts(state: &mut State) -> Vec<Cmd> {
@@ -349,12 +398,25 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             move_in_list(state, action);
             vec![]
         }
-        (SlackPane::List, Action::Open | Action::Right) => open_selected(state),
-        (SlackPane::List, Action::Write | Action::Reply) => {
+        (SlackPane::List, Action::Open) => {
             let cmds = open_selected(state);
+            reselect(state);
+            cmds
+        }
+        (SlackPane::List, Action::Right) => match state.slack_view.conversation() {
+            Some(id) => open_conversation(state, id.to_owned()),
+            None => vec![],
+        },
+        (SlackPane::List, Action::Write | Action::Reply) => {
+            let Some(id) = state.slack_view.conversation().map(str::to_owned) else {
+                return vec![];
+            };
+            let cmds = open_conversation(state, id);
             start_writing(state);
             cmds
         }
+        (SlackPane::List, Action::Group) => pick_group(state),
+        (SlackPane::List, Action::Ungroup) => ungroup(state),
         (SlackPane::List, _) => vec![],
         (_, Action::Down | Action::Up | Action::Top | Action::Bottom)
         | (_, Action::HalfPageDown | Action::HalfPageUp) => {
@@ -380,13 +442,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 }
 
 fn move_in_list(state: &mut State, action: Action) {
-    let ids: Vec<String> = rows(state)
-        .into_iter()
-        .filter_map(|row| match row {
-            ListRow::Conversation(row) => Some(row.id),
-            ListRow::Heading(_) => None,
-        })
-        .collect();
+    let ids: Vec<SlackKey> = rows(state).iter().map(ListRow::key).collect();
     let Some(last) = ids.len().checked_sub(1) else {
         return;
     };
@@ -436,16 +492,220 @@ fn move_in_messages(state: &mut State, action: Action) {
     reading.selected = (to != last).then(|| stamps[to].clone());
 }
 
+/// A conversation opens; a section's title folds or unfolds it.
 pub fn open_selected(state: &mut State) -> Vec<Cmd> {
-    let Some(id) = state.slack_view.selected.clone() else {
+    match state.slack_view.selected.clone() {
+        Some(SlackKey::Conversation(id)) => open_conversation(state, id),
+        Some(SlackKey::Section(section)) => fold(state, section),
+        None => vec![],
+    }
+}
+
+/// `a`: asks which group the selected conversation goes in.
+fn pick_group(state: &mut State) -> Vec<Cmd> {
+    let Some(id) = state.slack_view.conversation().map(str::to_owned) else {
+        state.notice = Some(Notice::info("Select a conversation to put in a group"));
         return vec![];
     };
-    open_conversation(state, id)
+    state.modal = Some(Modal::SlackGroup(Box::new(GroupPicker {
+        label: title(state, &id),
+        conversation: id,
+        input: TextField::default(),
+        cursor: 0,
+    })));
+    vec![]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupChoice {
+    Existing(String),
+    New(String),
+}
+
+/// The groups whose name has what was typed, then a new group by that
+/// name unless one has it already.
+pub fn group_choices(state: &State, picker: &GroupPicker) -> Vec<GroupChoice> {
+    let typed = picker.input.0.value().trim();
+    let query = typed.to_lowercase();
+    let groups = state.slack.on().map_or(&[][..], |on| &on.groups[..]);
+    let mut choices: Vec<GroupChoice> = groups
+        .iter()
+        .filter(|g| g.name.to_lowercase().contains(&query))
+        .map(|g| GroupChoice::Existing(g.name.clone()))
+        .collect();
+    if !typed.is_empty() && !groups.iter().any(|g| g.name.to_lowercase() == query) {
+        choices.push(GroupChoice::New(typed.to_owned()));
+    }
+    choices
+}
+
+pub fn group_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::SlackGroup(picker)) = &state.modal else {
+        return vec![];
+    };
+    let choices = group_choices(state, picker);
+    let Some(Modal::SlackGroup(picker)) = &mut state.modal else {
+        return vec![];
+    };
+    match key.code {
+        KeyCode::Esc => {
+            state.modal = None;
+            vec![]
+        }
+        KeyCode::Down | KeyCode::Tab => {
+            picker.cursor = (picker.cursor + 1).min(choices.len().saturating_sub(1));
+            vec![]
+        }
+        KeyCode::Up | KeyCode::BackTab => {
+            picker.cursor = picker.cursor.saturating_sub(1);
+            vec![]
+        }
+        KeyCode::Enter => {
+            let Some(choice) = choices.get(picker.cursor).or(choices.first()) else {
+                return vec![];
+            };
+            let name = match choice {
+                GroupChoice::Existing(name) | GroupChoice::New(name) => name.clone(),
+            };
+            let id = picker.conversation.clone();
+            state.modal = None;
+            put_in_group(state, &id, &name)
+        }
+        _ => {
+            if let Some(request) = crate::ui::input::request(key) {
+                picker.input.0.handle(request);
+                picker.cursor = 0;
+            }
+            vec![]
+        }
+    }
+}
+
+pub fn group_paste(state: &mut State, text: &str) {
+    if let Some(Modal::SlackGroup(picker)) = &mut state.modal {
+        crate::ui::input::paste(&mut picker.input.0, text);
+        picker.cursor = 0;
+    }
+}
+
+/// Moves the conversation into the group `name`, made when there is none;
+/// out of any other group, since it shows in one place.
+fn put_in_group(state: &mut State, id: &str, name: &str) -> Vec<Cmd> {
+    let label = title(state, id);
+    let Some(on) = state.slack.on_mut() else {
+        return vec![];
+    };
+    let Some(directory) = on.directory() else {
+        return vec![];
+    };
+    let Some(conversation) = directory.conversations.iter().find(|c| c.id == id) else {
+        tracing::debug!(%id, "the conversation to group is gone from the directory");
+        return vec![];
+    };
+    let reference = directory.reference(conversation);
+    let names: Vec<Vec<bool>> = on
+        .groups
+        .iter()
+        .map(|g| {
+            g.conversations
+                .iter()
+                .map(|r| directory.find(r).is_some_and(|c| c.id == id))
+                .collect()
+        })
+        .collect();
+    for (group, names) in on.groups.iter_mut().zip(names) {
+        let mut names = names.into_iter();
+        group
+            .conversations
+            .retain(|_| !names.next().unwrap_or(false));
+    }
+    match on.groups.iter_mut().find(|g| g.name == name) {
+        Some(group) => group.conversations.push(reference),
+        None => on.groups.push(crate::config::SlackGroup {
+            name: name.to_owned(),
+            conversations: vec![reference],
+        }),
+    }
+    let section = SlackSection::Group(name.to_owned());
+    let mut cmds = vec![Cmd::SaveSlackGroups(on.groups.clone())];
+    if on.folded.remove(&section) {
+        cmds.push(Cmd::SaveSlackFolds(on.folded.iter().cloned().collect()));
+    }
+    tracing::info!(conversation = %id, group = %name, "Slack conversation grouped");
+    state.notice = Some(Notice::info(format!("{label} is in {name} now")));
+    reselect(state);
+    cmds
+}
+
+/// `x`: the selected conversation out of its group, or the selected group
+/// gone, its conversations back under Direct messages and Channels.
+fn ungroup(state: &mut State) -> Vec<Cmd> {
+    let selected = state.slack_view.selected.clone();
+    let label = match &selected {
+        Some(SlackKey::Conversation(id)) => title(state, id),
+        _ => String::new(),
+    };
+    let Some(on) = state.slack.on_mut() else {
+        return vec![];
+    };
+    let notice = match selected {
+        Some(SlackKey::Section(SlackSection::Group(name))) => {
+            on.groups.retain(|g| g.name != name);
+            on.folded.remove(&SlackSection::Group(name.clone()));
+            tracing::info!(group = %name, "Slack group removed");
+            format!("The group {name} is gone; its conversations are back in place")
+        }
+        Some(SlackKey::Conversation(id)) => {
+            let Some(directory) = on.directory() else {
+                return vec![];
+            };
+            let found = on.groups.iter().position(|g| {
+                g.conversations
+                    .iter()
+                    .any(|r| directory.find(r).is_some_and(|c| c.id == id))
+            });
+            let Some(index) = found else {
+                state.notice = Some(Notice::info(format!("{label} is in no group")));
+                return vec![];
+            };
+            let keep: Vec<bool> = on.groups[index]
+                .conversations
+                .iter()
+                .map(|r| directory.find(r).is_none_or(|c| c.id != id))
+                .collect();
+            let group = &mut on.groups[index];
+            let mut keep = keep.into_iter();
+            group.conversations.retain(|_| keep.next().unwrap_or(true));
+            tracing::info!(conversation = %id, group = %group.name, "Slack conversation ungrouped");
+            format!("{label} is out of {}", group.name)
+        }
+        Some(SlackKey::Section(_)) | None => {
+            state.notice = Some(Notice::info("Only your own groups can be removed"));
+            return vec![];
+        }
+    };
+    let cmds = vec![
+        Cmd::SaveSlackGroups(on.groups.clone()),
+        Cmd::SaveSlackFolds(on.folded.iter().cloned().collect()),
+    ];
+    state.notice = Some(Notice::info(notice));
+    reselect(state);
+    cmds
+}
+
+fn fold(state: &mut State, section: SlackSection) -> Vec<Cmd> {
+    let Some(on) = state.slack.on_mut() else {
+        return vec![];
+    };
+    if !on.folded.remove(&section) {
+        on.folded.insert(section);
+    }
+    vec![Cmd::SaveSlackFolds(on.folded.iter().cloned().collect())]
 }
 
 pub fn open_conversation(state: &mut State, id: String) -> Vec<Cmd> {
     state.view = View::Slack;
-    state.slack_view.selected = Some(id.clone());
+    state.slack_view.selected = Some(SlackKey::Conversation(id.clone()));
     state.slack_view.pane = SlackPane::Conversation {
         id,
         reading: Reading::default(),
@@ -810,8 +1070,8 @@ pub fn task(state: &State) -> Result<Task, String> {
         SlackPane::List => {
             let id = state
                 .slack_view
-                .selected
-                .clone()
+                .conversation()
+                .map(str::to_owned)
                 .ok_or("No conversation selected")?;
             let Some(Loadable::Ready(messages)) = on.history.get(&id) else {
                 return Err("Open the conversation first".to_owned());
@@ -889,21 +1149,33 @@ pub fn task(state: &State) -> Result<Task, String> {
     })
 }
 
-/// The filter of the list was changed: the selection stays on a shown row.
+/// The list changed under the cursor (a filter, a fold, a group): the
+/// selection stays on a shown row, the section of a conversation folded
+/// away, else the first.
 pub fn reselect(state: &mut State) {
-    let ids: Vec<String> = rows(state)
-        .into_iter()
-        .filter_map(|row| match row {
-            ListRow::Conversation(row) => Some(row.id),
-            ListRow::Heading(_) => None,
-        })
-        .collect();
-    if state
-        .slack_view
-        .selected
-        .as_ref()
-        .is_none_or(|id| !ids.contains(id))
-    {
-        state.slack_view.selected = ids.into_iter().next();
+    let shown: Vec<SlackKey> = rows(state).iter().map(ListRow::key).collect();
+    let Some(selected) = state.slack_view.selected.clone() else {
+        state.slack_view.selected = first(state);
+        return;
+    };
+    if shown.contains(&selected) {
+        return;
     }
+    let mut section = None;
+    let mut found = None;
+    for row in list(state, true) {
+        match row {
+            ListRow::Section(row) => section = Some(SlackKey::Section(row.section)),
+            ListRow::Conversation(row) if matches!(&selected, SlackKey::Conversation(id) if *id == row.id) =>
+            {
+                found = section.take();
+                break;
+            }
+            ListRow::Conversation(_) => {}
+        }
+    }
+    let section = found;
+    state.slack_view.selected = section
+        .filter(|section| shown.contains(section))
+        .or_else(|| first(state));
 }

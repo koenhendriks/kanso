@@ -130,6 +130,9 @@ pub enum Cmd {
         ts: String,
     },
     FetchSlackImage(String),
+    /// The Slack list's groups, into `[[slack.groups]]` in the config.
+    SaveSlackGroups(Vec<crate::config::SlackGroup>),
+    SaveSlackFolds(Vec<crate::app::state::SlackSection>),
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     PaletteSearch(String),
@@ -254,6 +257,7 @@ pub const RECENTS_KEY: &str = "ui.palette_recents";
 pub const SLACK_DIRECTORY_KEY: &str = "slack.directory";
 pub const SLACK_RECENTS_KEY: &str = "slack.recents";
 pub const SLACK_SHARES_KEY: &str = "slack.shares";
+pub const SLACK_FOLDS_KEY: &str = "slack.folded";
 
 pub struct Executor {
     pub store: Option<Store>,
@@ -1189,6 +1193,48 @@ impl Executor {
                             .map(|image| crate::app::state::ImageData(Arc::new(image))),
                     );
                     let _ = tx.send(Msg::Slack(SlackEvent::Image { url, result }));
+                });
+            }
+            Cmd::SaveSlackGroups(groups) => {
+                let mut config = (*self.config).clone();
+                config.slack.groups = groups.clone();
+                self.config = Arc::new(config);
+
+                let path = self.config_path.clone();
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result =
+                        ConfigDoc::open(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut doc| {
+                                doc.set_slack_groups(&groups);
+                                doc.save().map_err(|e| e.to_string())
+                            });
+                    match result {
+                        Ok(()) => {
+                            tracing::info!(
+                                groups = groups.len(),
+                                "Slack groups saved to the config"
+                            )
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "could not save the Slack groups to the config");
+                            let _ = tx.send(Msg::Error(format!(
+                                "could not save the Slack groups to {}: {err}",
+                                path.display()
+                            )));
+                        }
+                    }
+                });
+            }
+            Cmd::SaveSlackFolds(folded) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(SLACK_FOLDS_KEY, folded).await {
+                        tracing::warn!(%err, "could not save which Slack sections are folded");
+                    }
                 });
             }
             Cmd::SaveSlack { recents, shares } => {

@@ -274,8 +274,10 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Slack(SlackFocus::List) => &[
             ("j/k", "move"),
             ("/", "filter"),
-            ("⏎", "open"),
+            ("⏎", "open/fold"),
             ("m", "write"),
+            ("a", "group"),
+            ("x", "ungroup"),
             ("c/C", "claude"),
             ("o", "browser"),
             ("R", "refresh"),

@@ -284,6 +284,19 @@ pub enum Modal {
     },
     /// `f` / `F`: the ticket or merge request in view, to Slack.
     Send(Box<SendModal>),
+    /// `a` in the Slack list: which group the conversation goes in.
+    SlackGroup(Box<GroupPicker>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupPicker {
+    pub conversation: String,
+    /// `#otter-dev` or the person, for the title.
+    pub label: String,
+    /// A group's name to find, or a new group's.
+    pub input: TextField,
+    /// Into [`crate::app::slack_view::group_choices`].
+    pub cursor: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -353,6 +366,9 @@ pub struct SlackOn {
     pub posting: Option<(String, Option<String>)>,
     /// Polls since the start, to ask for the counts every few.
     pub ticks: u32,
+    /// The list's own sections, as in `[[slack.groups]]`.
+    pub groups: Vec<crate::config::SlackGroup>,
+    pub folded: HashSet<SlackSection>,
     /// The counts failed and that was warned about; set back on success.
     pub counts_failing: bool,
     /// Who was last sent to, most recent first.
@@ -374,6 +390,8 @@ impl SlackOn {
             fetching: HashSet::new(),
             posting: None,
             ticks: 0,
+            groups: Vec::new(),
+            folded: HashSet::new(),
             counts_failing: false,
             recents: Vec::new(),
             shares: Vec::new(),
@@ -552,9 +570,39 @@ pub enum SlackFocus {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SlackView {
     pub filter: ListFilter,
-    /// Id of the selected conversation.
-    pub selected: Option<String>,
+    pub selected: Option<SlackKey>,
     pub pane: SlackPane,
+}
+
+impl SlackView {
+    /// The selected conversation's id; none while a section's title is.
+    pub fn conversation(&self) -> Option<&str> {
+        match &self.selected {
+            Some(SlackKey::Conversation(id)) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// A row of the Slack list, by what it shows, so the cursor stays on it
+/// while the list reorders.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SlackKey {
+    Section(SlackSection),
+    Conversation(String),
+}
+
+/// A foldable part of the Slack list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SlackSection {
+    /// One of `[[slack.groups]]`, by name.
+    Group(String),
+    /// Direct messages with one person.
+    Direct,
+    /// Direct messages with several people, apart so a search for a person
+    /// finds the one with them first.
+    Groups,
+    Channels,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

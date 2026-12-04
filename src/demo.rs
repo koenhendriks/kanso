@@ -897,6 +897,12 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
                 members: None,
             },
             Conversation {
+                id: "G01".into(),
+                kind: ConversationKind::Group,
+                name: "lars, noor, robin".into(),
+                members: Some(3),
+            },
+            Conversation {
                 id: "D02".into(),
                 kind: ConversationKind::Direct { user: "U2".into() },
                 name: String::new(),
@@ -906,6 +912,16 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
         fetched: Some(now),
     }));
     on.recents = vec![Target::Conversation("C01".into())];
+    on.groups = vec![
+        crate::config::SlackGroup {
+            name: "Favorites".into(),
+            conversations: vec!["@mila".into()],
+        },
+        crate::config::SlackGroup {
+            name: "Dev Teams".into(),
+            conversations: vec!["#otter-dev".into(), "#storefront".into()],
+        },
+    ];
     let ts = |minutes_ago: i64| slack_ts(now - minutes_ago.minutes());
     let activity = |latest: i64, read: i64, mentions| crate::domain::slack::Activity {
         last_read: Some(ts(read)),
@@ -916,6 +932,7 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
     on.activity = HashMap::from([
         ("D01".to_owned(), activity(12, 40, 1)),
         ("D02".to_owned(), activity(300, 200, 0)),
+        ("G01".to_owned(), activity(240, 240, 0)),
         ("C01".to_owned(), activity(25, 90, 0)),
         ("C02".to_owned(), activity(180, 180, 0)),
         ("C03".to_owned(), activity(1500, 1500, 0)),
@@ -969,6 +986,7 @@ fn slack_history(channel: &str, now: Timestamp) -> Vec<crate::domain::slack::Mes
                 "<@U0> could you look at <https://gitlab.example.com/shop/storefront/-/merge_requests/476|!476> today? The VAT rounding blocks the release :pray:",
             ),
         ],
+        "G01" => vec![m(250, 3, "Lunch at 12:30?"), m(240, 2, "I'm in")],
         "D02" => vec![
             m(320, 2, "Pipeline on main is green again"),
             m(300, 0, "Thanks for fixing it :tada:"),

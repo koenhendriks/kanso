@@ -81,6 +81,17 @@ pub struct SlackConfig {
     pub token: Option<SecretSource>,
     /// The browser's `d` cookie, which the token is only valid with.
     pub cookie: Option<SecretSource>,
+    /// Sections of the Slack view's list, above Direct messages and
+    /// Channels, made with `a` there.
+    pub groups: Vec<SlackGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SlackGroup {
+    pub name: String,
+    /// `#channel`, `@handle` for a direct message, or a conversation id.
+    #[serde(default)]
+    pub conversations: Vec<String>,
 }
 
 impl Default for SlackConfig {
@@ -89,6 +100,7 @@ impl Default for SlackConfig {
             enabled: true,
             token: None,
             cookie: None,
+            groups: Vec::new(),
         }
     }
 }

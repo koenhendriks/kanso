@@ -1039,6 +1039,7 @@ impl Wizard {
                             cookie: Some(SecretSource::Keyring {
                                 keyring: SLACK_COOKIE_KEYRING_ENTRY.to_owned(),
                             }),
+                            groups: Vec::new(),
                         };
                         let client = crate::slack::client(&config)?
                             .ok_or_else(|| "Slack is not set up".to_owned())?;

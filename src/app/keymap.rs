@@ -93,6 +93,10 @@ pub enum Action {
     ShareEdit,
     /// `m` in the Slack view: write a message in the open conversation.
     Write,
+    /// `a` in the Slack list: put the conversation in a group.
+    Group,
+    /// `x` in the Slack list: take it out of its group, or remove the group.
+    Ungroup,
 }
 
 impl Action {
@@ -154,6 +158,8 @@ impl Action {
         ("share", Action::Share),
         ("share_edit", Action::ShareEdit),
         ("write", Action::Write),
+        ("group", Action::Group),
+        ("ungroup", Action::Ungroup),
     ];
 }
 
@@ -458,6 +464,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('m') => Some(Write),
+            KeyCode::Char('a') => Some(Group),
+            KeyCode::Char('x') => Some(Ungroup),
             KeyCode::Char('r') => Some(Reply),
             KeyCode::Char('R') => Some(Refresh),
             KeyCode::Char('o') => Some(OpenInBrowser),

@@ -8,8 +8,10 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
-use crate::app::slack_view::{self, ListRow};
-use crate::app::state::{ImageData, Loadable, Slack, SlackFocus, SlackPane, State};
+use crate::app::slack_view::{self, GroupChoice, ListRow};
+use crate::app::state::{
+    GroupPicker, ImageData, Loadable, Slack, SlackFocus, SlackKey, SlackPane, SlackSection, State,
+};
 use crate::domain::slack::{Message, time_of};
 
 /// The most rows the message box grows to.
@@ -83,8 +85,10 @@ fn note(frame: &mut Frame, area: Rect, text: &str, style: Style) {
     );
 }
 
-/// Direct messages and channels, what is unread in bold with its count of
-/// mentions; the cursor shows while the list has the keys.
+/// Your groups, direct messages and channels, each under a title that
+/// folds; what is unread in bold with its count of mentions. A folded
+/// section sums up what is in it. The cursor shows while the list has the
+/// keys.
 fn render_list(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
     let area = area.inner(Margin::new(1, 0));
     let rows = slack_view::rows(state);
@@ -97,63 +101,87 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
         frame.render_widget(Line::styled(text, theme::muted()), area);
         return;
     }
-    let selected = state.slack_view.selected.as_deref();
+    let selected = state.slack_view.selected.as_ref();
     let width = usize::from(area.width);
     let mut lines = Vec::new();
     let mut keep = 0;
     for row in &rows {
-        match row {
-            ListRow::Heading(title) => {
-                if !lines.is_empty() {
-                    lines.push(Line::default());
-                }
-                lines.push(Line::styled(*title, theme::muted()));
+        let is_selected = selected == Some(&row.key());
+        if let ListRow::Section(_) = row
+            && !lines.is_empty()
+        {
+            lines.push(Line::default());
+        }
+        if is_selected {
+            keep = lines.len();
+        }
+        let cursor = Span::styled(
+            if is_selected && focused { "▸ " } else { "  " },
+            theme::bold().fg(theme::accent()),
+        );
+        let (label, mut style, count) = match row {
+            ListRow::Section(section) => {
+                let marker = if section.folded { "▸" } else { "▾" };
+                let style = if section.folded && section.unread {
+                    theme::bold()
+                } else {
+                    theme::muted().add_modifier(Modifier::BOLD)
+                };
+                let count = if section.folded && section.mentions > 0 {
+                    format!(" {}", section.mentions)
+                } else if section.folded {
+                    format!(" {}", section.count)
+                } else {
+                    String::new()
+                };
+                (format!("{marker} {}", section.title), style, count)
             }
             ListRow::Conversation(row) => {
-                let is_selected = selected == Some(row.id.as_str());
-                if is_selected {
-                    keep = lines.len();
-                }
+                let style = if row.unread {
+                    theme::bold()
+                } else {
+                    Style::new()
+                };
                 let count = if row.mentions > 0 {
                     format!(" {}", row.mentions)
                 } else {
                     String::new()
                 };
-                let mut style = if row.unread {
-                    theme::bold()
-                } else {
-                    Style::new()
-                };
-                if is_selected {
-                    style = style.fg(theme::accent());
-                    if focused {
-                        style = style.add_modifier(Modifier::BOLD);
-                    }
-                }
-                let room = width.saturating_sub(2 + count.chars().count());
-                let label: String = if row.label.chars().count() > room {
-                    let mut cut: String = row.label.chars().take(room.saturating_sub(1)).collect();
-                    cut.push('…');
-                    cut
-                } else {
-                    row.label.clone()
-                };
-                let pad = " ".repeat(room.saturating_sub(label.chars().count()));
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        if is_selected && focused { "▸ " } else { "  " },
-                        theme::bold().fg(theme::accent()),
-                    ),
-                    Span::styled(label, style),
-                    Span::raw(pad),
-                    Span::styled(count, theme::bold().fg(theme::accent())),
-                ]));
+                (format!("  {}", row.label), style, count)
+            }
+        };
+        if is_selected {
+            style = style.fg(theme::accent());
+            if focused {
+                style = style.add_modifier(Modifier::BOLD);
             }
         }
+        let count_style = match row {
+            ListRow::Section(section) if section.mentions == 0 => theme::muted(),
+            _ => theme::bold().fg(theme::accent()),
+        };
+        let room = width.saturating_sub(2 + count.chars().count());
+        let label = fit(&label, room);
+        let pad = " ".repeat(room.saturating_sub(label.chars().count()));
+        lines.push(Line::from(vec![
+            cursor,
+            Span::styled(label, style),
+            Span::raw(pad),
+            Span::styled(count, count_style),
+        ]));
     }
     let height = usize::from(area.height);
     let skip = (keep + 1).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((skip as u16, 0)), area);
+}
+
+fn fit(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
 }
 
 /// The open conversation or thread, newest at the bottom, with the message
@@ -167,7 +195,18 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
     let (id, thread) = match pane.open() {
         Some(open) => open,
         None => match &state.slack_view.selected {
-            Some(id) => (id.as_str(), None),
+            Some(SlackKey::Conversation(id)) => (id.as_str(), None),
+            Some(SlackKey::Section(section)) => {
+                let text = match section {
+                    SlackSection::Group(_) => {
+                        "⏎ folds this group, x removes it. a on a conversation puts it in a group."
+                    }
+                    SlackSection::Direct | SlackSection::Groups | SlackSection::Channels => {
+                        "⏎ folds this section. a on a conversation puts it in a group of your own."
+                    }
+                };
+                return note(frame, area, text, theme::muted());
+            }
             None => return,
         },
     };
@@ -361,4 +400,47 @@ fn render_messages(
         area,
     );
     thread::draw_images(frame, area, &placed, &rows_above, scroll);
+}
+
+/// `a`: the groups to put the conversation in, a new one by what is typed.
+pub(super) fn render_group_picker(frame: &mut Frame, state: &State, picker: &GroupPicker) {
+    let choices = slack_view::group_choices(state, picker);
+    let mut lines = vec![Line::default(), Line::default()];
+    if choices.is_empty() {
+        lines.push(Line::styled(
+            "  Type a name for a new group",
+            theme::muted(),
+        ));
+    }
+    let cursor = picker.cursor.min(choices.len().saturating_sub(1));
+    for (index, choice) in choices.iter().enumerate() {
+        let selected = index == cursor;
+        let style = if selected {
+            theme::bold().fg(theme::accent())
+        } else {
+            Style::new()
+        };
+        let text = match choice {
+            GroupChoice::Existing(name) => name.clone(),
+            GroupChoice::New(name) => format!("New group \u{201c}{name}\u{201d}"),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "▸ " } else { "  " }, style),
+            Span::styled(text, style),
+        ]));
+    }
+    let inner = super::modal::popup(
+        frame,
+        &format!("Put {} in a group", picker.label),
+        lines,
+        " ⏎ put it there · esc cancel ",
+        false,
+    );
+    let field = Rect {
+        height: 1,
+        x: inner.x + 2,
+        width: inner.width.saturating_sub(2),
+        ..inner
+    };
+    super::input::render(frame, field, &picker.input.0, true, false, "Group name");
 }
