@@ -72,7 +72,7 @@ Every send is recorded (item, conversation, permalink, time). The ticket detail 
 
 Installing a Slack app in the workspace is ruled out. That closes Slack's official route: every token of the public Web API (bot `xoxb-`, user `xoxp-`) comes from an installed app. What remains:
 
-**A. The session of your own Slack login (recommended only if your employer's policy allows it).** The Slack web and desktop clients call the same Web API with a session token (`xoxc-…`) and the `d` cookie of the signed-in browser. Kanso would make those calls with that pair, as you, with everything this plan describes: sending, reading, replying, images. Open-source clients and exporters (slackdump among them) work this way.
+**A. The session of your own Slack login. Chosen.** The Slack web and desktop clients call the same Web API with a session token (`xoxc-…`) and the `d` cookie of the signed-in browser. Kanso would make those calls with that pair, as you, with everything this plan describes: sending, reading, replying, images. Open-source clients and exporters (slackdump among them) work this way.
 
 - Setup: `kanso slack login` asks for both, copied once from the browser's developer tools while signed in to Slack (the `token` form value of any request to slack.com/api, and the `d` cookie), checks them with `auth.test`, and keeps them in the system keyring like the other tokens (`slack-token`, `slack-cookie`); `cmd:` and `env:` work as well.
 - They last as long as that browser session: signing out of Slack there, or Slack ending the session, makes every call answer `invalid_auth`. Kanso then says "Slack signed you out: kanso slack login" once, in the view and in `kanso doctor`, rather than failing on every poll.
@@ -80,7 +80,7 @@ Installing a Slack app in the workspace is ruled out. That closes Slack's offici
 
 **B. No credentials at all.** Kanso does not talk to Slack. `f` copies the one-liner (as rich text, like `y` does for a merge request's link) and, when a Slack link to the person or channel was saved for it, opens that conversation in the Slack app (`slack://channel?team=…&id=…`) to paste into. No reading, no Slack view, no recipient search beyond names you saved. Slack's deep links cannot prefill a message.
 
-The rest of this plan assumes A. Under B only the copy part of S1 remains.
+Kanso uses A. B stays the fallback should the session route have to go: only the copy part of S1 would remain.
 
 ## 3. How it is built
 
@@ -110,7 +110,7 @@ Notifications for DMs and mentions, Dashboard entries for "asked on Slack" (a DM
 
 ## 5. Decisions
 
-1. No Slack app can be installed in the workspace. Access is section 2; A or B is still to be chosen.
+1. No Slack app can be installed in the workspace. Kanso uses the session of your own Slack login (section 2, A).
 2. Messages are posted as you, never as a bot.
 3. Both: sending from everywhere, and a full read-and-reply Slack view that reads like the merge request and ticket views (scrolling, selecting text, images, Markdown).
 4. Slack is Alt+5, Settings moves to Alt+6.
