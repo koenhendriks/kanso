@@ -427,9 +427,42 @@ mod tests {
                 name: "shop".into(),
                 field: crate::config::settings::RepoField::Aliases,
                 input: TextField(tui_input::Input::new("sh, store".into())),
+                pick: 0,
             };
         }
         assert_snapshot!("settings_repo_edit", render(&state, 110, 18));
+
+        use crate::app::state::MatchValue;
+        use crate::config::settings::RepoField;
+        let key = crate::app::settings::match_key(
+            &state.repos,
+            &state.issues,
+            "shop",
+            RepoField::Components,
+        );
+        if let Loadable::Ready(settings) = &mut state.settings {
+            let value = |value: &str, on_board| MatchValue {
+                value: value.into(),
+                detail: "KAN".into(),
+                on_board,
+            };
+            settings.match_values.insert(
+                key,
+                Loadable::Ready(vec![
+                    value("Checkout", 4),
+                    value("Cart", 0),
+                    value("Catalog", 0),
+                    value("Search", 0),
+                ]),
+            );
+            settings.pane = SettingsPane::RepoEdit {
+                name: "shop".into(),
+                field: RepoField::Components,
+                input: TextField(tui_input::Input::new("Checkout, ca".into())),
+                pick: 1,
+            };
+        }
+        assert_snapshot!("settings_repo_search", render(&state, 110, 24));
 
         if let Loadable::Ready(settings) = &mut state.settings {
             settings.cursor = SettingsRow::AddRepo;

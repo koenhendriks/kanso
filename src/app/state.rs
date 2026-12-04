@@ -516,6 +516,9 @@ pub enum SettingsFocus {
     RemoveRepo,
     /// Moving through the settings of one repo.
     Repo,
+    /// Typing a repo's Jira projects, components or labels, with what Jira
+    /// has to pick from.
+    Search,
 }
 
 /// A row of the settings screen, in the order `SettingsRow::all` lists
@@ -608,6 +611,19 @@ pub struct SettingsView {
     /// The last connection test (`t`).
     pub test: Option<Loadable<Vec<crate::doctor::Check>>>,
     pub filter: ListFilter,
+    /// What Jira listed for a repo's match rules, by field and, for
+    /// components, the projects asked about; kept while the screen is.
+    pub match_values: HashMap<(RepoField, Vec<String>), Loadable<Vec<MatchValue>>>,
+}
+
+/// A Jira project, component or label to match tickets on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchValue {
+    pub value: String,
+    /// A project's name, a component's project.
+    pub detail: String,
+    /// Tickets on the board that have it; these come first.
+    pub on_board: usize,
 }
 
 impl SettingsView {
@@ -619,6 +635,7 @@ impl SettingsView {
             pane: SettingsPane::List,
             test: None,
             filter: ListFilter::Off,
+            match_values: HashMap::new(),
         }
     }
 
@@ -737,11 +754,13 @@ pub enum SettingsPane {
         name: String,
         field: RepoField,
     },
-    /// Typing `field` of the repo named `name`.
+    /// Typing `field` of the repo named `name`; for a field Jira lists
+    /// values for, `pick` is the highlighted one of those matching.
     RepoEdit {
         name: String,
         field: RepoField,
         input: TextField,
+        pick: usize,
     },
 }
 
@@ -756,6 +775,7 @@ impl SettingsPane {
             Self::AddRepo { .. } => SettingsFocus::AddRepo,
             Self::RemoveRepo { .. } => SettingsFocus::RemoveRepo,
             Self::Repo { .. } => SettingsFocus::Repo,
+            Self::RepoEdit { field, .. } if field.listed_by_jira() => SettingsFocus::Search,
             Self::RepoEdit { .. } => SettingsFocus::Editing,
         }
     }

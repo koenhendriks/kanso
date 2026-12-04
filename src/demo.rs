@@ -270,6 +270,14 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
                 warning: None,
             })))
         }
+        // The demo's own tickets stand in for what Jira lists.
+        Cmd::FetchMatchValues { field, projects } => {
+            Some(Msg::Settings(crate::app::msg::SettingsEvent::MatchValues {
+                field,
+                projects,
+                result: Ok(vec![]),
+            }))
+        }
         // The demo's data is all there is.
         Cmd::PaletteSearch(query) => Some(Msg::PaletteFound {
             query,

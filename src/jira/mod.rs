@@ -320,6 +320,49 @@ pub async fn search_anywhere(
         .collect())
 }
 
+/// Values a ticket can be matched on, each with what it says about
+/// itself: a project's name, a component's project.
+pub async fn match_values(
+    client: &JiraClient,
+    field: crate::config::settings::RepoField,
+    projects: &[String],
+) -> Result<Vec<(String, String)>, JiraError> {
+    use crate::config::settings::RepoField;
+    Ok(match field {
+        RepoField::Projects => client
+            .projects()
+            .await?
+            .into_iter()
+            .map(|p| (p.key, p.name))
+            .collect(),
+        RepoField::Components => {
+            let mut all = Vec::new();
+            for project in projects {
+                match client.components(project).await {
+                    Ok(found) => {
+                        all.extend(found.into_iter().map(|c| (c.name, project.clone())));
+                    }
+                    // One project out of reach leaves the others' components.
+                    Err(err @ (JiraError::NotFound(_) | JiraError::Forbidden(_))) => {
+                        tracing::debug!(%project, %err, "no components from this project");
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            all
+        }
+        RepoField::Labels => client
+            .labels()
+            .await?
+            .into_iter()
+            .map(|label| (label, String::new()))
+            .collect(),
+        RepoField::Aliases | RepoField::Default | RepoField::Strategy | RepoField::Setup => {
+            vec![]
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

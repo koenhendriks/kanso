@@ -8,7 +8,7 @@ use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SettingsEvent;
 use super::state::{
-    Loadable, Notice, SettingsPane, SettingsRow, SettingsView, State, TextField, View,
+    Loadable, MatchValue, Notice, SettingsPane, SettingsRow, SettingsView, State, TextField, View,
 };
 use super::textarea::TextArea;
 use crate::config::settings::{FIELDS, HIDDEN, Kind, RepoField};
@@ -384,11 +384,31 @@ fn repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             let Some(repo) = state.repos.iter().find(|r| r.name == name) else {
                 return vec![];
             };
+            let text = field.text(repo);
+            // Ends in a separator, so the next one is typed straight away.
+            let text = match text.is_empty() || !field.listed_by_jira() {
+                true => text,
+                false => format!("{text}, "),
+            };
+            let mut cmds = vec![];
+            if field.listed_by_jira() {
+                let key = match_key(&state.repos, &state.issues, &name, field);
+                let have = settings.match_values.get(&key);
+                if !matches!(have, Some(Loadable::Ready(_) | Loadable::Loading)) {
+                    settings.match_values.insert(key.clone(), Loadable::Loading);
+                    cmds.push(Cmd::FetchMatchValues {
+                        field,
+                        projects: key.1,
+                    });
+                }
+            }
             settings.pane = SettingsPane::RepoEdit {
-                input: TextField(tui_input::Input::new(field.text(repo))),
+                input: TextField(tui_input::Input::new(text)),
                 name,
                 field,
+                pick: 0,
             };
+            return cmds;
         }
         KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => {
             let (name, field) = (name.clone(), *field);
@@ -399,25 +419,239 @@ fn repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
+/// Keys while typing a repo's setting. Where Jira lists values, `↑`/`↓`
+/// pick among those matching the word being typed and `tab` puts the
+/// picked one in its place; `⏎` does the same for a word that is not one
+/// of them yet, and otherwise keeps what is typed.
 fn repo_edit_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let found = suggestions(state).map(|values| match values {
+        Loadable::Ready(list) => list.into_iter().map(|v| v.value.clone()).collect(),
+        _ => vec![],
+    });
+    let known = match_values(state).is_some_and(|values| {
+        let typed = typed_word(current_text(state).unwrap_or_default());
+        values.iter().any(|v| v.value.eq_ignore_ascii_case(typed))
+    });
     let Loadable::Ready(settings) = &mut state.settings else {
         return vec![];
     };
-    let SettingsPane::RepoEdit { name, field, input } = &mut settings.pane else {
-        return vec![];
-    };
-    if key.code != KeyCode::Enter {
-        if let Some(request) = crate::ui::input::request(key) {
-            input.0.handle(request);
-        }
-        return vec![];
-    }
-    let (name, field, text) = (name.clone(), *field, input.0.value().to_owned());
-    settings.pane = SettingsPane::Repo {
-        name: name.clone(),
+    let SettingsPane::RepoEdit {
+        name,
         field,
+        input,
+        pick,
+    } = &mut settings.pane
+    else {
+        return vec![];
     };
-    change_repo(state, &name, field, Some(&text))
+    let found: Vec<String> = found.unwrap_or_default();
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let complete = |input: &mut TextField, value: &str| {
+        let text = input.0.value();
+        let head = match text.rfind(',') {
+            Some(at) => format!("{}, ", text[..at].trim_end()),
+            None => String::new(),
+        };
+        input.0 = tui_input::Input::new(format!("{head}{value}, "));
+    };
+    match key.code {
+        KeyCode::Down if !found.is_empty() => *pick = (*pick + 1).min(found.len() - 1),
+        KeyCode::Char('n') if ctrl && !found.is_empty() => {
+            *pick = (*pick + 1).min(found.len() - 1);
+        }
+        KeyCode::Up => *pick = pick.saturating_sub(1),
+        KeyCode::Char('p') if ctrl => *pick = pick.saturating_sub(1),
+        KeyCode::Tab => {
+            if let Some(value) = found.get(*pick) {
+                complete(input, value);
+                *pick = 0;
+            }
+        }
+        KeyCode::Enter => {
+            let partial = !typed_word(input.0.value()).is_empty();
+            if partial
+                && !known
+                && let Some(value) = found.get(*pick)
+            {
+                complete(input, value);
+                *pick = 0;
+                return vec![];
+            }
+            let (name, field, text) = (name.clone(), *field, input.0.value().to_owned());
+            settings.pane = SettingsPane::Repo {
+                name: name.clone(),
+                field,
+            };
+            return change_repo(state, &name, field, Some(&text));
+        }
+        _ => {
+            if let Some(request) = crate::ui::input::request(key) {
+                input.0.handle(request);
+                *pick = 0;
+            }
+        }
+    }
+    vec![]
+}
+
+/// The word being typed: what follows the last comma.
+fn typed_word(text: &str) -> &str {
+    text.rsplit(',').next().unwrap_or_default().trim()
+}
+
+fn current_text(state: &State) -> Option<&str> {
+    match &state.settings {
+        Loadable::Ready(SettingsView {
+            pane: SettingsPane::RepoEdit { input, .. },
+            ..
+        }) => Some(input.0.value()),
+        _ => None,
+    }
+}
+
+/// The key `SettingsView::match_values` keeps a field's values under: the
+/// field, and for components the projects they come from. Those are the
+/// repo's own Jira projects, else the ones the board's tickets are in,
+/// most tickets first.
+pub fn match_key(
+    repos: &[RepoConfig],
+    issues: &std::collections::HashMap<crate::domain::IssueKey, crate::domain::Issue>,
+    name: &str,
+    field: RepoField,
+) -> (RepoField, Vec<String>) {
+    if field != RepoField::Components {
+        return (field, vec![]);
+    }
+    if let Some(repo) = repos.iter().find(|r| r.name == name)
+        && !repo.matches.projects.is_empty()
+    {
+        return (field, repo.matches.projects.clone());
+    }
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for key in issues.keys() {
+        let project = key.0.split('-').next().unwrap_or_default();
+        match counts.iter_mut().find(|(p, _)| p == project) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((project.to_owned(), 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (field, counts.into_iter().map(|(p, _)| p).collect())
+}
+
+/// Everything Jira listed for the field being typed, if it is one.
+fn match_values(state: &State) -> Option<&[MatchValue]> {
+    let Loadable::Ready(settings) = &state.settings else {
+        return None;
+    };
+    let SettingsPane::RepoEdit { name, field, .. } = &settings.pane else {
+        return None;
+    };
+    let key = match_key(&state.repos, &state.issues, name, *field);
+    match settings.match_values.get(&key) {
+        Some(Loadable::Ready(values)) => Some(values),
+        _ => None,
+    }
+}
+
+/// What can be picked while typing a field Jira lists values for: those
+/// matching the word being typed and not typed already, starting with the
+/// word at the start of the value, then anywhere in it or in its detail.
+/// `None` when no such field is being typed.
+pub fn suggestions(state: &State) -> Option<Loadable<Vec<&MatchValue>>> {
+    let Loadable::Ready(settings) = &state.settings else {
+        return None;
+    };
+    let SettingsPane::RepoEdit {
+        name, field, input, ..
+    } = &settings.pane
+    else {
+        return None;
+    };
+    if !field.listed_by_jira() {
+        return None;
+    }
+    let key = match_key(&state.repos, &state.issues, name, *field);
+    let values = match settings.match_values.get(&key) {
+        Some(Loadable::Ready(values)) => values,
+        Some(Loadable::Failed(error)) => return Some(Loadable::Failed(error.clone())),
+        _ => return Some(Loadable::Loading),
+    };
+    Some(Loadable::Ready(matching(values, input.0.value())))
+}
+
+fn matching<'a>(values: &'a [MatchValue], text: &str) -> Vec<&'a MatchValue> {
+    let typed: Vec<String> = text
+        .split(',')
+        .map(|word| word.trim().to_lowercase())
+        .collect();
+    let (word, done) = typed.split_last().expect("split gives one at least");
+    let open: Vec<&MatchValue> = values
+        .iter()
+        .filter(|v| !done.contains(&v.value.to_lowercase()))
+        .collect();
+    let rank = |v: &MatchValue| {
+        let value = v.value.to_lowercase();
+        if value.starts_with(word.as_str()) {
+            Some(0)
+        } else if value.contains(word.as_str()) {
+            Some(1)
+        } else if v.detail.to_lowercase().contains(word.as_str()) {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut found: Vec<(usize, &MatchValue)> = open
+        .into_iter()
+        .filter_map(|v| rank(v).map(|r| (r, v)))
+        .collect();
+    // Stable: within a rank, the order they were kept in.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, v)| v).collect()
+}
+
+/// What Jira listed, with how many board tickets have each, those first.
+/// Values the board has that Jira did not list are added.
+fn ranked(
+    field: RepoField,
+    listed: Vec<(String, String)>,
+    issues: &std::collections::HashMap<crate::domain::IssueKey, crate::domain::Issue>,
+) -> Vec<MatchValue> {
+    let mut values: Vec<MatchValue> = Vec::new();
+    let mut add = |value: &str, detail: &str, on_board: usize| match values
+        .iter_mut()
+        .find(|v| v.value.eq_ignore_ascii_case(value))
+    {
+        Some(known) => {
+            known.on_board += on_board;
+            if known.detail.is_empty() {
+                known.detail = detail.to_owned();
+            }
+        }
+        None => values.push(MatchValue {
+            value: value.to_owned(),
+            detail: detail.to_owned(),
+            on_board,
+        }),
+    };
+    for (value, detail) in &listed {
+        add(value, detail, 0);
+    }
+    for issue in issues.values() {
+        match field {
+            RepoField::Projects => add(issue.key.0.split('-').next().unwrap_or_default(), "", 1),
+            RepoField::Components => issue.components.iter().for_each(|c| add(c, "", 1)),
+            RepoField::Labels => issue.labels.iter().for_each(|l| add(l, "", 1)),
+            _ => {}
+        }
+    }
+    values.sort_by(|a, b| {
+        b.on_board
+            .cmp(&a.on_board)
+            .then_with(|| a.value.to_lowercase().cmp(&b.value.to_lowercase()))
+    });
+    values
 }
 
 /// `field` of the repo named `name` changed as `RepoField::change` does,
@@ -539,7 +773,10 @@ pub fn paste(state: &mut State, text: &str) {
                 crate::ui::input::paste(&mut input.0, text);
                 *error = None;
             }
-            SettingsPane::RepoEdit { input, .. } => crate::ui::input::paste(&mut input.0, text),
+            SettingsPane::RepoEdit { input, pick, .. } => {
+                crate::ui::input::paste(&mut input.0, text);
+                *pick = 0;
+            }
             SettingsPane::List
             | SettingsPane::Boards { .. }
             | SettingsPane::RemoveRepo { .. }
@@ -615,6 +852,22 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
             }
             _ => tracing::debug!("boards arrived after the picker closed"),
         },
+        SettingsEvent::MatchValues {
+            field,
+            projects,
+            result,
+        } => {
+            let value = match result {
+                Ok(listed) => Loadable::Ready(ranked(field, listed, &state.issues)),
+                Err(error) => Loadable::Failed(error),
+            };
+            match &mut state.settings {
+                Loadable::Ready(settings) => {
+                    settings.match_values.insert((field, projects), value);
+                }
+                _ => tracing::debug!(?field, "Jira values arrived without a settings screen"),
+            }
+        }
         SettingsEvent::PromptRead { kind, result } => match (&mut state.settings, result) {
             // Only while the cursor is still on it and nothing else is open.
             (Loadable::Ready(settings), Ok(text))

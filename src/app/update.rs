@@ -108,6 +108,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         | SettingsFocus::AddRepo
                         | SettingsFocus::RemoveRepo
                         | SettingsFocus::Repo
+                        | SettingsFocus::Search
                 )
             ) {
                 return settings::key(state, key);
@@ -5443,7 +5444,67 @@ mod tests {
         );
         assert!(state.repos[0].matches.projects.is_empty());
 
-        for _ in 0..3 {
+        // Components, picked from what Jira lists.
+        update(&mut state, key('j'));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        let [Cmd::FetchMatchValues { field, projects }] = cmds.as_slice() else {
+            panic!("unexpected {cmds:?}");
+        };
+        assert_eq!(*field, RepoField::Components);
+        let mut on_board: Vec<String> = state
+            .issues
+            .keys()
+            .map(|k| k.0.split('-').next().unwrap().to_owned())
+            .collect();
+        on_board.sort();
+        on_board.dedup();
+        let mut asked = projects.clone();
+        asked.sort();
+        assert_eq!(asked, on_board, "the board's projects");
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Search));
+        let projects = projects.clone();
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::MatchValues {
+                field: RepoField::Components,
+                projects,
+                result: Ok(["Checkout", "Catalog", "Cart", "Search"]
+                    .map(|c| (c.to_owned(), "KAN".to_owned()))
+                    .to_vec()),
+            }),
+        );
+        let shown = |state: &State| -> Vec<String> {
+            match crate::app::settings::suggestions(state) {
+                Some(Loadable::Ready(list)) => list.iter().map(|v| v.value.clone()).collect(),
+                other => panic!("no suggestions: {other:?}"),
+            }
+        };
+        assert_eq!(shown(&state), ["Cart", "Catalog", "Checkout", "Search"]);
+        update(&mut state, key('c'));
+        update(&mut state, key('a'));
+        assert_eq!(shown(&state), ["Cart", "Catalog"], "starting with ca");
+        update(&mut state, press(KeyCode::Down));
+        assert!(
+            update(&mut state, press(KeyCode::Enter)).is_empty(),
+            "⏎ completes a word first"
+        );
+        assert_eq!(
+            shown(&state),
+            ["Cart", "Checkout", "Search"],
+            "what is typed is left out"
+        );
+        update(&mut state, Msg::Paste("search".into()));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::UpdateRepo { repo, field: RepoField::Components }] if repo.matches.components == ["Catalog", "search"]),
+            "a value as Jira has it is kept as typed: {cmds:?}"
+        );
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Repo));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(cmds.is_empty(), "asked Jira once: {cmds:?}");
+        update(&mut state, press(KeyCode::Esc));
+
+        for _ in 0..2 {
             update(&mut state, key('j'));
         }
         let cmds = update(&mut state, press(KeyCode::Enter));

@@ -376,7 +376,7 @@ pub const FIELDS: &[Field] = &[
 
 /// What the settings can change of one `[[repos]]` entry. Changes are
 /// written right away, key by key, like adding or removing the repo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RepoField {
     Aliases,
     Projects,
@@ -430,6 +430,11 @@ impl RepoField {
             Self::Strategy => "Overrides Worktree strategy for this repo",
             Self::Setup => "Commands run in a new worktree, separated by ;",
         }
+    }
+
+    /// Typed with values Jira lists to pick from.
+    pub fn listed_by_jira(self) -> bool {
+        matches!(self, Self::Projects | Self::Components | Self::Labels)
     }
 
     /// Typed as text; the rest change on `⏎`.

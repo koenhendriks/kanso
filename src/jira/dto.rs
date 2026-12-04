@@ -300,3 +300,31 @@ pub struct CreatedIssue {
 }
 
 pub const ISSUE_FIELDS: &str = "summary,status,issuetype,priority,assignee,reporter,labels,components,updated,description,parent,attachment";
+
+/// A page of `/rest/api/3/project/search`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectPage {
+    #[serde(default)]
+    pub values: Vec<ProjectRef>,
+    pub total: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectRef {
+    pub key: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComponentRef {
+    pub name: String,
+}
+
+/// A page of `/rest/api/3/label`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LabelPage {
+    #[serde(default)]
+    pub values: Vec<String>,
+    pub total: Option<usize>,
+}

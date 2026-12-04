@@ -407,6 +407,25 @@ impl JiraClient {
         Ok(boards)
     }
 
+    pub async fn projects(&self) -> Result<Vec<dto::ProjectRef>, JiraError> {
+        self.offset_pages("/rest/api/3/project/search", |page: dto::ProjectPage| {
+            (page.values, page.total)
+        })
+        .await
+    }
+
+    pub async fn components(&self, project: &str) -> Result<Vec<dto::ComponentRef>, JiraError> {
+        self.get(&format!("/rest/api/3/project/{project}/components"), &[])
+            .await
+    }
+
+    pub async fn labels(&self) -> Result<Vec<String>, JiraError> {
+        self.offset_pages("/rest/api/3/label", |page: dto::LabelPage| {
+            (page.values, page.total)
+        })
+        .await
+    }
+
     pub async fn active_sprints(&self, board_id: u64) -> Result<Vec<dto::SprintRef>, JiraError> {
         self.sprints(board_id, "active").await
     }
@@ -604,6 +623,79 @@ mod tests {
         let issues = client(&server).await.search("project = A").await.unwrap();
         let keys: Vec<_> = issues.iter().map(|i| i.key.as_str()).collect();
         assert_eq!(keys, ["A-1", "A-2"]);
+    }
+
+    #[tokio::test]
+    async fn match_values_come_from_projects_components_and_labels() {
+        use crate::config::settings::RepoField;
+        let server = MockServer::start().await;
+        Mock::given(path("/rest/api/3/project/search"))
+            .and(query_param("startAt", "0"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "values": [{"key": "ORB", "name": "Acmecorp Development"}],
+                "total": 2
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/api/3/project/search"))
+            .and(query_param("startAt", "1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "values": [{"key": "OPS", "name": "Operations"}],
+                "total": 2
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/api/3/project/ORB/components"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!([{"name": "Kestrel", "id": "1"}, {"name": "Cliff"}])),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/api/3/project/GONE/components"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(path("/rest/api/3/label"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "values": ["security", "spike"],
+                "total": 2,
+                "isLast": true
+            })))
+            .mount(&server)
+            .await;
+
+        let client = client(&server).await;
+        let values = |field| crate::jira::match_values(&client, field, &[]);
+        assert_eq!(
+            values(RepoField::Projects).await.unwrap(),
+            [
+                ("ORB".to_owned(), "Acmecorp Development".to_owned()),
+                ("OPS".to_owned(), "Operations".to_owned())
+            ]
+        );
+        assert_eq!(
+            values(RepoField::Labels).await.unwrap(),
+            [
+                ("security".to_owned(), String::new()),
+                ("spike".to_owned(), String::new())
+            ]
+        );
+        let components = crate::jira::match_values(
+            &client,
+            RepoField::Components,
+            &["GONE".into(), "ORB".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            components,
+            [
+                ("Kestrel".to_owned(), "ORB".to_owned()),
+                ("Cliff".to_owned(), "ORB".to_owned())
+            ],
+            "a project out of reach leaves the others"
+        );
     }
 
     #[tokio::test]

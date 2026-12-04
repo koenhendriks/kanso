@@ -82,6 +82,12 @@ pub enum Cmd {
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
     RemoveRepo(String),
+    /// What Jira has for a `RepoField::listed_by_jira` field; components of
+    /// these projects.
+    FetchMatchValues {
+        field: crate::config::settings::RepoField,
+        projects: Vec<String>,
+    },
     /// Writes one field of the repo with this name to the config.
     UpdateRepo {
         repo: Box<RepoConfig>,
@@ -1096,6 +1102,21 @@ impl Executor {
                             )));
                         }
                     }
+                });
+            }
+            Cmd::FetchMatchValues { field, projects } => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::start(format!(
+                        "{} from Jira for the settings",
+                        field.label().to_lowercase()
+                    ));
+                    let result = request.finish(jira::match_values(&jira, field, &projects).await);
+                    let _ = tx.send(Msg::Settings(SettingsEvent::MatchValues {
+                        field,
+                        projects,
+                        result,
+                    }));
                 });
             }
             Cmd::LoadSettings => {

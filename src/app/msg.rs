@@ -240,6 +240,13 @@ pub enum SettingsEvent {
     Saved(Result<Saved, String>),
     Tested(Result<Vec<crate::doctor::Check>, String>),
     Boards(Result<Vec<(u64, String)>, String>),
+    /// For `Cmd::FetchMatchValues`: values with what they say about
+    /// themselves.
+    MatchValues {
+        field: crate::config::settings::RepoField,
+        projects: Vec<String>,
+        result: Result<Vec<(String, String)>, String>,
+    },
     PromptRead {
         kind: crate::claude::prompt::PromptKind,
         result: Result<String, String>,

@@ -284,9 +284,9 @@ fn render_repo(frame: &mut Frame, area: Rect, state: &State, index: usize, pane:
     };
     let (selected, input) = match pane {
         SettingsPane::Repo { name, field } if *name == repo.name => (Some(*field), None),
-        SettingsPane::RepoEdit { name, field, input } if *name == repo.name => {
-            (Some(*field), Some(input))
-        }
+        SettingsPane::RepoEdit {
+            name, field, input, ..
+        } if *name == repo.name => (Some(*field), Some(input)),
         _ => (None, None),
     };
     let removing = matches!(pane, SettingsPane::RemoveRepo { .. });
@@ -365,6 +365,12 @@ fn render_repo(frame: &mut Frame, area: Rect, state: &State, index: usize, pane:
     } else {
         "⏎"
     };
+    if let (Some(field), Some(_), SettingsPane::RepoEdit { pick, .. }) = (selected, input, pane)
+        && let Some(found) = crate::app::settings::suggestions(state)
+    {
+        render_suggestions(frame, rest, field, found, *pick, state.spinner);
+        return;
+    }
     let lines = if removing {
         vec![
             Line::styled(
@@ -396,6 +402,67 @@ fn render_repo(frame: &mut Frame, area: Rect, state: &State, index: usize, pane:
         ]
     };
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rest);
+}
+
+/// What Jira lists for the field being typed, matching the word typed,
+/// below the repo's settings.
+fn render_suggestions(
+    frame: &mut Frame,
+    area: Rect,
+    field: RepoField,
+    found: Loadable<Vec<&crate::app::state::MatchValue>>,
+    pick: usize,
+    spinner: usize,
+) {
+    let what = field.label().to_lowercase();
+    let lines: Vec<Line> = match found {
+        Loadable::Loading => vec![Line::styled(
+            format!(
+                "{} Asking Jira for its {what}…",
+                SPINNER[spinner % SPINNER.len()]
+            ),
+            theme::muted(),
+        )],
+        Loadable::Failed(error) => vec![
+            Line::styled(format!("✗ {error}"), Style::new().fg(theme::error())),
+            Line::styled("Type them instead.", theme::muted()),
+        ],
+        Loadable::Ready(list) if list.is_empty() => {
+            vec![Line::styled(format!("No {what} match."), theme::muted())]
+        }
+        Loadable::Ready(list) => {
+            let height = usize::from(area.height.max(1));
+            let offset = pick.saturating_sub(height.saturating_sub(1));
+            list.iter()
+                .enumerate()
+                .skip(offset)
+                .take(height)
+                .map(|(row, value)| {
+                    let on = row == pick;
+                    let style = if on {
+                        theme::bold().fg(theme::accent())
+                    } else {
+                        Style::new()
+                    };
+                    let mut spans = vec![
+                        Span::styled(if on { "▸ " } else { "  " }, style),
+                        Span::styled(value.value.clone(), style),
+                    ];
+                    if !value.detail.is_empty() {
+                        spans.push(Span::styled(format!("  {}", value.detail), theme::muted()));
+                    }
+                    if value.on_board > 0 {
+                        spans.push(Span::styled(
+                            format!("  {} on the board", value.on_board),
+                            theme::muted(),
+                        ));
+                    }
+                    Line::from(spans)
+                })
+                .collect()
+        }
+    };
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn render_add_repo(frame: &mut Frame, area: Rect, pane: &SettingsPane) {
