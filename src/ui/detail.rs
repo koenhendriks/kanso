@@ -26,6 +26,8 @@ pub struct Ticket<'a> {
     pub folds: TicketFolds,
     /// Description images, by their attachment URL (`State::ticket_images`).
     pub images: &'a HashMap<String, Loadable<ImageData>>,
+    /// Where it was sent on Slack (`share::shared_lines`).
+    pub shared: Vec<Line<'static>>,
 }
 
 /// `focused` is the full detail view (with `pane` for thread navigation);
@@ -44,6 +46,7 @@ pub fn render(
         comments,
         folds,
         images,
+        shared,
     } = ticket;
     let pane = if focused { pane } else { TicketPane::Ticket };
     let items = open_items(mrs);
@@ -148,6 +151,7 @@ pub fn render(
     if !tags.is_empty() {
         lines.push(Line::styled(tags.join(" · "), theme::muted()));
     }
+    lines.extend(shared);
     lines.push(Line::default());
 
     let accent = theme::current().accent;

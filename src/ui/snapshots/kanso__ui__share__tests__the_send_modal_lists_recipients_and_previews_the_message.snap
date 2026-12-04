@@ -1,0 +1,28 @@
+---
+source: src/ui/share.rs
+expression: terminal.backend().to_string()
+---
+"                                                                                          "
+"                                                                                          "
+"              ╭ Send SHOP-142 to ───────────────────────────────────────────╮             "
+"              │ > a person or channel                                       │             "
+"              │                                                             │             "
+"              │   Recent                                                    │             "
+"              │ ▸ #otter-dev                   14 members                   │             "
+"              │   On this ticket                                            │             "
+"              │   Mila Peters                  reporter                     │             "
+"              │   Lars Smit                    reviewer                     │             "
+"              │   Noor Bakker                  reviewer                     │             "
+"              │   Channels and people                                       │             "
+"              │   #releases                    52 members                   │             "
+"              │   #storefront                  31 members                   │             "
+"              │   Sanne de Wit                 @sanne                       │             "
+"              │                                                             │             "
+"              │                                                             │             "
+"              │                                                             │             "
+"              │                                                             │             "
+"              │ SHOP-142 Export invoices as CSV so finance can reconcile    │             "
+"              │ them (In Review, Robin Vos)                                 │             "
+"              ╰──────────── type to search · ↑/↓ pick · ⏎ send · esc cancel ╯             "
+"                                                                                          "
+"                                                                                          "

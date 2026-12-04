@@ -39,6 +39,14 @@ token = { cmd = "glab config get token --host gitlab.example.com" }
 # Projects to watch for merge requests. The origin remotes of [[repos]] are watched too.
 projects = []
 
+# Slack, with the session of your own Slack login in the browser: no Slack
+# app is needed. `kanso slack login` asks for both values, checks them and
+# stores them in the system keyring. `f` then sends what is in view.
+[slack]
+enabled = true
+token = { keyring = "slack-token" }
+cookie = { keyring = "slack-cookie" }
+
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
 # component or label named like the repo or an alias, or named in its summary
@@ -96,7 +104,7 @@ other_claude_sessions = "folded"
 # open, back, menu, move_menu, step_left, step_right, filter, preview, scope,
 # team, unassigned, backlog, by_person, refresh, claude, claude_edit, chat,
 # sessions, finish, link_chat, palette, worktree, browser, open_mr, ignore,
-# verdict, help, suspend,
+# verdict, share, share_edit, help, suspend,
 # group_by_project, ticket, description, threads, previous_view, next_view,
 # in a review thread reply and resolve, and on the settings screen reset,
 # save, test, discard. Alt+number always switches views, and Ctrl-] always

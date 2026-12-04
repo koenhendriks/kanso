@@ -22,6 +22,7 @@ pub enum Msg {
     Quit,
     Sync(SyncEvent),
     Gitlab(GitlabEvent),
+    Slack(SlackEvent),
     /// `updated_at`, `updated` and `status` below say which version a
     /// request was made for; an answer for an older one is dropped, so a
     /// slow reply never overwrites a newer one.
@@ -230,6 +231,17 @@ pub enum TermEvent {
     Failed {
         session_id: String,
         error: String,
+    },
+}
+
+#[derive(Debug)]
+pub enum SlackEvent {
+    Directory(Result<crate::domain::slack::Directory, String>),
+    /// The message's permalink, or why it was not sent.
+    Sent {
+        item: String,
+        to: crate::domain::slack::Recipient,
+        result: Result<String, String>,
     },
 }
 

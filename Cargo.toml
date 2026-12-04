@@ -25,7 +25,7 @@ portable-pty = "0.9.0"
 ratatui = "0.30"
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 regex = "1.13.2"
-reqwest = { version = "0.13", features = ["json", "gzip", "query"] }
+reqwest = { version = "0.13", features = ["json", "gzip", "query", "form"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 secrecy = "0.10"
 serde = { version = "1.0.229", features = ["derive"] }

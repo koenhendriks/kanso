@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 
 pub use edit::{ConfigDoc, Missing};
 pub use model::*;
-pub use secret::{GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, SecretSource, store_in_keyring};
+pub use secret::{
+    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, SLACK_COOKIE_KEYRING_ENTRY,
+    SLACK_TOKEN_KEYRING_ENTRY, SecretSource, store_in_keyring,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {

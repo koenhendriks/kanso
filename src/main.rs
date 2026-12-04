@@ -12,6 +12,7 @@ mod jira;
 mod paths;
 mod setup;
 mod singleton;
+mod slack;
 mod store;
 mod sync;
 mod term;
@@ -21,7 +22,7 @@ use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
 use tracing_subscriber::EnvFilter;
 
-use cli::{Cli, Command, ConfigCommand};
+use cli::{Cli, Command, ConfigCommand, SlackCommand};
 use paths::Paths;
 
 #[tokio::main]
@@ -57,6 +58,20 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Demo) => demo::run().await,
+        Some(Command::Slack(SlackCommand::Login)) => {
+            paths
+                .create_dirs()
+                .wrap_err("creating cache/state directories")?;
+            let _log_guard = init_logging(&paths, cli.debug)?;
+            let mut doc = config::ConfigDoc::open(&paths.config)?;
+            if setup::run(&mut doc, config::Missing::slack_only()).await?
+                == setup::Outcome::Completed
+                && doc.to_config().is_ok_and(|c| c.slack.active())
+            {
+                println!("Slack: logged in. A running Kanso picks it up when restarted.");
+            }
+            Ok(())
+        }
         Some(Command::ServeLink { title, url }) => {
             clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))
         }

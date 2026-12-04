@@ -315,6 +315,11 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             key,
             result: Ok(()),
         }),
+        Cmd::SlackSend { item, to, .. } => Some(Msg::Slack(crate::app::msg::SlackEvent::Sent {
+            item,
+            to,
+            result: Ok("https://example.slack.com/archives/C01/p1700000000000100".into()),
+        })),
         Cmd::Launch { .. }
         | Cmd::StartChat(_)
         | Cmd::LoadPrompt(_)
@@ -359,6 +364,7 @@ pub fn state(now: Timestamp) -> State {
     state.apply_gitlab(gitlab(now));
     state.gitlab.enabled = true;
     state.gitlab.sync.last_ok = Some(now - 12.seconds());
+    state.slack = slack(now);
 
     let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
@@ -761,6 +767,56 @@ fn jira(now: Timestamp) -> JiraSnapshot {
         backlog: Some(backlog),
         mr_links: HashMap::new(),
     }
+}
+
+/// Made-up people and channels to send to, and one earlier send.
+fn slack(now: Timestamp) -> crate::app::state::Slack {
+    use crate::domain::slack::{
+        Conversation, ConversationKind, Directory, Share, SlackUser, Target,
+    };
+    let users = [
+        ME,
+        "Mila Peters",
+        "Lars Smit",
+        "Noor Bakker",
+        "Sanne de Wit",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, name)| SlackUser {
+        id: format!("U{i}"),
+        name: user(name).username,
+        real_name: name.into(),
+        display_name: String::new(),
+        email: Some(format!("{}@example.com", user(name).username)),
+    })
+    .collect();
+    let channel = |id: &str, name: &str, members| Conversation {
+        id: id.into(),
+        kind: ConversationKind::Channel { private: false },
+        name: name.into(),
+        members: Some(members),
+    };
+    crate::app::state::Slack::On(crate::app::state::SlackOn {
+        directory: crate::app::state::Loadable::Ready(Directory {
+            team_url: "https://example.slack.com/".into(),
+            me: "U0".into(),
+            users,
+            conversations: vec![
+                channel("C01", "otter-dev", 14),
+                channel("C02", "storefront", 31),
+                channel("C03", "releases", 52),
+            ],
+            fetched: Some(now),
+        }),
+        recents: vec![Target::Conversation("C01".into())],
+        shares: vec![Share {
+            item: "SHOP-142".into(),
+            to: "#otter-dev".into(),
+            permalink: "https://example.slack.com/archives/C01/p1700000000000000".into(),
+            at: now - 2.hours(),
+        }],
+    })
 }
 
 fn user(name: &str) -> GitlabUser {

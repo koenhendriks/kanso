@@ -12,6 +12,7 @@ pub mod msg;
 pub mod palette;
 mod review;
 pub mod settings;
+pub mod share;
 pub mod state;
 pub mod textarea;
 pub mod thread;
@@ -181,6 +182,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         );
         refreshers.push(gitlab_refresh);
     }
+    let (slack, slack_stale) = start_slack(&config, store.as_ref(), &mut state).await;
     spawn_signal_handler(tx.clone())?;
     // Kanso's own tmux server runs the Claude sessions, in tmux or not.
     spawn_tmux_poll(
@@ -204,6 +206,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         tx: tx.clone(),
         launch_task: None,
         gitlab,
+        slack,
         jira: client,
         referenced_mrs,
         chats: HashMap::new(),
@@ -212,6 +215,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         term_size: (80, 24),
         palette_search: None,
     };
+
+    if slack_stale {
+        exec.run(Cmd::SlackDirectory);
+    }
 
     let (mut terminal, _guard) = tui::init()?;
     ui::images::init();
@@ -289,6 +296,58 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     jira_sync.abort();
     tui::shutdown(terminal);
     result
+}
+
+/// How long the cached Slack directory is used before it is fetched again.
+const SLACK_DIRECTORY_AGE: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
+/// The Slack client, with the cached directory, recents and sends put in
+/// `state`; and whether the directory should be fetched now.
+async fn start_slack(
+    config: &Config,
+    store: Option<&Store>,
+    state: &mut State,
+) -> (Option<crate::slack::SlackClient>, bool) {
+    let client = match crate::slack::client(&config.slack) {
+        Ok(Some(client)) => client,
+        Ok(None) => return (None, false),
+        Err(err) => {
+            tracing::warn!(%err, "Slack is set up, but its login could not be read");
+            state.slack = state::Slack::Broken(err);
+            return (None, false);
+        }
+    };
+    let mut on = state::SlackOn {
+        directory: state::Loadable::Loading,
+        recents: vec![],
+        shares: vec![],
+    };
+    if let Some(store) = store {
+        match store
+            .load_value::<crate::domain::slack::Directory>(cmd::SLACK_DIRECTORY_KEY)
+            .await
+        {
+            Ok(Some(directory)) => on.directory = state::Loadable::Ready(directory),
+            Ok(None) => {}
+            Err(err) => tracing::debug!(%err, "cached Slack directory not read"),
+        }
+        match store.load_value(cmd::SLACK_RECENTS_KEY).await {
+            Ok(recents) => on.recents = recents.unwrap_or_default(),
+            Err(err) => tracing::debug!(%err, "Slack recents not read"),
+        }
+        match store.load_value(cmd::SLACK_SHARES_KEY).await {
+            Ok(shares) => on.shares = shares.unwrap_or_default(),
+            Err(err) => tracing::warn!(%err, "could not read what was sent to Slack"),
+        }
+    }
+    let stale = match &on.directory {
+        state::Loadable::Ready(directory) => directory
+            .fetched
+            .is_none_or(|at| jiff::Timestamp::now().duration_since(at) > SLACK_DIRECTORY_AGE),
+        _ => true,
+    };
+    state.slack = state::Slack::On(on);
+    (Some(client), stale)
 }
 
 /// `Ok(None)` when GitLab is not configured; `Err` when it is but the token

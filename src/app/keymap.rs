@@ -87,6 +87,10 @@ pub enum Action {
     /// Shift+Enter in the Claude view: a new chat, linked to a ticket or
     /// merge request picked from a search.
     LinkChat,
+    /// `f`: the ticket or merge request in view, to someone on Slack.
+    Share,
+    /// `F`: the same, with the message opened for editing first.
+    ShareEdit,
 }
 
 impl Action {
@@ -145,6 +149,8 @@ impl Action {
         ("palette", Action::Palette),
         ("verdict", Action::Verdict),
         ("link_chat", Action::LinkChat),
+        ("share", Action::Share),
+        ("share_edit", Action::ShareEdit),
     ];
 }
 
@@ -393,6 +399,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
             KeyCode::Char('v') => Some(Verdict),
+            KeyCode::Char('f') => Some(Share),
+            KeyCode::Char('F') => Some(ShareEdit),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('/') => Some(Filter),
@@ -422,6 +430,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('R') => Some(ReviewMr),
             KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('Y') => Some(CopyTicketLink),
+            KeyCode::Char('f') => Some(Share),
+            KeyCode::Char('F') => Some(ShareEdit),
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),
@@ -480,6 +490,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('i') => Some(Ignore),
             KeyCode::Char('s') => Some(Sessions),
             KeyCode::Char('v') => Some(Verdict),
+            KeyCode::Char('f') => Some(Share),
+            KeyCode::Char('F') => Some(ShareEdit),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('a') => Some(Chat),
@@ -508,6 +520,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('R') => Some(ReviewMr),
         KeyCode::Char('s') => Some(Sessions),
         KeyCode::Char('v') => Some(Verdict),
+        KeyCode::Char('f') => Some(Share),
+        KeyCode::Char('F') => Some(ShareEdit),
         _ => None,
     };
     if common.is_some() {

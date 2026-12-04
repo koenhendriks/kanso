@@ -22,6 +22,8 @@ pub struct Config {
     pub ui: UiConfig,
     #[serde(default)]
     pub notifications: NotificationsConfig,
+    #[serde(default)]
+    pub slack: SlackConfig,
     /// Action name to key, replacing the action's own keys.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, String>,
@@ -65,6 +67,35 @@ pub struct GitlabConfig {
 impl GitlabConfig {
     pub fn enabled(&self) -> bool {
         !self.host.trim().is_empty() && self.token.is_some()
+    }
+}
+
+/// Slack, through the session of the user's own browser login: no app can
+/// be installed in the workspace, and only a session can post as the user.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SlackConfig {
+    /// False when Slack was skipped in the setup or turned off.
+    pub enabled: bool,
+    /// The `xoxc-` token the Slack web client sends with every call.
+    pub token: Option<SecretSource>,
+    /// The browser's `d` cookie, which the token is only valid with.
+    pub cookie: Option<SecretSource>,
+}
+
+impl Default for SlackConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            token: None,
+            cookie: None,
+        }
+    }
+}
+
+impl SlackConfig {
+    pub fn active(&self) -> bool {
+        self.enabled && self.token.is_some() && self.cookie.is_some()
     }
 }
 

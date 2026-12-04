@@ -8,7 +8,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use super::msg::{CreateFailure, Created, LaunchEvent, Msg, Saved, SettingsEvent, TermEvent};
+use super::msg::{
+    CreateFailure, Created, LaunchEvent, Msg, Saved, SettingsEvent, SlackEvent, TermEvent,
+};
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::LaunchSpec;
 use crate::claude::prompt::PromptKind;
@@ -96,6 +98,18 @@ pub enum Cmd {
     SaveLanePrefs(LanePrefs),
     /// What the palette was last used on.
     SaveRecents(Vec<super::palette::Target>),
+    /// Everyone and every conversation on Slack, for the Send modal.
+    SlackDirectory,
+    /// A message to Slack, as the user.
+    SlackSend {
+        item: String,
+        to: crate::domain::slack::Recipient,
+        text: String,
+    },
+    SaveSlack {
+        recents: Vec<crate::domain::slack::Target>,
+        shares: Vec<crate::domain::slack::Share>,
+    },
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     PaletteSearch(String),
@@ -217,6 +231,9 @@ pub enum Cmd {
 
 /// Where the palette's recents are kept in the store.
 pub const RECENTS_KEY: &str = "ui.palette_recents";
+pub const SLACK_DIRECTORY_KEY: &str = "slack.directory";
+pub const SLACK_RECENTS_KEY: &str = "slack.recents";
+pub const SLACK_SHARES_KEY: &str = "slack.shares";
 
 pub struct Executor {
     pub store: Option<Store>,
@@ -229,6 +246,7 @@ pub struct Executor {
     pub tx: UnboundedSender<Msg>,
     pub launch_task: Option<JoinHandle<()>>,
     pub gitlab: Option<GitlabClient>,
+    pub slack: Option<crate::slack::SlackClient>,
     pub jira: JiraClient,
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
     /// Running chat processes, by the key of their session.
@@ -964,6 +982,65 @@ impl Executor {
                     let _ = tx.send(Msg::IssueCreated(result));
                 });
             }
+            Cmd::SlackDirectory => {
+                let tx = self.tx.clone();
+                let (Some(client), store) = (self.slack.clone(), self.store.clone()) else {
+                    tracing::debug!("Slack directory asked for without a Slack client");
+                    let _ = tx.send(Msg::Slack(SlackEvent::Directory(Err(
+                        "Slack is not set up".into(),
+                    ))));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::start("Slack people and channels");
+                    let result = request.finish(crate::slack::directory(&client).await);
+                    if let (Ok(directory), Some(store)) = (&result, store) {
+                        tracing::info!(
+                            users = directory.users.len(),
+                            conversations = directory.conversations.len(),
+                            "Slack directory loaded"
+                        );
+                        if let Err(err) = store
+                            .save_value(SLACK_DIRECTORY_KEY, directory.clone())
+                            .await
+                        {
+                            tracing::warn!(%err, "could not cache the Slack directory");
+                        }
+                    }
+                    let _ = tx.send(Msg::Slack(SlackEvent::Directory(result)));
+                });
+            }
+            Cmd::SlackSend { item, to, text } => {
+                let tx = self.tx.clone();
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%item, "Slack send without a Slack client");
+                    let _ = tx.send(Msg::Slack(SlackEvent::Sent {
+                        item,
+                        to,
+                        result: Err("Slack is not set up".into()),
+                    }));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::write(format!("send {item} to {} on Slack", to.label));
+                    let result =
+                        request.finish(crate::slack::send(&client, &to.target, &text).await);
+                    let _ = tx.send(Msg::Slack(SlackEvent::Sent { item, to, result }));
+                });
+            }
+            Cmd::SaveSlack { recents, shares } => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(SLACK_RECENTS_KEY, recents).await {
+                        tracing::warn!(%err, "could not save Slack's recent recipients");
+                    }
+                    if let Err(err) = store.save_value(SLACK_SHARES_KEY, shares).await {
+                        tracing::warn!(%err, "could not save what was sent to Slack");
+                    }
+                });
+            }
             Cmd::SaveRecents(recents) => {
                 let Some(store) = self.store.clone() else {
                     return;
@@ -1143,15 +1220,16 @@ impl Executor {
                     let result = match edited_config(&path, &changes) {
                         Ok(config) => {
                             let request = Request::start("connection test from the settings");
-                            let (jira, gitlab) = tokio::join!(
+                            let (jira, gitlab, slack) = tokio::join!(
                                 crate::doctor::check_jira(&config),
-                                crate::doctor::check_gitlab(&config)
+                                crate::doctor::check_gitlab(&config),
+                                crate::doctor::check_slack(&config)
                             );
                             let _ = request.finish(Ok::<(), String>(()));
-                            for check in [&jira, &gitlab] {
+                            for check in [&jira, &gitlab, &slack] {
                                 tracing::info!(name = check.name, verdict = ?check.verdict, detail = %check.detail, "settings test");
                             }
-                            Ok(vec![jira, gitlab])
+                            Ok(vec![jira, gitlab, slack])
                         }
                         Err(err) => Err(err),
                     };

@@ -15,6 +15,7 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 - Milestone 3, GitLab merge requests: done
 - Milestone 4, search, Jira comments and in-app chat with Claude: done
 - Milestone 5, settings screen, notifications, `kanso doctor`, keyring tokens, configurable keys, ASCII mode and packaging: done
+- Slack, sending tickets and merge requests (S1 in `docs/SLACK.md`): done; the Slack view comes next
 
 ## Getting started
 
@@ -52,6 +53,10 @@ The first start walks through everything Kanso needs. Each step is saved as soon
 **4. Add a repository (optional).** The checkout Kanso creates worktrees in when you press `c`. Tab completes paths; leave it empty to skip and Kanso asks again the first time you need it. More repositories are added later under Repositories in [Settings](#settings).
 
 ![Add a repository](docs/images/onboarding-4-repo.png)
+
+**5. Connect to GitLab (optional).** Your GitLab and a token with the `read_api` scope; with `glab` installed its token is used. Leave the site empty to keep GitLab off.
+
+**6. Log in to Slack (optional).** The token and `d` cookie of your Slack login in the browser, so Kanso can [send to Slack](#slack) as you. Leave both empty to skip; `kanso slack login` asks again later.
 
 ## Teams and sprints
 
@@ -129,6 +134,14 @@ The commands include going to each view, refreshing, the board's scope, team, la
 
 While Claude has the keys in the Claude view, or a text field does, `Ctrl+K` is theirs; `Ctrl-]` first reaches the palette from a Claude session.
 
+## Slack
+
+`f` sends the ticket or merge request in view to someone or a channel on Slack, as you: from the board, the ticket detail (a selected thread or failed job sends its merge request), the Dashboard, the Merge requests view and the Claude view, and from the palette ("Send to Slack…" on every ticket, merge request, thread, job and session). A popup lists where it can go: before you type, who you sent to lately and the people on the item (assignee, reporter, the merge request's author, reviewers and assignees, found on Slack by username, email or name), then every channel you are in and everyone in the workspace; typing searches them all. `Enter` sends one line, such as `SHOP-142 Export invoices as CSV (In Review, Robin Vos)` with the key linking to the ticket, or `storefront!476 Round VAT per invoice (pipeline failed, 1 approval left)`; the bottom of the popup shows it. `F` does the same but opens the message in an editor first, to change or add to it (`Ctrl-s` sends, `Esc` goes back to the recipients).
+
+Where something was sent shows in its ticket detail and merge request panel ("Slack  #otter-dev, 04 Dec 09:12" with a link to the message).
+
+No Slack app is needed: Kanso uses the session of your own Slack login in the browser, a token (`xoxc-…`) and the `d` cookie. `kanso slack login` (or the last step of the setup) asks for both, checks them and keeps them in the system keyring. To find them, open your workspace in the browser and its developer tools: the token is the `token` form value of any request to `/api/` in the Network tab, the cookie is the value of `d` under Cookies in the Application (Chrome) or Storage (Firefox) tab. They stay valid as long as that browser session: after signing out of Slack there, run `kanso slack login` again. The pair is as good as your password for Slack, so it is only ever sent to slack.com and never logged. People and channels are cached and refreshed once a day. `docs/SLACK.md` has the plan, including the Slack view still to come.
+
 ## Colors
 
 On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and follows theme switches while it runs. Elsewhere it uses your terminal's colors, so it matches whatever terminal theme you have. Set `theme = "terminal"` under `[ui]` to always use the terminal's colors.
@@ -168,6 +181,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `A` | add yourself as an assignee of the merge request in view on GitLab (the same one `O` shows), from every view, the board's ticket menu and the palette; keeps the others, and the panel shows "Assigned" |
 | `R` | add yourself as a reviewer of the merge request in view, the same way (every view, the ticket menu, the palette); keeps the existing reviewers, shown on the panel's "Reviewers" line |
 | `v` | give your review verdict on the merge request in view, as GitLab's Approve or Request changes: from every view, the board's ticket menu and the palette |
+| `f` / `F` | [send to Slack](#slack): the ticket or merge request in view, as one line, or (`F`) with the message opened for editing first |
 | `i` | ignore the ticket (on the board), or the selected item on the Dashboard and in the Merge requests view: it no longer shows there or notifies; Settings lists what is ignored |
 | `Ctrl+K` | the [command palette](#command-palette): search everything, act on it, create Jira tickets |
 | `?` | every key of the screen you are on |
@@ -232,7 +246,7 @@ If Kanso is ever killed in a way that leaves your terminal in a strange state, r
 
 ## Doctor
 
-`kanso doctor` checks everything Kanso depends on in one go: the config, signing in to Jira and GitLab, each repository (and which GitLab project it checks out), `git`, `claude` (including the flags Kanso uses), `tmux`, the notification daemon and the cache. Each line says what is wrong and what to do; it exits non-zero when something Kanso needs does not work.
+`kanso doctor` checks everything Kanso depends on in one go: the config, signing in to Jira, GitLab and Slack, each repository (and which GitLab project it checks out), `git`, `claude` (including the flags Kanso uses), `tmux`, the notification daemon and the cache. Each line says what is wrong and what to do; it exits non-zero when something Kanso needs does not work.
 
 ## Notifications
 

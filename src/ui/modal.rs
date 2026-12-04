@@ -99,6 +99,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::Verdict { mr, cursor } => render_verdict(frame, state, mr, *cursor),
         Modal::Help => render_help(frame, state),
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
+        Modal::Send(send) => super::share::render(frame, state, send),
     }
 }
 
@@ -536,7 +537,13 @@ fn render_add_repo(frame: &mut Frame, label: &str, input: &TextField, error: Opt
 }
 
 /// Returns the popup's inner area, for callers that draw widgets on top.
-fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: bool) -> Rect {
+pub(super) fn popup(
+    frame: &mut Frame,
+    title: &str,
+    lines: Vec<Line>,
+    footer: &str,
+    error: bool,
+) -> Rect {
     let area = frame.area();
     let content_width = lines
         .iter()
@@ -574,7 +581,7 @@ fn popup(frame: &mut Frame, title: &str, lines: Vec<Line>, footer: &str, error: 
     inner
 }
 
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let [row] = Layout::vertical([Constraint::Length(height)])
         .flex(Flex::Center)
         .areas(area);

@@ -8,6 +8,7 @@ pub mod mr;
 pub mod notify;
 pub mod repo;
 pub mod session;
+pub mod slack;
 
 pub use board::{BoardLayout, ColumnDef};
 pub use filter::Scope;

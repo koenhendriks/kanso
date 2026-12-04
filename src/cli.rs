@@ -37,6 +37,9 @@ pub enum Command {
     Doctor,
     /// Open the board on made-up tickets and merge requests, without Jira or GitLab
     Demo,
+    /// Slack: log in with the session of your browser
+    #[command(subcommand)]
+    Slack(SlackCommand),
     /// Holds a link on the clipboard, as rich text, until something else is
     /// copied; Kanso starts it when it copies a link
     #[command(hide = true)]
@@ -54,4 +57,11 @@ pub enum ConfigCommand {
     Path,
     /// Validate the config, resolve secrets and test the Jira connection
     Check,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SlackCommand {
+    /// Store the token and cookie of your Slack login in the browser, after
+    /// checking them
+    Login,
 }

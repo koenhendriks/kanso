@@ -237,6 +237,11 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
             .unwrap_or_else(|| key.to_string());
         lines.push(fact("Ticket", summary));
     }
+    lines.extend(super::share::shared_lines(
+        state,
+        &crate::domain::slack::mr_reference(mr),
+        11,
+    ));
     lines.push(Line::styled(mr.web_url.clone(), theme::muted()));
 
     if mr.partial {

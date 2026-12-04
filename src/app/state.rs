@@ -282,6 +282,86 @@ pub enum Modal {
         target: Box<super::thread::ThreadTarget>,
         editor: TextArea,
     },
+    /// `f` / `F`: the ticket or merge request in view, to Slack.
+    Send(Box<SendModal>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendModal {
+    pub item: crate::domain::slack::Item,
+    /// The people on the item, offered before anything is typed.
+    pub people: Vec<crate::domain::slack::ItemPerson>,
+    /// `F`: the message opens in the editor before it is sent.
+    pub edit: bool,
+    pub stage: SendStage,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SendStage {
+    /// Choosing who or where; `cursor` counts recipients, not headings.
+    Pick { query: TextField, cursor: usize },
+    Edit {
+        to: crate::domain::slack::Recipient,
+        editor: TextArea,
+    },
+    Sending {
+        to: crate::domain::slack::Recipient,
+        text: String,
+    },
+    Failed {
+        to: crate::domain::slack::Recipient,
+        text: String,
+        error: String,
+    },
+}
+
+impl SendStage {
+    pub fn pick() -> Self {
+        Self::Pick {
+            query: TextField::default(),
+            cursor: 0,
+        }
+    }
+}
+
+/// Slack as the app knows it.
+#[derive(Debug, Default)]
+pub enum Slack {
+    /// Not set up, or turned off.
+    #[default]
+    Off,
+    /// Set up, but the login could not be read.
+    Broken(String),
+    On(SlackOn),
+}
+
+#[derive(Debug)]
+pub struct SlackOn {
+    pub directory: Loadable<crate::domain::slack::Directory>,
+    /// Who was last sent to, most recent first.
+    pub recents: Vec<crate::domain::slack::Target>,
+    /// What was sent, most recent first.
+    pub shares: Vec<crate::domain::slack::Share>,
+}
+
+impl Slack {
+    pub fn on(&self) -> Option<&SlackOn> {
+        match self {
+            Self::On(on) => Some(on),
+            _ => None,
+        }
+    }
+
+    /// Where `item` (`ORB-1`, `kestrel!812`) was sent, most recent first.
+    pub fn shares_of<'a>(
+        &'a self,
+        item: &'a str,
+    ) -> impl Iterator<Item = &'a crate::domain::slack::Share> {
+        self.on()
+            .into_iter()
+            .flat_map(|on| on.shares.iter())
+            .filter(move |share| share.item == item)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1591,6 +1671,7 @@ pub struct State {
     pub ignored_tickets: BTreeMap<IssueKey, Ignored>,
     /// What the palette was last used on, the latest first.
     pub palette_recents: Vec<super::palette::Target>,
+    pub slack: Slack,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
     pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
@@ -1644,6 +1725,7 @@ impl State {
             claude: HashMap::new(),
             ignored_tickets: BTreeMap::new(),
             palette_recents: Vec::new(),
+            slack: Slack::Off,
             create_types: None,
             spinner: 0,
             dirty: true,
@@ -2201,6 +2283,12 @@ impl State {
 
     pub fn animating(&self) -> bool {
         self.claude_counts().0 > 0
+            || matches!(&self.modal, Some(Modal::Send(send)) if matches!(send.stage, SendStage::Sending { .. }))
+            || matches!(&self.modal, Some(Modal::Send(_)))
+                && matches!(
+                    self.slack.on().map(|on| &on.directory),
+                    Some(Loadable::Loading)
+                )
             || self.gitlab.sync.in_flight
             || self.gitlab.merged_loading
             || self.sync.in_flight

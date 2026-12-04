@@ -15,6 +15,7 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::palette;
 use super::review;
 use super::settings;
+use super::share;
 use super::state::{
     ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
     Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem,
@@ -85,6 +86,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Verdict { .. })) {
                 return review::key(state, key);
+            }
+            if matches!(state.modal, Some(Modal::Send(_))) {
+                return share::key(state, key);
             }
             if state.modal == Some(Modal::Help) {
                 state.modal = None;
@@ -194,6 +198,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 state.dirty = true;
                 return palette::paste(state, &text);
             }
+            if matches!(state.modal, Some(Modal::Send(_))) {
+                share::paste(state, &text);
+                state.dirty = true;
+            }
             if state.modal.is_none() {
                 chat::paste(state, &text);
                 settings::paste(state, &text);
@@ -237,6 +245,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Gitlab(event) => {
             state.dirty = true;
             gitlab_event(state, event)
+        }
+        Msg::Slack(event) => {
+            state.dirty = true;
+            share::event(state, event)
         }
         Msg::MrDetail {
             id,
@@ -655,6 +667,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 vec![]
             }
         };
+    }
+    if matches!(action, Action::Share | Action::ShareEdit) {
+        return share::open(state, action == Action::ShareEdit);
     }
     // In the Claude view, `c` opens the selected session.
     if state.view == View::Claude && !matches!(action, Action::Help | Action::Suspend) {

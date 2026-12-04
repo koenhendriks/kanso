@@ -99,7 +99,7 @@ Kanso uses A. B stays the fallback should the session route have to go: only the
 
 ## 4. Milestones
 
-**S1: send.** What was asked for, on its own useful.
+**S1: send.** Done. What was asked for, on its own useful. As built: the directory is one cached value in the store's `kv` (not two tables), refreshed on start when older than a day; the "Shared on Slack" line is a `Slack` row with the permalink as a Ctrl-clickable link rather than a selectable row; sending a thread or failed job sends its merge request.
 `kanso slack login`, config, Settings section, wizard step, doctor check; client calls `auth.test`, `users.list`, `users.conversations`, `conversations.open`, `chat.postMessage`, `chat.getPermalink`; the cache; the Send modal from `f`/`F` and the palette with recents and the item's people; the share log and "Shared on Slack" in the ticket detail and merge request panel. Tests: the client against `wiremock`, the modal through `update`, `message_for` and `people_for` as unit tests, snapshots of the modal and the preview.
 
 **S2: the view.** Read and answer.

@@ -14,6 +14,7 @@ mod mr;
 mod palette;
 mod sections;
 mod settings;
+mod share;
 pub mod statusbar;
 pub mod theme;
 mod thread;
@@ -156,6 +157,7 @@ fn board_view(
                     comments: state.comments.get(&issue.key).map(|(_, c)| c),
                     folds: state.ticket_folds,
                     images: &state.ticket_images,
+                    shared: share::shared_lines(state, &issue.key.0, 7),
                 },
                 (open.scroll, open.pane),
                 true,
@@ -180,6 +182,7 @@ fn board_view(
                             comments: None,
                             folds: state.ticket_folds,
                             images: &state.ticket_images,
+                            shared: share::shared_lines(state, &issue.key.0, 7),
                         },
                         (0, crate::app::state::TicketPane::Ticket),
                         false,

@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::gitlab::{self, GitlabField};
+use super::slack::{SLACK_FIELDS, SlackField};
 use super::{Field, Step, Storage, Wizard};
 use crate::ui::{SPINNER, input, theme};
 
@@ -30,6 +31,13 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
         Step::Backlog => " ↑/↓ choose · ⏎ select · esc back ",
         Step::Gitlab => " tab next · ←/→ option · ⏎ continue (empty site skips) · esc back ",
         Step::Repo => " tab complete path · ⏎ add (empty skips) · esc back ",
+        Step::Slack => " tab next · ⏎ continue (both empty skips) · esc back ",
+    };
+    // Esc on the first step leaves the setup.
+    let footer = if step == 1 {
+        footer.replace("esc back", "esc quit")
+    } else {
+        footer.to_owned()
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -48,6 +56,7 @@ pub fn render(frame: &mut Frame, wizard: &Wizard) {
         Step::Backlog => backlog(frame, inner, wizard),
         Step::Gitlab => gitlab(frame, inner, wizard),
         Step::Repo => repo(frame, inner, wizard),
+        Step::Slack => slack(frame, inner, wizard),
     }
 }
 
@@ -528,6 +537,55 @@ fn repo(frame: &mut Frame, area: Rect, wizard: &Wizard) {
     );
     frame.render_widget(
         Paragraph::new(status_line(wizard, wizard.repo.error.as_ref())).wrap(Wrap { trim: true }),
+        status_area,
+    );
+}
+
+fn slack(frame: &mut Frame, area: Rect, wizard: &Wizard) {
+    let form = &wizard.slack;
+    let intro = heading(
+        "Log in to Slack (optional)",
+        &[
+            "Kanso sends tickets and merge requests to people and channels as you, with the session of your Slack login in the browser. Open your workspace in the browser, then the developer tools (F12):",
+            "Token: Network tab, any request to /api/, its token form value (xoxc-...).",
+            "Cookie: Application (Chrome) or Storage (Firefox) tab, Cookies, the value of d.",
+            "Both go into the system keyring. Leave them empty to skip; kanso slack login asks again later.",
+        ],
+    );
+    let [intro_area, fields_area, status_area] = Layout::vertical([
+        Constraint::Length(wrapped_height(&intro, area.width)),
+        Constraint::Length(4),
+        Constraint::Min(1),
+    ])
+    .areas(area);
+    frame.render_widget(Paragraph::new(intro).wrap(Wrap { trim: false }), intro_area);
+
+    let rows = Layout::vertical([Constraint::Length(2); 2]).split(fields_area);
+    for (field, row) in SLACK_FIELDS.iter().zip(rows.iter()) {
+        let focused = form.focus == *field;
+        let (label, value, placeholder) = match field {
+            SlackField::Token => ("Token", &form.token, "xoxc-..."),
+            SlackField::Cookie => ("Cookie d", &form.cookie, "xoxd-..."),
+        };
+        let [label_area, value_area] =
+            Layout::horizontal([Constraint::Length(LABEL_WIDTH), Constraint::Min(1)])
+                .areas(Rect { height: 1, ..*row });
+        let label_style = if focused {
+            theme::bold().fg(theme::accent())
+        } else {
+            Style::new()
+        };
+        frame.render_widget(
+            Line::styled(
+                format!("{}{label}", if focused { "▸ " } else { "  " }),
+                label_style,
+            ),
+            label_area,
+        );
+        input::render(frame, value_area, value, focused, true, placeholder);
+    }
+    frame.render_widget(
+        Paragraph::new(status_line(wizard, form.error.as_ref())).wrap(Wrap { trim: true }),
         status_area,
     );
 }

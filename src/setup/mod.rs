@@ -5,6 +5,7 @@
 //! step to the config file straight away so quitting halfway keeps progress.
 
 mod gitlab;
+mod slack;
 mod view;
 
 use std::time::Duration;
@@ -22,6 +23,7 @@ use crate::paths::{check_repo_dir, complete_dir, repo_name};
 use crate::term::{input::InputTask, tui};
 use crate::ui;
 use gitlab::{GITLAB_FIELDS, GitlabField, GitlabForm};
+use slack::{SLACK_FIELDS, SlackForm};
 
 const TOKEN_ENV: &str = "KANSO_JIRA_TOKEN";
 
@@ -39,6 +41,7 @@ enum Step {
     Backlog,
     Repo,
     Gitlab,
+    Slack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +83,9 @@ impl Storage {
 }
 
 /// Keyring entries for the tokens the wizard stores there.
-use crate::config::{GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY};
+use crate::config::{
+    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, SLACK_COOKIE_KEYRING_ENTRY, SLACK_TOKEN_KEYRING_ENTRY,
+};
 
 struct ConnectForm {
     host: Input,
@@ -188,6 +193,8 @@ enum Event {
     Boards(Result<Vec<Board>, String>),
     Sprints(Result<Vec<String>, String>),
     GitlabConnected(Result<String, String>),
+    /// Who and in which workspace.
+    SlackConnected(Result<(String, String), String>),
     FutureSprints(Result<Vec<String>, String>),
 }
 
@@ -206,6 +213,7 @@ struct Wizard {
     backlog: BacklogPicker,
     repo: RepoForm,
     gitlab: GitlabForm,
+    slack: SlackForm,
     client: Option<JiraClient>,
     signed_in_as: Option<String>,
     busy: Option<&'static str>,
@@ -316,6 +324,9 @@ impl Wizard {
         if missing.gitlab {
             steps.push(Step::Gitlab);
         }
+        if missing.slack {
+            steps.push(Step::Slack);
+        }
 
         let mut wizard = Self {
             step: steps.first().copied().unwrap_or(Step::Repo),
@@ -353,6 +364,7 @@ impl Wizard {
                     .unwrap_or_default(),
                 missing.gitlab && gitlab::glab_installed(),
             ),
+            slack: SlackForm::default(),
             client,
             signed_in_as: None,
             busy: None,
@@ -400,6 +412,7 @@ impl Wizard {
             Step::Backlog => self.backlog_key(key, doc, tx),
             Step::Repo => self.repo_key(key, doc, tx),
             Step::Gitlab => self.gitlab_key(key, doc, tx),
+            Step::Slack => self.slack_key(key, doc, tx),
         }
     }
 
@@ -429,6 +442,10 @@ impl Wizard {
                 GitlabField::Secret => &mut self.gitlab.secret,
                 GitlabField::Storage => return,
             },
+            Step::Slack => {
+                self.slack.error = None;
+                self.slack.input()
+            }
         };
         ui::input::paste(input, text);
     }
@@ -646,6 +663,36 @@ impl Wizard {
                     return Flow::Continue;
                 }
                 self.signed_in_as = Some(name);
+                self.advance(tx)
+            }
+            Event::SlackConnected(Err(error)) => {
+                self.busy = None;
+                self.slack.error = Some(error);
+                Flow::Continue
+            }
+            Event::SlackConnected(Ok((name, team))) => {
+                self.busy = None;
+                doc.set_bool("slack", "enabled", true);
+                doc.set_secret(
+                    "slack",
+                    "token",
+                    &SecretSource::Keyring {
+                        keyring: SLACK_TOKEN_KEYRING_ENTRY.to_owned(),
+                    },
+                );
+                doc.set_secret(
+                    "slack",
+                    "cookie",
+                    &SecretSource::Keyring {
+                        keyring: SLACK_COOKIE_KEYRING_ENTRY.to_owned(),
+                    },
+                );
+                if let Err(err) = doc.save() {
+                    self.slack.error =
+                        Some(format!("could not write {}: {err}", doc.path().display()));
+                    return Flow::Continue;
+                }
+                self.signed_in_as = Some(format!("{name} ({team})"));
                 self.advance(tx)
             }
             Event::Sprints(result) => {
@@ -932,6 +979,89 @@ impl Wizard {
     }
 }
 
+impl Wizard {
+    fn slack_key(
+        &mut self,
+        key: KeyEvent,
+        doc: &mut ConfigDoc,
+        tx: &UnboundedSender<Event>,
+    ) -> Flow {
+        let form = &mut self.slack;
+        let index = SLACK_FIELDS
+            .iter()
+            .position(|f| *f == form.focus)
+            .unwrap_or(0);
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => {
+                form.focus = SLACK_FIELDS[(index + 1) % SLACK_FIELDS.len()];
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                form.focus = SLACK_FIELDS[(index + SLACK_FIELDS.len() - 1) % SLACK_FIELDS.len()];
+            }
+            KeyCode::Enter if form.is_empty() => {
+                // Remembered as "Slack off", so the step is not asked again.
+                doc.set_bool("slack", "enabled", false);
+                if let Err(err) = doc.save() {
+                    form.error = Some(format!("could not write {}: {err}", doc.path().display()));
+                    return Flow::Continue;
+                }
+                return self.advance(tx);
+            }
+            KeyCode::Enter => {
+                if let Some(field) = form.first_empty() {
+                    form.error = Some("Fill in both, or leave both empty to skip".into());
+                    form.focus = field;
+                    return Flow::Continue;
+                }
+                // Into the keyring first: the check reads them back from there.
+                let stored =
+                    config::store_in_keyring(SLACK_TOKEN_KEYRING_ENTRY, form.token.value())
+                        .and_then(|()| {
+                            config::store_in_keyring(
+                                SLACK_COOKIE_KEYRING_ENTRY,
+                                form.cookie.value(),
+                            )
+                        });
+                if let Err(err) = stored {
+                    form.error = Some(err.to_string());
+                    return Flow::Continue;
+                }
+                form.error = None;
+                self.busy = Some("Checking your Slack login…");
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let result = async {
+                        let config = crate::config::SlackConfig {
+                            enabled: true,
+                            token: Some(SecretSource::Keyring {
+                                keyring: SLACK_TOKEN_KEYRING_ENTRY.to_owned(),
+                            }),
+                            cookie: Some(SecretSource::Keyring {
+                                keyring: SLACK_COOKIE_KEYRING_ENTRY.to_owned(),
+                            }),
+                        };
+                        let client = crate::slack::client(&config)?
+                            .ok_or_else(|| "Slack is not set up".to_owned())?;
+                        let me = crate::slack::auth_test(&client)
+                            .await
+                            .map_err(|e| e.to_string())?;
+                        Ok((me.user, me.team))
+                    }
+                    .await;
+                    let _ = tx.send(Event::SlackConnected(result));
+                });
+            }
+            _ => {
+                if let Some(request) = ui::input::request(key) {
+                    form.input().handle(request);
+                    form.error = None;
+                }
+            }
+        }
+        Flow::Continue
+    }
+}
+
 /// The wizard shows these on screen; the log keeps them for later.
 fn log_event(event: &Event) {
     match event {
@@ -939,6 +1069,10 @@ fn log_event(event: &Event) {
         Event::Connected(Err(err)) => tracing::warn!(%err, "setup: Jira sign-in failed"),
         Event::GitlabConnected(Ok(name)) => tracing::info!(%name, "setup: signed in to GitLab"),
         Event::GitlabConnected(Err(err)) => tracing::warn!(%err, "setup: GitLab sign-in failed"),
+        Event::SlackConnected(Ok((name, team))) => {
+            tracing::info!(%name, %team, "setup: signed in to Slack");
+        }
+        Event::SlackConnected(Err(err)) => tracing::warn!(%err, "setup: Slack sign-in failed"),
         Event::Boards(Ok(boards)) => tracing::debug!(count = boards.len(), "setup: boards loaded"),
         Event::Boards(Err(err)) => tracing::warn!(%err, "setup: could not load boards"),
         Event::Sprints(Ok(sprints)) => {
@@ -1043,7 +1177,8 @@ mod tests {
                 Step::Team,
                 Step::Backlog,
                 Step::Repo,
-                Step::Gitlab
+                Step::Gitlab,
+                Step::Slack
             ]
         );
         assert_eq!(wizard.connect.focus, Field::Host);
@@ -1127,6 +1262,35 @@ mod tests {
         wizard.step = Step::Gitlab;
         wizard.gitlab = GitlabForm::new("https://git.example.com".into(), true);
         insta::assert_snapshot!(render(&wizard, 80, 22));
+    }
+
+    #[test]
+    fn slack_step_explains_where_the_login_comes_from() {
+        let mut wizard = fresh_wizard();
+        wizard.step = Step::Slack;
+        insta::assert_snapshot!(render(&wizard, 80, 26));
+    }
+
+    #[tokio::test]
+    async fn slack_step_skips_when_left_empty_and_asks_for_both() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        let mut wizard = Wizard::new(&doc, &Missing::slack_only());
+        assert_eq!(wizard.steps, [Step::Slack]);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let enter = KeyEvent::from(KeyCode::Enter);
+
+        wizard.slack.token = Input::new("xoxc-1".into());
+        assert!(matches!(wizard.key(enter, &mut doc, &tx), Flow::Continue));
+        assert_eq!(wizard.slack.focus, slack::SlackField::Cookie);
+        assert!(wizard.slack.error.is_some());
+
+        wizard.slack.token = Input::default();
+        assert!(matches!(wizard.key(enter, &mut doc, &tx), Flow::Done));
+        assert!(!doc.missing().slack);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("[slack]\nenabled = false"), "{saved}");
     }
 
     #[test]

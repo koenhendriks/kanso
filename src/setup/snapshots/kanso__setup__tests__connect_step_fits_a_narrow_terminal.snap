@@ -3,7 +3,7 @@ source: src/setup/mod.rs
 expression: "render(&fresh_wizard(), 64, 24)"
 ---
 "                                                                "
-"  ╭ Kanso setup ──────────────────────────────── step 1 of 6 ╮  "
+"  ╭ Kanso setup ──────────────────────────────── step 1 of 7 ╮  "
 "  │                                                          │  "
 "  │ Connect to Jira                                          │  "
 "  │                                                          │  "

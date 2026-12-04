@@ -29,11 +29,21 @@ pub struct Missing {
     /// No `[gitlab]` section at all. An empty host means the user turned
     /// GitLab off, which is a choice rather than something missing.
     pub gitlab: bool,
+    /// No `[slack]` section: neither logged in nor skipped.
+    pub slack: bool,
 }
 
 impl Missing {
     pub fn needs_setup(&self) -> bool {
-        self.connection.is_some() || self.board || self.gitlab
+        self.connection.is_some() || self.board || self.gitlab || self.slack
+    }
+
+    /// Only the Slack login, for `kanso slack login`.
+    pub fn slack_only() -> Self {
+        Self {
+            slack: true,
+            ..Self::default()
+        }
     }
 }
 
@@ -71,6 +81,7 @@ impl ConfigDoc {
             board: self.int("jira", "board_id").is_none(),
             repos: !self.has_repos(),
             gitlab: self.doc.get("gitlab").is_none(),
+            slack: self.doc.get("slack").is_none(),
         }
     }
 
@@ -393,7 +404,8 @@ mod tests {
         let doc = ConfigDoc::open(&tmp.path().join("config.toml")).unwrap();
         let missing = doc.missing();
         assert_eq!(missing.connection.as_deref(), Some("Jira site is not set"));
-        assert!(missing.board && missing.repos && missing.gitlab && missing.needs_setup());
+        assert!(missing.board && missing.repos && missing.gitlab && missing.slack);
+        assert!(missing.needs_setup());
     }
 
     #[test]
@@ -434,6 +446,7 @@ mod tests {
         doc.set_bool("jira", "only_active_sprint", false);
         doc.add_repo("api", "~/Code/api");
         doc.set_str("gitlab", "host", "");
+        doc.set_bool("slack", "enabled", false);
         doc.save().unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();

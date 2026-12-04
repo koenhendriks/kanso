@@ -28,6 +28,8 @@ const KEYRING_SERVICE: &str = "kanso";
 /// The keyring entries of the tokens typed into the setup or the settings.
 pub const JIRA_KEYRING_ENTRY: &str = "jira-token";
 pub const GITLAB_KEYRING_ENTRY: &str = "gitlab-token";
+pub const SLACK_TOKEN_KEYRING_ENTRY: &str = "slack-token";
+pub const SLACK_COOKIE_KEYRING_ENTRY: &str = "slack-cookie";
 
 impl std::fmt::Debug for SecretSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

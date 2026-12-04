@@ -72,6 +72,7 @@ pub async fn run(paths: &Paths) -> Vec<Check> {
     if let Some(config) = &config {
         checks.push(check_jira(config).await);
         checks.push(check_gitlab(config).await);
+        checks.push(check_slack(config).await);
         checks.extend(check_repos(config).await);
     }
     checks.push(check_git().await);
@@ -141,6 +142,23 @@ pub(crate) async fn check_gitlab(config: &Config) -> Check {
             "gitlab",
             format!("signing in to {}: {err}", config.gitlab.host),
         ),
+    }
+}
+
+pub(crate) async fn check_slack(config: &Config) -> Check {
+    if !config.slack.enabled {
+        return Check::ok("slack", "turned off");
+    }
+    let client = match crate::slack::client(&config.slack) {
+        Ok(Some(client)) => client,
+        Ok(None) => {
+            return Check::warn("slack", "not logged in; kanso slack login sets it up");
+        }
+        Err(err) => return Check::fail("slack", err),
+    };
+    match crate::slack::auth_test(&client).await {
+        Ok(me) => Check::ok("slack", format!("signed in as {} in {}", me.user, me.team)),
+        Err(err) => Check::fail("slack", err.to_string()),
     }
 }
 

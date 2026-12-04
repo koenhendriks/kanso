@@ -297,6 +297,10 @@ pub enum Do {
     Finish,
     Ignore,
     Unignore,
+    /// Send it (a ticket, else its merge request) to Slack.
+    Share,
+    /// The same, with the message opened for editing first.
+    ShareEdit,
 }
 
 /// Narrows the search to some kinds: `>` commands, `#` tickets, `!` merge
@@ -848,8 +852,33 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             list.push((Do::Verdict, "Approve or request changes", "v"));
         }
     }
+    if state.slack.on().is_some() && share_item(state, target).is_some() {
+        list.push((Do::Share, "Send to Slack…", "f"));
+        list.push((Do::ShareEdit, "Send to Slack, edited…", "F"));
+    }
     list.extend(ignore);
     list
+}
+
+/// What `Do::Share` sends for `target`: a ticket itself, a merge request
+/// (or a thread's or job's) itself, a session's subject.
+fn share_item(
+    state: &State,
+    target: &Target,
+) -> Option<(
+    crate::domain::slack::Item,
+    Vec<crate::domain::slack::ItemPerson>,
+)> {
+    use super::share;
+    match target {
+        Target::Ticket { key } => share::of_ticket(state, key),
+        Target::Mr { id } | Target::Thread { mr: id, .. } | Target::Job { mr: id, .. } => {
+            share::of_mr_id(state, id)
+        }
+        _ => ticket_of(state, target)
+            .and_then(|key| share::of_ticket(state, &key))
+            .or_else(|| mr_of(state, target).and_then(|id| share::of_mr_id(state, &id))),
+    }
 }
 
 fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
@@ -1421,6 +1450,18 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
                 .into_iter()
                 .collect(),
         });
+        return cmds;
+    }
+    if matches!(what, Do::Share | Do::ShareEdit) {
+        match share_item(state, target) {
+            Some((item, people)) => cmds.extend(super::share::open_for(
+                state,
+                item,
+                people,
+                what == Do::ShareEdit,
+            )),
+            None => state.notice = Some(Notice::info("Nothing here to send")),
+        }
         return cmds;
     }
     if matches!(
