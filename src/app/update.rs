@@ -5258,6 +5258,7 @@ mod tests {
         crate::app::state::Slack::On(Box::new(crate::app::state::SlackOn::new(Loadable::Ready(
             Directory {
                 team_url: "https://acme.slack.com/".into(),
+                team_id: "T1".into(),
                 me: "U0".into(),
                 users: vec![SlackUser {
                     id: "U1".into(),
@@ -5439,10 +5440,16 @@ mod tests {
             "what was shown is read: {cmds:?}"
         );
 
-        // `y` copies the message's link.
+        // `y` copies the message's link, `o` opens it in the desktop app.
         let cmds = update(&mut state, key('y'));
         assert!(matches!(cmds.as_slice(), [Cmd::Copy { text, .. }]
             if text == "https://acme.slack.com/archives/C1/p1700000000000100"));
+        let cmds = update(&mut state, key('o'));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::OpenUrl(url)]
+                if url == "slack://channel?team=T1&id=C1&message=1700000000.000100"),
+            "{cmds:?}"
+        );
 
         // `r` answers in the message's thread.
         let cmds = update(&mut state, key('r'));

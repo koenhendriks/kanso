@@ -64,6 +64,7 @@ pub async fn directory(client: &SlackClient) -> Result<Directory, SlackError> {
         .collect();
     Ok(Directory {
         team_url: me.url,
+        team_id: me.team_id,
         me: me.user_id,
         users,
         conversations,
@@ -348,6 +349,7 @@ mod tests {
             .await;
         let directory = directory(&client(&server).await).await.unwrap();
         assert_eq!(directory.me, "U0");
+        assert_eq!(directory.team_id, "T1");
         assert_eq!(directory.users.len(), 1);
         assert_eq!(directory.users[0].email.as_deref(), Some("ada@acme.nl"));
         let names: Vec<_> = directory

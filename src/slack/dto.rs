@@ -5,6 +5,8 @@ pub struct AuthTest {
     /// The workspace's address, `https://acme.slack.com/`.
     pub url: String,
     pub team: String,
+    #[serde(default)]
+    pub team_id: String,
     pub user: String,
     pub user_id: String,
 }

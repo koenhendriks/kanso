@@ -346,6 +346,7 @@ mod tests {
         };
         let mut on = SlackOn::new(Loadable::Ready(Directory {
             team_url: "https://acme.slack.com/".into(),
+            team_id: "T1".into(),
             me: "U0".into(),
             users: vec![person("U0", "Me"), person("U1", "Mila Peters")],
             conversations: vec![

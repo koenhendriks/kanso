@@ -884,6 +884,7 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
     };
     let mut on = crate::app::state::SlackOn::new(crate::app::state::Loadable::Ready(Directory {
         team_url: "https://example.slack.com/".into(),
+        team_id: "T1".into(),
         me: "U0".into(),
         users,
         conversations: vec![

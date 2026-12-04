@@ -350,9 +350,12 @@ async fn start_slack(
         }
     }
     let stale = match &on.directory {
-        state::Loadable::Ready(directory) => directory
-            .fetched
-            .is_none_or(|at| jiff::Timestamp::now().duration_since(at) > SLACK_DIRECTORY_AGE),
+        state::Loadable::Ready(directory) => {
+            directory.team_id.is_empty()
+                || directory.fetched.is_none_or(|at| {
+                    jiff::Timestamp::now().duration_since(at) > SLACK_DIRECTORY_AGE
+                })
+        }
         _ => true,
     };
     state.slack = state::Slack::On(Box::new(on));

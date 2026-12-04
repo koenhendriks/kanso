@@ -17,7 +17,8 @@ use crate::claude::prompt::PromptKind;
 use crate::claude::task::{Subject, Task};
 use crate::domain::filter::TextFilter;
 use crate::domain::slack::{
-    Author, ConversationKind, Directory, Message, Reference, permalink, references, ts_after,
+    Author, ConversationKind, Directory, Message, Reference, app_link, permalink, references,
+    ts_after,
 };
 use crate::domain::{IssueKey, MergeRequest};
 
@@ -272,6 +273,28 @@ pub fn mr_in_view(state: &State) -> Option<&MergeRequest> {
     })
 }
 
+/// `o`: what [`link_in_view`] shows, straight in the Slack desktop app
+/// rather than through the browser. None without the team's id.
+fn app_link_in_view(state: &State) -> Option<String> {
+    let directory = state.slack.on()?.directory()?;
+    if directory.team_id.is_empty() {
+        return None;
+    }
+    let team = &directory.team_id;
+    match &state.slack_view.pane {
+        SlackPane::List => Some(app_link(team, state.slack_view.conversation()?, None)),
+        pane => {
+            let (id, _) = pane.open()?;
+            let message = selected(state)?;
+            Some(app_link(
+                team,
+                id,
+                Some((&message.ts, message.thread_ts.as_deref())),
+            ))
+        }
+    }
+}
+
 /// The selected message in Slack, or the conversation from the list.
 pub fn link_in_view(state: &State) -> Option<String> {
     let directory = state.slack.on()?.directory()?;
@@ -389,7 +412,8 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             cmds.extend(refresh_open(state));
             cmds
         }
-        (_, Action::OpenInBrowser) => match link_in_view(state) {
+        (_, Action::OpenInBrowser) => match app_link_in_view(state).or_else(|| link_in_view(state))
+        {
             Some(url) => vec![Cmd::OpenUrl(url)],
             None => vec![],
         },

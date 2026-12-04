@@ -151,7 +151,7 @@ Your own groups go above Direct messages, Group messages and Channels, as sectio
 
 `m` writes a message to the conversation, `r` replies in the selected message's thread; `Enter` sends it, as you, `Shift+Enter` starts a new line and `Esc` drops it. While the view is open, the conversation shown is checked for new messages every few seconds and the list every half minute.
 
-A message that names a ticket (`SHOP-142`) or merge request (`storefront!476`, or its link) works like it in the rest of Kanso: `\` opens the ticket, `O` the merge request, `Y` copies the ticket's link, `f` sends it on. `y` copies the message's own link, `o` opens it in Slack, `/` filters the list by name and `c` starts Claude on the conversation or thread (see [Claude Code sessions](#claude-code-sessions)).
+A message that names a ticket (`SHOP-142`) or merge request (`storefront!476`, or its link) works like it in the rest of Kanso: `\` opens the ticket, `O` the merge request, `Y` copies the ticket's link, `f` sends it on. `y` copies the message's own link, `o` opens it in the Slack desktop app, at the message, `/` filters the list by name and `c` starts Claude on the conversation or thread (see [Claude Code sessions](#claude-code-sessions)).
 
 ## Colors
 

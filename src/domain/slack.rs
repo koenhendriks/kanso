@@ -50,6 +50,10 @@ pub struct Conversation {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Directory {
     pub team_url: String,
+    /// `T…`, which the desktop app's `slack://` links need; empty in a
+    /// directory cached before Kanso kept it.
+    #[serde(default)]
+    pub team_id: String,
     pub me: String,
     pub users: Vec<SlackUser>,
     pub conversations: Vec<Conversation>,
@@ -522,6 +526,20 @@ pub fn ts_after(a: &str, b: &str) -> bool {
     number(a) > number(b)
 }
 
+/// The conversation in the Slack desktop app, at the message when given.
+/// Only `team` and `id` are documented; the app is known to read `message`
+/// and `thread_ts` too, and opens the conversation when it does not.
+pub fn app_link(team: &str, channel: &str, message: Option<(&str, Option<&str>)>) -> String {
+    let mut link = format!("slack://channel?team={team}&id={channel}");
+    if let Some((ts, thread)) = message {
+        link.push_str(&format!("&message={ts}"));
+        if let Some(thread) = thread.filter(|thread| *thread != ts) {
+            link.push_str(&format!("&thread_ts={thread}"));
+        }
+    }
+    link
+}
+
 /// The message in Slack's web app, which hands over to the desktop app.
 pub fn permalink(team_url: &str, channel: &str, ts: &str, thread: Option<&str>) -> String {
     let base = team_url.trim_end_matches('/');
@@ -776,6 +794,7 @@ mod tests {
     fn directory() -> Directory {
         Directory {
             team_url: "https://acme.slack.com/".into(),
+            team_id: "T1".into(),
             me: "U0".into(),
             users: vec![
                 user("U0", "me", "Me Myself", None),
@@ -798,6 +817,20 @@ mod tests {
             ],
             fetched: None,
         }
+    }
+
+    #[test]
+    fn app_links_open_the_conversation_at_the_message() {
+        assert_eq!(app_link("T1", "C1", None), "slack://channel?team=T1&id=C1");
+        assert_eq!(
+            app_link("T1", "C1", Some(("1.2", Some("1.2")))),
+            "slack://channel?team=T1&id=C1&message=1.2",
+            "a thread's first message is a message"
+        );
+        assert_eq!(
+            app_link("T1", "C1", Some(("1.5", Some("1.2")))),
+            "slack://channel?team=T1&id=C1&message=1.5&thread_ts=1.2"
+        );
     }
 
     #[test]
