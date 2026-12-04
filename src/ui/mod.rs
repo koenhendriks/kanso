@@ -427,7 +427,7 @@ mod tests {
                 name: "shop".into(),
                 field: crate::config::settings::RepoField::Aliases,
                 input: TextField(tui_input::Input::new("sh, store".into())),
-                pick: 0,
+                pick: None,
             };
         }
         assert_snapshot!("settings_repo_edit", render(&state, 110, 18));
@@ -459,7 +459,7 @@ mod tests {
                 name: "shop".into(),
                 field: RepoField::Components,
                 input: TextField(tui_input::Input::new("Checkout, ca".into())),
-                pick: 1,
+                pick: Some(1),
             };
         }
         assert_snapshot!("settings_repo_search", render(&state, 110, 24));

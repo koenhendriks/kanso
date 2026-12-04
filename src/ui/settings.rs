@@ -365,10 +365,15 @@ fn render_repo(frame: &mut Frame, area: Rect, state: &State, index: usize, pane:
     } else {
         "⏎"
     };
-    if let (Some(field), Some(_), SettingsPane::RepoEdit { pick, .. }) = (selected, input, pane)
+    if let (Some(field), Some(input), SettingsPane::RepoEdit { pick, .. }) = (selected, input, pane)
         && let Some(found) = crate::app::settings::suggestions(state)
     {
-        render_suggestions(frame, rest, field, found, *pick, state.spinner);
+        let count = match &found {
+            Loadable::Ready(list) => list.len(),
+            _ => 0,
+        };
+        let on = crate::app::settings::highlighted(*pick, input.0.value(), count);
+        render_suggestions(frame, rest, field, found, on, state.spinner);
         return;
     }
     let lines = if removing {
@@ -411,7 +416,7 @@ fn render_suggestions(
     area: Rect,
     field: RepoField,
     found: Loadable<Vec<&crate::app::state::MatchValue>>,
-    pick: usize,
+    pick: Option<usize>,
     spinner: usize,
 ) {
     let what = field.label().to_lowercase();
@@ -432,13 +437,13 @@ fn render_suggestions(
         }
         Loadable::Ready(list) => {
             let height = usize::from(area.height.max(1));
-            let offset = pick.saturating_sub(height.saturating_sub(1));
+            let offset = pick.unwrap_or(0).saturating_sub(height.saturating_sub(1));
             list.iter()
                 .enumerate()
                 .skip(offset)
                 .take(height)
                 .map(|(row, value)| {
-                    let on = row == pick;
+                    let on = Some(row) == pick;
                     let style = if on {
                         theme::bold().fg(theme::accent())
                     } else {

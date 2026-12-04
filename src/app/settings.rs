@@ -406,7 +406,7 @@ fn repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 input: TextField(tui_input::Input::new(text)),
                 name,
                 field,
-                pick: 0,
+                pick: None,
             };
             return cmds;
         }
@@ -420,9 +420,10 @@ fn repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
 }
 
 /// Keys while typing a repo's setting. Where Jira lists values, `↑`/`↓`
-/// pick among those matching the word being typed and `tab` puts the
-/// picked one in its place; `⏎` does the same for a word that is not one
-/// of them yet, and otherwise keeps what is typed.
+/// choose among those matching the word being typed and `tab` or `⏎` puts
+/// the chosen one in its place. Without a choice, `⏎` does that for the
+/// first one while a word not listed is half typed, and otherwise keeps
+/// what is typed.
 fn repo_edit_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let found = suggestions(state).map(|values| match values {
         Loadable::Ready(list) => list.into_iter().map(|v| v.value.clone()).collect(),
@@ -446,6 +447,8 @@ fn repo_edit_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     };
     let found: Vec<String> = found.unwrap_or_default();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let typing = !typed_word(input.0.value()).is_empty();
+    let shown = highlighted(*pick, input.0.value(), found.len());
     let complete = |input: &mut TextField, value: &str| {
         let text = input.0.value();
         let head = match text.rfind(',') {
@@ -455,26 +458,26 @@ fn repo_edit_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         input.0 = tui_input::Input::new(format!("{head}{value}, "));
     };
     match key.code {
-        KeyCode::Down if !found.is_empty() => *pick = (*pick + 1).min(found.len() - 1),
-        KeyCode::Char('n') if ctrl && !found.is_empty() => {
-            *pick = (*pick + 1).min(found.len() - 1);
+        KeyCode::Down if !found.is_empty() => {
+            *pick = Some(shown.map_or(0, |at| (at + 1).min(found.len() - 1)));
         }
-        KeyCode::Up => *pick = pick.saturating_sub(1),
-        KeyCode::Char('p') if ctrl => *pick = pick.saturating_sub(1),
+        KeyCode::Char('n') if ctrl && !found.is_empty() => {
+            *pick = Some(shown.map_or(0, |at| (at + 1).min(found.len() - 1)));
+        }
+        // Above the first, nothing is chosen again, so `⏎` keeps the list.
+        KeyCode::Up => *pick = shown.and_then(|at| at.checked_sub(1)),
+        KeyCode::Char('p') if ctrl => *pick = shown.and_then(|at| at.checked_sub(1)),
         KeyCode::Tab => {
-            if let Some(value) = found.get(*pick) {
+            if let Some(value) = found.get(shown.unwrap_or(0)) {
                 complete(input, value);
-                *pick = 0;
+                *pick = None;
             }
         }
         KeyCode::Enter => {
-            let partial = !typed_word(input.0.value()).is_empty();
-            if partial
-                && !known
-                && let Some(value) = found.get(*pick)
-            {
+            let chosen = pick.is_some() || (typing && !known);
+            if chosen && let Some(value) = shown.and_then(|at| found.get(at)) {
                 complete(input, value);
-                *pick = 0;
+                *pick = None;
                 return vec![];
             }
             let (name, field, text) = (name.clone(), *field, input.0.value().to_owned());
@@ -487,11 +490,25 @@ fn repo_edit_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         _ => {
             if let Some(request) = crate::ui::input::request(key) {
                 input.0.handle(request);
-                *pick = 0;
+                *pick = None;
             }
         }
     }
     vec![]
+}
+
+/// The suggestion `tab` and `⏎` take, of `count` matching `text`: the one
+/// the arrows chose, else the first while a word is being typed. None
+/// before either, so `⏎` then keeps what is typed.
+pub fn highlighted(pick: Option<usize>, text: &str, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match pick {
+        Some(at) => Some(at.min(count - 1)),
+        None if !typed_word(text).is_empty() => Some(0),
+        None => None,
+    }
 }
 
 /// The word being typed: what follows the last comma.
@@ -775,7 +792,7 @@ pub fn paste(state: &mut State, text: &str) {
             }
             SettingsPane::RepoEdit { input, pick, .. } => {
                 crate::ui::input::paste(&mut input.0, text);
-                *pick = 0;
+                *pick = None;
             }
             SettingsPane::List
             | SettingsPane::Boards { .. }

@@ -755,12 +755,13 @@ pub enum SettingsPane {
         field: RepoField,
     },
     /// Typing `field` of the repo named `name`; for a field Jira lists
-    /// values for, `pick` is the highlighted one of those matching.
+    /// values for, `pick` is the one of those matching that the arrows
+    /// chose, if they did (`settings::highlighted`).
     RepoEdit {
         name: String,
         field: RepoField,
         input: TextField,
-        pick: usize,
+        pick: Option<usize>,
     },
 }
 

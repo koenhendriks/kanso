@@ -5502,6 +5502,30 @@ mod tests {
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Repo));
         let cmds = update(&mut state, press(KeyCode::Enter));
         assert!(cmds.is_empty(), "asked Jira once: {cmds:?}");
+
+        // Nothing typed: the arrows choose, and ⏎ takes what they chose.
+        let highlighted = |state: &State| match &settings(state).pane {
+            SettingsPane::RepoEdit { input, pick, .. } => {
+                crate::app::settings::highlighted(*pick, input.0.value(), shown(state).len())
+            }
+            other => panic!("not typing: {other:?}"),
+        };
+        assert_eq!(shown(&state), ["Cart", "Checkout"]);
+        assert_eq!(highlighted(&state), None, "none before the arrows");
+        update(&mut state, press(KeyCode::Down));
+        update(&mut state, press(KeyCode::Down));
+        assert_eq!(highlighted(&state), Some(1));
+        assert!(update(&mut state, press(KeyCode::Enter)).is_empty());
+        assert_eq!(shown(&state), ["Cart"]);
+        update(&mut state, press(KeyCode::Down));
+        update(&mut state, press(KeyCode::Up));
+        assert_eq!(highlighted(&state), None, "up from the first chooses none");
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::UpdateRepo { repo, .. }] if repo.matches.components == ["Catalog", "search", "Checkout"]),
+            "{cmds:?}"
+        );
+        update(&mut state, press(KeyCode::Enter));
         update(&mut state, press(KeyCode::Esc));
 
         for _ in 0..2 {
