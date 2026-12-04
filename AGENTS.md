@@ -76,7 +76,7 @@ Every Markdown body Kanso shows (merge request and ticket descriptions, review t
 
 ## The embedded Claude terminal
 
-A Claude session runs in its own `tmux -L kanso` session; `term/embed.rs` drives it over a pty and keeps its screen with `vt100`. While the shown session has the keys, `claude_view::key` and the mouse handler turn crossterm events into the bytes a real terminal would send (`term/keys.rs`: `bytes` for keys, `mouse_sgr` for the wheel and clicks) and write them to the pty as `Cmd::TermInput`.
+A Claude session runs in its own `tmux -L kanso` session; `term/embed.rs` drives it over a pty and keeps its screen with `vt100`. While the shown session has the keys, `claude_view::key` and the mouse handler turn crossterm events into the bytes a real terminal would send (`term/keys.rs`: `bytes` for keys, `mouse_sgr` for the wheel and clicks) and write them to the pty as `Cmd::TermInput`. Mouse reporting is on only while a Claude session is focused: the main loop toggles it with `tui::set_mouse` and `singleton::set_mouse` (tmux `set -g mouse`) on `Focus::Claude`, so selecting text and Ctrl-clicking OSC 8 links keep working in every other view.
 
 Modified keys (Shift+Enter, Shift+Tab) and the mouse need the kitty keyboard protocol and mouse reporting. `term/tui.rs` turns both on for Kanso's own terminal; the `tmux -L kanso-ui` config in `singleton.rs` forwards them (`extended-keys always`, `extended-keys-format csi-u`, `mouse on`), because crossterm parses only the `csi-u` form, not tmux's default `CSI 27 ~`. The embedded `tmux -L kanso` passes the forwarded bytes straight through to Claude, so it needs nothing extra. That config is read only when the server starts, so a change to it is not live until Kanso is fully quit (see Running).
 
@@ -85,6 +85,8 @@ The Claude pane's rect and the merge request panel's scroll measurements are thi
 ## GitLab and Jira
 
 Reads and writes live in `gitlab/mod.rs` and `jira/mod.rs`, over `gitlab/client.rs` (GraphQL and REST) and `jira/client.rs`; `dto.rs` holds the wire types and `map`/`from_*` turn them into `domain` types. A write is a `Cmd` that calls one of these and answers with a `Msg`; it goes through `Request::write` for logging. GitLab sets assignees and reviewers as a whole list by numeric id (`set_people`), so to add yourself you send the current ids plus yours, never a bare `[me]`.
+
+A ticket's development-panel merge requests come from Jira's `dev-status` endpoints (`jira::fetch_mr_links`), queried per board issue. A board spans several Jira projects, and a project that denies the "View Development Tools" permission answers those endpoints with 403 for all its issues. Such an issue is skipped, not treated as a failure, so one forbidden project does not drop the whole board's links; other errors still propagate so the sync can retry. The panel's integration sources are discovered from the first issue that answers, then reused.
 
 ## Running and trying changes
 
