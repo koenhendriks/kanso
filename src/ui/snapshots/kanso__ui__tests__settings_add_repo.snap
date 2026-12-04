@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 18)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                                  Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+" │   Active sprints only    on                                │ ╭ Add a repository ──────────────────────────╮"
+" │   Extra JQL              not set                           │ │                                            │"
+" ╰────────────────────────────────────────────────────────────╯ │ A git checkout for Claude to work in,      │"
+"                                                                │ named after its directory.                 │"
+" ╭ GitLab ────────────────────────────────────────────────────╮ │                                            │"
+" │   Site                   not set                           │ │ tab completes the path, ⏎ adds it.         │"
+" │   Token                  not set                           │ │ Claude can start in it right away; merge   │"
+" │   Extra projects         not set                           │ │ requests from its origin show after a      │"
+" ╰────────────────────────────────────────────────────────────╯ │ restart.                                   │"
+"                                                                │                                            │"
+" ╭ Repositories ──────────────────────────────────────────────╮ │ ✗ /home/me/Code/notes is not a git         │"
+" │   api                    ~/Code/api                        │ │ repository                                 │"
+" │   shop                   ~/Code/shop                       │ │                                            │"
+" │ ▸ Add a repository       ~/Code/notes                      │ │                                            │"
+" ╰────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────╯"
+" type the path  tab complete  ⏎ add  esc cancel                                           synced 14 Nov 22:13 "

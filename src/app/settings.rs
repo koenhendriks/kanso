@@ -12,7 +12,9 @@ use super::state::{
 };
 use super::textarea::TextArea;
 use crate::config::settings::{FIELDS, HIDDEN, Kind};
+use crate::config::{RepoConfig, RepoMatch, expand_tilde};
 use crate::domain::ignored::Target;
+use crate::paths::{check_repo_dir, complete_dir, repo_name};
 
 /// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
 const PAGE: usize = 10;
@@ -53,7 +55,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     };
     // Moves go through the rows the `/` filter leaves; with none left,
     // nothing is selected to change.
-    let shown = settings.shown();
+    let shown = settings.shown(&state.repos);
     let on_row = matches!(
         action,
         Action::Up
@@ -81,8 +83,22 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::HalfPageDown => go(settings, (at + PAGE).min(last)),
         Action::Top => go(settings, 0),
         Action::Bottom => go(settings, last),
-        Action::Open => match settings.row() {
-            SettingsRow::Field(_) => return change(settings),
+        Action::Open => match settings.cursor {
+            SettingsRow::Field(index) => return change(settings, index),
+            SettingsRow::Repo(index) => {
+                if let Some(repo) = state.repos.get(index) {
+                    state.notice = Some(Notice::info(format!(
+                        "x removes {}; its match rules are set in the config file",
+                        repo.name
+                    )));
+                }
+            }
+            SettingsRow::AddRepo => {
+                settings.pane = SettingsPane::AddRepo {
+                    input: TextField::default(),
+                    error: None,
+                };
+            }
             SettingsRow::Prompt(kind) => return vec![Cmd::ReadPrompt(kind)],
             SettingsRow::Ignored => {
                 settings.pane = SettingsPane::Ignored {
@@ -92,15 +108,22 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         },
         // A prompt starts over from Kanso's own, which is only written once saved.
-        Action::Reset => match settings.row() {
+        Action::Reset => match settings.cursor {
             SettingsRow::Field(index) => settings.set(index, None),
+            SettingsRow::Repo(index) => {
+                if let Some(repo) = state.repos.get(index) {
+                    settings.pane = SettingsPane::RemoveRepo {
+                        name: repo.name.clone(),
+                    };
+                }
+            }
             SettingsRow::Prompt(kind) => {
                 settings.pane = SettingsPane::Prompt {
                     kind,
                     editor: TextArea::new(kind.default_text().trim_end()),
                 };
             }
-            SettingsRow::Ignored => {}
+            SettingsRow::AddRepo | SettingsRow::Ignored => {}
         },
         Action::Discard => {
             if !settings.changes.is_empty() {
@@ -126,8 +149,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 
 /// `⏎` on a field: a toggle flips, a choice moves to the next option, the
 /// board is picked from a list, anything else is typed.
-fn change(settings: &mut SettingsView) -> Vec<Cmd> {
-    let index = settings.cursor;
+fn change(settings: &mut SettingsView, index: usize) -> Vec<Cmd> {
     let field = &FIELDS[index];
     let current = settings.value(index).unwrap_or(field.default).to_owned();
     match field.kind {
@@ -177,13 +199,19 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         settings.pane = SettingsPane::List;
         return vec![];
     }
-    if matches!(settings.pane, SettingsPane::Ignored { .. }) {
-        return ignored_key(state, key);
+    match &settings.pane {
+        SettingsPane::Ignored { .. } => return ignored_key(state, key),
+        SettingsPane::AddRepo { .. } => return add_repo_key(state, key),
+        SettingsPane::RemoveRepo { .. } => return remove_repo_key(state, key),
+        _ => {}
     }
-    let index = settings.cursor;
-    match &mut settings.pane {
-        SettingsPane::List | SettingsPane::Ignored { .. } => {}
-        SettingsPane::Prompt { kind, editor } => {
+    // Typing a value and picking a board change the field under the cursor.
+    let field = match settings.cursor {
+        SettingsRow::Field(index) => Some(index),
+        _ => None,
+    };
+    match (&mut settings.pane, field) {
+        (SettingsPane::Prompt { kind, editor }, _) => {
             let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
             match key.code {
                 KeyCode::Char('s') if ctrl => {
@@ -206,7 +234,7 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 }
             }
         }
-        SettingsPane::Editing(input) => {
+        (SettingsPane::Editing(input), Some(index)) => {
             if key.code == KeyCode::Enter {
                 let text = input.0.value().trim().to_owned();
                 let field = &FIELDS[index];
@@ -226,7 +254,7 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 input.0.handle(request);
             }
         }
-        SettingsPane::Boards { boards, cursor } => {
+        (SettingsPane::Boards { boards, cursor }, Some(index)) => {
             let count = match boards {
                 Loadable::Ready(list) => list.len(),
                 _ => 0,
@@ -257,8 +285,94 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 _ => {}
             }
         }
+        _ => {}
     }
     vec![]
+}
+
+/// Keys while typing the path of a repo to add: `tab` completes it, `⏎`
+/// adds it once it is a git checkout not listed yet.
+fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(SettingsView {
+        pane: SettingsPane::AddRepo { input, error },
+        ..
+    }) = &mut state.settings
+    else {
+        return vec![];
+    };
+    match key.code {
+        KeyCode::Tab => {
+            if let Some(completed) = complete_dir(input.0.value()) {
+                input.0 = tui_input::Input::new(completed);
+            }
+        }
+        KeyCode::Enter => {
+            let typed = input.0.value().trim().trim_end_matches('/').to_owned();
+            let path = match check_repo_dir(&typed) {
+                Ok(path) => path,
+                Err(err) => {
+                    *error = Some(err);
+                    return vec![];
+                }
+            };
+            if let Some(known) = state.repos.iter().find(|r| expand_tilde(&r.path) == path) {
+                *error = Some(format!("{} is already listed as {}", typed, known.name));
+                return vec![];
+            }
+            let names: Vec<String> = state.repos.iter().map(|r| r.name.clone()).collect();
+            let repo = RepoConfig {
+                name: repo_name(&path, &names),
+                path: typed,
+                matches: RepoMatch::default(),
+                default: false,
+                strategy: None,
+                post_worktree: vec![],
+            };
+            tracing::info!(repo = %repo.name, path = %repo.path, "repo added in the settings");
+            state.notice = Some(Notice::info(format!(
+                "Added {}; its merge requests show after a restart",
+                repo.name
+            )));
+            if let Loadable::Ready(settings) = &mut state.settings {
+                settings.pane = SettingsPane::List;
+            }
+            state.repos.push(repo.clone());
+            return vec![Cmd::AddRepo(Box::new(repo))];
+        }
+        _ => {
+            if let Some(request) = crate::ui::input::request(key) {
+                input.0.handle(request);
+                *error = None;
+            }
+        }
+    }
+    vec![]
+}
+
+/// `⏎` or `y` takes the repo out of the config, anything else keeps it.
+fn remove_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let SettingsPane::RemoveRepo { name } = std::mem::take(&mut settings.pane) else {
+        return vec![];
+    };
+    if !matches!(key.code, KeyCode::Enter | KeyCode::Char('y')) {
+        return vec![];
+    }
+    let Some(at) = state.repos.iter().position(|r| r.name == name) else {
+        tracing::debug!(repo = %name, "repo to remove is no longer listed");
+        return vec![];
+    };
+    state.repos.remove(at);
+    // The cursor stays at the same height: on the next repo, or on adding one.
+    if let SettingsRow::Repo(index) = settings.cursor
+        && index >= state.repos.len()
+    {
+        settings.cursor = SettingsRow::AddRepo;
+    }
+    state.notice = Some(Notice::info(format!("Removed {name} from the config")));
+    vec![Cmd::RemoveRepo(name)]
 }
 
 /// Keys in the ignored items: typing searches, the arrows move and `⏎`
@@ -331,7 +445,11 @@ pub fn paste(state: &mut State, text: &str) {
                 crate::ui::input::paste(&mut query.0, text);
                 *cursor = 0;
             }
-            SettingsPane::List | SettingsPane::Boards { .. } => {}
+            SettingsPane::AddRepo { input, error } => {
+                crate::ui::input::paste(&mut input.0, text);
+                *error = None;
+            }
+            SettingsPane::List | SettingsPane::Boards { .. } | SettingsPane::RemoveRepo { .. } => {}
         }
     }
 }
@@ -382,7 +500,7 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
                 pane: SettingsPane::Boards { boards, cursor },
                 file,
                 changes,
-                cursor: field,
+                cursor: SettingsRow::Field(field),
                 ..
             }) => {
                 *boards = match result {
@@ -407,7 +525,7 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
             // Only while the cursor is still on it and nothing else is open.
             (Loadable::Ready(settings), Ok(text))
                 if settings.pane == SettingsPane::List
-                    && settings.row() == SettingsRow::Prompt(kind) =>
+                    && settings.cursor == SettingsRow::Prompt(kind) =>
             {
                 settings.pane = SettingsPane::Prompt {
                     kind,

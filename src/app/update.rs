@@ -105,6 +105,8 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         | SettingsFocus::Boards
                         | SettingsFocus::Prompt
                         | SettingsFocus::Ignored
+                        | SettingsFocus::AddRepo
+                        | SettingsFocus::RemoveRepo
                 )
             ) {
                 return settings::key(state, key);
@@ -1766,7 +1768,7 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
         View::MergeRequests => state.gitlab.reselect(before),
         View::Settings => {
             if let Loadable::Ready(settings) = &mut state.settings {
-                settings.keep_cursor_shown();
+                settings.keep_cursor_shown(&state.repos);
             }
         }
         View::Dashboard | View::Claude => {}
@@ -4931,13 +4933,11 @@ mod tests {
         update(&mut state, key('/'));
         assert_eq!(state.focus(), Focus::Filter(View::Settings));
         type_text(&mut state, "token");
-        let shown = settings(&state).shown();
+        let shown = settings(&state).shown(&state.repos);
         assert!(!shown.is_empty());
         assert!(
             shown.iter().all(|&row| {
-                let crate::app::state::SettingsRow::Field(index) =
-                    crate::app::state::SettingsRow::at(row)
-                else {
+                let crate::app::state::SettingsRow::Field(index) = row else {
                     return false;
                 };
                 let field = &crate::config::settings::FIELDS[index];
@@ -5221,11 +5221,15 @@ mod tests {
     }
 
     fn go_to(state: &mut State, label: &str) {
+        let target = crate::app::state::SettingsRow::Field(field(label));
         update(state, key('g'));
-        for _ in 0..field(label) {
+        for _ in 0..crate::app::state::SettingsRow::all(state.repos.len()).len() {
+            if settings(state).cursor == target {
+                break;
+            }
             update(state, key('j'));
         }
-        assert_eq!(settings(state).cursor, field(label));
+        assert_eq!(settings(state).cursor, target);
     }
 
     fn press(code: KeyCode) -> Msg {
@@ -5345,6 +5349,91 @@ mod tests {
     }
 
     #[test]
+    fn repos_are_added_and_removed_in_the_settings() {
+        use crate::app::state::{SettingsPane, SettingsRow};
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let api = dir.path().join("api");
+        std::fs::create_dir_all(api.join(".git")).unwrap();
+        let api = api.to_str().unwrap().to_owned();
+
+        let mut state = settings_state();
+        let rows = SettingsRow::all(0);
+        let add = rows
+            .iter()
+            .position(|r| *r == SettingsRow::AddRepo)
+            .unwrap();
+        assert_eq!(
+            rows[add - 1],
+            SettingsRow::Field(field("Extra projects")),
+            "after GitLab's settings"
+        );
+        update(&mut state, key('g'));
+        for _ in 0..add {
+            update(&mut state, key('j'));
+        }
+        assert_eq!(settings(&state).cursor, SettingsRow::AddRepo);
+
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::AddRepo));
+        update(&mut state, Msg::Paste(dir.path().to_str().unwrap().into()));
+        assert!(update(&mut state, press(KeyCode::Enter)).is_empty());
+        assert!(
+            matches!(&settings(&state).pane, SettingsPane::AddRepo { error: Some(e), .. } if e.contains("not a git repository"))
+        );
+
+        let SettingsPane::AddRepo { input, .. } = &mut state_settings(&mut state).pane else {
+            panic!("not adding");
+        };
+        input.0 = tui_input::Input::default();
+        update(&mut state, Msg::Paste(format!("{api}/")));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        let [Cmd::AddRepo(repo)] = cmds.as_slice() else {
+            panic!("unexpected {cmds:?}");
+        };
+        assert_eq!(
+            (repo.name.as_str(), repo.path.as_str()),
+            ("api", api.as_str())
+        );
+        assert_eq!(state.repos.len(), 1);
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+        assert_eq!(
+            settings(&state).cursor,
+            SettingsRow::AddRepo,
+            "on adding, for the next one"
+        );
+
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, Msg::Paste(api.clone()));
+        assert!(update(&mut state, press(KeyCode::Enter)).is_empty());
+        assert!(
+            matches!(&settings(&state).pane, SettingsPane::AddRepo { error: Some(e), .. } if e.contains("already listed as api"))
+        );
+        update(&mut state, press(KeyCode::Esc));
+
+        update(&mut state, key('k'));
+        assert_eq!(settings(&state).cursor, SettingsRow::Repo(0));
+        assert!(update(&mut state, key('x')).is_empty());
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::RemoveRepo));
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.repos.len(), 1, "esc keeps it");
+
+        update(&mut state, key('x'));
+        let cmds = update(&mut state, key('y'));
+        assert!(matches!(cmds.as_slice(), [Cmd::RemoveRepo(name)] if name == "api"));
+        assert!(state.repos.is_empty());
+        assert_eq!(settings(&state).cursor, SettingsRow::AddRepo);
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+    }
+
+    fn state_settings(state: &mut State) -> &mut crate::app::state::SettingsView {
+        match &mut state.settings {
+            Loadable::Ready(settings) => settings,
+            other => panic!("settings not loaded: {other:?}"),
+        }
+    }
+
+    #[test]
     fn prompt_files_are_edited_on_the_settings_screen() {
         use crate::app::state::{SettingsPane, SettingsRow};
         use crate::claude::prompt::PromptKind;
@@ -5352,13 +5441,13 @@ mod tests {
         let mut state = settings_state();
         update(&mut state, key('G'));
         assert_eq!(
-            settings(&state).row(),
+            settings(&state).cursor,
             SettingsRow::Ignored,
             "the ignored items come last"
         );
         update(&mut state, key('k'));
         assert_eq!(
-            settings(&state).row(),
+            settings(&state).cursor,
             SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
@@ -5530,7 +5619,7 @@ mod tests {
         assert!(!state.select(&"A-2".into()));
 
         update(&mut state, key('G'));
-        assert_eq!(settings(&state).row(), SettingsRow::Ignored);
+        assert_eq!(settings(&state).cursor, SettingsRow::Ignored);
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Ignored));
         for c in "a-2".chars() {

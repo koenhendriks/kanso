@@ -16,7 +16,6 @@ use super::state::{
 };
 use super::{chat, claude_task, claude_view, ignore, launch, menu, settings, thread, update};
 use crate::claude::Intent;
-use crate::claude::prompt::PromptKind;
 use crate::config::settings::FIELDS;
 use crate::domain::ignored::Target as Ignorable;
 use crate::domain::mr::MrRole;
@@ -57,9 +56,12 @@ pub enum Target {
         mr: MrId,
         index: usize,
     },
-    /// A row of the settings screen (`SettingsRow::at`).
+    /// A row of the settings screen, by `SettingsRow::id`.
     Setting {
         row: usize,
+    },
+    Repo {
+        name: String,
     },
     Ignored {
         target: Ignorable,
@@ -725,35 +727,58 @@ fn candidates(state: &State) -> Vec<Entry> {
         }
     }
 
-    for (row, field) in FIELDS.iter().enumerate() {
+    for row in SettingsRow::all(state.repos.len()) {
+        let (target, title, text, detail) = match row {
+            SettingsRow::Field(index) => {
+                let field = &FIELDS[index];
+                (
+                    None,
+                    field.label.to_owned(),
+                    field.help.to_owned(),
+                    field.section.to_owned(),
+                )
+            }
+            SettingsRow::Repo(index) => {
+                let repo = &state.repos[index];
+                (
+                    Some(Target::Repo {
+                        name: repo.name.clone(),
+                    }),
+                    repo.name.clone(),
+                    repo.path.clone(),
+                    "Repositories".to_owned(),
+                )
+            }
+            SettingsRow::AddRepo => (
+                None,
+                "Add a repository".to_owned(),
+                "A git checkout for Claude to work in".to_owned(),
+                "Repositories".to_owned(),
+            ),
+            SettingsRow::Prompt(kind) => (
+                None,
+                format!("{} prompt", kind.title()),
+                kind.used_for().to_owned(),
+                format!("prompts/{}", kind.file_name()),
+            ),
+            SettingsRow::Ignored => (
+                None,
+                "Ignored items".to_owned(),
+                "What i set aside, to search and bring back".to_owned(),
+                "Settings".to_owned(),
+            ),
+        };
+        let Some(target) = target.or_else(|| row.id().map(|row| Target::Setting { row })) else {
+            continue;
+        };
         all.push(Entry {
             kind: Kind::Setting,
-            target: Target::Setting { row },
-            title: field.label.to_owned(),
-            text: field.help.to_owned(),
-            detail: field.section.to_owned(),
+            target,
+            title,
+            text,
+            detail,
         });
     }
-    for (offset, kind) in PromptKind::ALL.into_iter().enumerate() {
-        all.push(Entry {
-            kind: Kind::Setting,
-            target: Target::Setting {
-                row: FIELDS.len() + offset,
-            },
-            title: format!("{} prompt", kind.title()),
-            text: kind.used_for().to_owned(),
-            detail: format!("prompts/{}", kind.file_name()),
-        });
-    }
-    all.push(Entry {
-        kind: Kind::Setting,
-        target: Target::Setting {
-            row: super::state::SettingsRow::COUNT - 1,
-        },
-        title: "Ignored items".to_owned(),
-        text: "What i set aside, to search and bring back".to_owned(),
-        detail: "Settings".to_owned(),
-    });
 
     for ignored in state.ignored() {
         all.push(Entry {
@@ -899,7 +924,9 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
                 (Do::Open, "Where it runs", "⏎")
             }]
         }
-        Target::Setting { .. } => vec![(Do::Open, "Open in Settings", "⏎")],
+        Target::Setting { .. } | Target::Repo { .. } => {
+            vec![(Do::Open, "Open in Settings", "⏎")]
+        }
         Target::Ignored { .. } => vec![(Do::Unignore, "Bring back", "⏎")],
         Target::Create { .. } => vec![(Do::Run, "Write the ticket", "⏎")],
     }
@@ -1215,9 +1242,16 @@ fn in_view(state: &State) -> Vec<Target> {
         }
         Focus::Settings(_) => {
             if let super::state::Loadable::Ready(settings) = &state.settings {
-                targets.push(Target::Setting {
-                    row: settings.cursor,
-                });
+                match settings.cursor {
+                    SettingsRow::Repo(index) => {
+                        if let Some(repo) = state.repos.get(index) {
+                            targets.push(Target::Repo {
+                                name: repo.name.clone(),
+                            });
+                        }
+                    }
+                    row => targets.extend(row.id().map(|row| Target::Setting { row })),
+                }
             }
         }
         Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
@@ -1297,7 +1331,10 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
             .find(|o| o.pid == *pid)?
             .ticket
             .clone(),
-        Target::Command { .. } | Target::Setting { .. } | Target::Create { .. } => None,
+        Target::Command { .. }
+        | Target::Setting { .. }
+        | Target::Repo { .. }
+        | Target::Create { .. } => None,
     }
 }
 
@@ -1327,7 +1364,10 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
         Target::Ignored {
             target: Ignorable::Ticket(key),
         } => of_key(key),
-        Target::Command { .. } | Target::Setting { .. } | Target::Create { .. } => None,
+        Target::Command { .. }
+        | Target::Setting { .. }
+        | Target::Repo { .. }
+        | Target::Create { .. } => None,
     }
 }
 
@@ -1423,8 +1463,21 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         Target::Setting { row } => {
             state.view = View::Settings;
             let cmds = settings::shown(state);
-            if let super::state::Loadable::Ready(view) = &mut state.settings {
-                view.cursor = (*row).min(SettingsRow::COUNT - 1);
+            if let super::state::Loadable::Ready(view) = &mut state.settings
+                && let Some(row) = SettingsRow::from_id(*row)
+            {
+                view.cursor = row;
+            }
+            cmds
+        }
+        Target::Repo { name } => {
+            state.view = View::Settings;
+            let cmds = settings::shown(state);
+            let at = state.repos.iter().position(|r| r.name == *name);
+            if let super::state::Loadable::Ready(view) = &mut state.settings
+                && let Some(at) = at
+            {
+                view.cursor = SettingsRow::Repo(at);
             }
             cmds
         }

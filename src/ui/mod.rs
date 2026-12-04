@@ -268,7 +268,7 @@ mod tests {
         file[index("Token")] = Some("keyring:jira-token".into());
         file[index("Board")] = Some("42".into());
         let mut settings = SettingsView::new(file);
-        settings.cursor = index("Board");
+        settings.cursor = crate::app::state::SettingsRow::Field(index("Board"));
         settings.set(index("Board"), Some("50".into()));
         settings.test = Some(Loadable::Ready(vec![crate::doctor::Check {
             name: "jira",
@@ -291,7 +291,7 @@ mod tests {
         use crate::app::state::{Loadable, SettingsRow};
         let mut state = settings_state();
         if let Loadable::Ready(settings) = &mut state.settings {
-            settings.cursor = SettingsRow::COUNT - 3;
+            settings.cursor = SettingsRow::Prompt(crate::claude::prompt::PromptKind::ALL[5]);
             settings.test = None;
         }
         assert_snapshot!(render(&state, 110, 16));
@@ -385,7 +385,7 @@ mod tests {
             at: at(60),
         });
         if let Loadable::Ready(settings) = &mut state.settings {
-            settings.cursor = SettingsRow::COUNT - 1;
+            settings.cursor = SettingsRow::Ignored;
             settings.test = None;
         }
         assert_snapshot!("settings_ignored_preview", render(&state, 110, 16));
@@ -397,6 +397,38 @@ mod tests {
             };
         }
         assert_snapshot!("settings_ignored_search", render(&state, 110, 16));
+    }
+
+    #[test]
+    fn settings_list_the_repos_and_add_one() {
+        use crate::app::state::{Loadable, SettingsPane, SettingsRow, TextField};
+        let mut state = settings_state();
+        let repo = |name: &str, path: &str| crate::config::RepoConfig {
+            name: name.into(),
+            path: path.into(),
+            matches: Default::default(),
+            default: false,
+            strategy: None,
+            post_worktree: vec![],
+        };
+        state.repos = vec![repo("api", "~/Code/api"), repo("shop", "~/Code/shop")];
+        state.repos[1].matches.components = vec!["Checkout".into()];
+        state.repos[1].post_worktree = vec!["composer install".into()];
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.cursor = SettingsRow::Repo(1);
+            settings.changes.clear();
+            settings.test = None;
+        }
+        assert_snapshot!("settings_repo", render(&state, 110, 18));
+
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.cursor = SettingsRow::AddRepo;
+            settings.pane = SettingsPane::AddRepo {
+                input: TextField(tui_input::Input::new("~/Code/notes".into())),
+                error: Some("/home/me/Code/notes is not a git repository".into()),
+            };
+        }
+        assert_snapshot!("settings_add_repo", render(&state, 110, 18));
     }
 
     #[test]
@@ -421,9 +453,7 @@ mod tests {
         use crate::claude::prompt::PromptKind;
         let mut state = settings_state();
         if let Loadable::Ready(settings) = &mut state.settings {
-            settings.cursor = (0..SettingsRow::COUNT)
-                .find(|i| SettingsRow::at(*i) == SettingsRow::Prompt(PromptKind::Review))
-                .unwrap();
+            settings.cursor = SettingsRow::Prompt(PromptKind::Review);
             settings.pane = SettingsPane::Prompt {
                 kind: PromptKind::Review,
                 editor: TextArea::new("Review {mr}.\n\nBe kind."),

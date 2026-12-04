@@ -509,27 +509,84 @@ pub enum SettingsFocus {
     Prompt,
     /// Searching the ignored items: keys go to the search field.
     Ignored,
+    /// Typing the path of a repo to add.
+    AddRepo,
+    /// Asking before a repo leaves the config.
+    RemoveRepo,
 }
 
-/// A row of the settings screen: a config field (index into
-/// `config::settings::FIELDS`), then the prompt files, then the row that
-/// opens the ignored items.
+/// A row of the settings screen, in the order `SettingsRow::all` lists
+/// them: the config fields by section with the repos after GitLab's, then
+/// the prompt files, then the row that opens the ignored items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsRow {
+    /// Index into `config::settings::FIELDS`.
     Field(usize),
+    /// Index into `State::repos`.
+    Repo(usize),
+    AddRepo,
     Prompt(PromptKind),
     Ignored,
 }
 
 impl SettingsRow {
-    pub const COUNT: usize = crate::config::settings::FIELDS.len() + PromptKind::ALL.len() + 1;
+    const REPOS_AFTER: &str = "GitLab";
 
-    pub fn at(index: usize) -> Self {
+    pub fn all(repos: usize) -> Vec<Self> {
+        use crate::config::settings::FIELDS;
+        let mut rows = Vec::new();
+        for (index, field) in FIELDS.iter().enumerate() {
+            rows.push(Self::Field(index));
+            let last_of_section = FIELDS
+                .get(index + 1)
+                .is_none_or(|next| next.section != field.section);
+            if field.section == Self::REPOS_AFTER && last_of_section {
+                rows.extend((0..repos).map(Self::Repo));
+                rows.push(Self::AddRepo);
+            }
+        }
+        rows.extend(PromptKind::ALL.map(Self::Prompt));
+        rows.push(Self::Ignored);
+        rows
+    }
+
+    pub fn section(self) -> &'static str {
+        match self {
+            Self::Field(index) => crate::config::settings::FIELDS[index].section,
+            Self::Repo(_) | Self::AddRepo => "Repositories",
+            Self::Prompt(_) => "Prompts",
+            Self::Ignored => "Ignored",
+        }
+    }
+
+    /// A number for the palette's recents, which are kept between runs:
+    /// fields, then prompts, then the ignored items, as they were before
+    /// repos were listed, so recents saved then still open the same row.
+    /// A repo has none; the palette names it by its name.
+    pub fn id(self) -> Option<usize> {
         let fields = crate::config::settings::FIELDS.len();
-        match index.checked_sub(fields) {
-            None => Self::Field(index),
-            Some(prompt) if prompt < PromptKind::ALL.len() => Self::Prompt(PromptKind::ALL[prompt]),
-            Some(_) => Self::Ignored,
+        let prompts = PromptKind::ALL.len();
+        match self {
+            Self::Field(index) => Some(index),
+            Self::Prompt(kind) => PromptKind::ALL
+                .iter()
+                .position(|k| *k == kind)
+                .map(|at| fields + at),
+            Self::Ignored => Some(fields + prompts),
+            Self::AddRepo => Some(fields + prompts + 1),
+            Self::Repo(_) => None,
+        }
+    }
+
+    pub fn from_id(id: usize) -> Option<Self> {
+        let fields = crate::config::settings::FIELDS.len();
+        let prompts = PromptKind::ALL.len();
+        match id.checked_sub(fields) {
+            None => Some(Self::Field(id)),
+            Some(at) if at < prompts => Some(Self::Prompt(PromptKind::ALL[at])),
+            Some(at) if at == prompts => Some(Self::Ignored),
+            Some(at) if at == prompts + 1 => Some(Self::AddRepo),
+            Some(_) => None,
         }
     }
 }
@@ -543,7 +600,7 @@ pub struct SettingsView {
     pub file: Vec<Option<String>>,
     /// Changed fields by index; `None` resets one to its default.
     pub changes: BTreeMap<usize, Option<String>>,
-    pub cursor: usize,
+    pub cursor: SettingsRow,
     pub pane: SettingsPane,
     /// The last connection test (`t`).
     pub test: Option<Loadable<Vec<crate::doctor::Check>>>,
@@ -555,7 +612,7 @@ impl SettingsView {
         Self {
             file,
             changes: BTreeMap::new(),
-            cursor: 0,
+            cursor: SettingsRow::Field(0),
             pane: SettingsPane::List,
             test: None,
             filter: ListFilter::Off,
@@ -585,19 +642,16 @@ impl SettingsView {
         }
     }
 
-    pub fn row(&self) -> SettingsRow {
-        SettingsRow::at(self.cursor)
-    }
-
-    /// The rows (`SettingsRow::at` indices) the `/` filter leaves, by
-    /// section, name and file.
-    pub fn shown(&self) -> Vec<usize> {
+    /// The rows the `/` filter leaves, in screen order, by section, name
+    /// and file.
+    pub fn shown(&self, repos: &[RepoConfig]) -> Vec<SettingsRow> {
+        let all = SettingsRow::all(repos.len());
         let Some(mut filter) = self.filter.matcher() else {
-            return (0..SettingsRow::COUNT).collect();
+            return all;
         };
-        (0..SettingsRow::COUNT)
-            .filter(|&index| {
-                let text = match SettingsRow::at(index) {
+        all.into_iter()
+            .filter(|&row| {
+                let text = match row {
                     SettingsRow::Field(index) => {
                         let field = &crate::config::settings::FIELDS[index];
                         format!(
@@ -605,6 +659,11 @@ impl SettingsView {
                             field.section, field.label, field.table, field.key
                         )
                     }
+                    SettingsRow::Repo(index) => {
+                        let repo = &repos[index];
+                        format!("Repositories {} {}", repo.name, repo.path)
+                    }
+                    SettingsRow::AddRepo => "Repositories Add a repository".to_owned(),
                     SettingsRow::Prompt(kind) => {
                         format!("Prompts {} prompts/{}", kind.title(), kind.file_name())
                     }
@@ -616,8 +675,8 @@ impl SettingsView {
     }
 
     /// The cursor on a row the filter leaves: where it was, or the first.
-    pub fn keep_cursor_shown(&mut self) {
-        let shown = self.shown();
+    pub fn keep_cursor_shown(&mut self, repos: &[RepoConfig]) {
+        let shown = self.shown(repos);
         if !shown.contains(&self.cursor)
             && let Some(first) = shown.first()
         {
@@ -654,6 +713,16 @@ pub enum SettingsPane {
         query: TextField,
         cursor: usize,
     },
+    /// The path of a repo to add; `error` says why the last one typed was
+    /// refused.
+    AddRepo {
+        input: TextField,
+        error: Option<String>,
+    },
+    /// Asking before the repo named `name` leaves the config.
+    RemoveRepo {
+        name: String,
+    },
 }
 
 impl SettingsPane {
@@ -664,6 +733,8 @@ impl SettingsPane {
             Self::Boards { .. } => SettingsFocus::Boards,
             Self::Prompt { .. } => SettingsFocus::Prompt,
             Self::Ignored { .. } => SettingsFocus::Ignored,
+            Self::AddRepo { .. } => SettingsFocus::AddRepo,
+            Self::RemoveRepo { .. } => SettingsFocus::RemoveRepo,
         }
     }
 }

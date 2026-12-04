@@ -245,6 +245,28 @@ impl ConfigDoc {
         }
     }
 
+    /// Takes the `[[repos]]` entry named `name` out, its match rules and
+    /// commands with it. False when there is none.
+    pub fn remove_repo(&mut self, name: &str) -> bool {
+        let Some(repos) = self
+            .doc
+            .get_mut("repos")
+            .and_then(Item::as_array_of_tables_mut)
+        else {
+            return false;
+        };
+        let at = repos
+            .iter()
+            .position(|r| r.get("name").and_then(Item::as_str) == Some(name));
+        match at {
+            Some(at) => {
+                repos.remove(at);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn table(&mut self, name: &str) -> &mut dyn TableLike {
         let is_new = self.is_new && self.doc.is_empty();
         let item = self.doc.entry(name).or_insert_with(|| {
@@ -364,6 +386,28 @@ mod tests {
             ConfigDoc::open(&path).unwrap().missing(),
             Missing::default()
         );
+    }
+
+    #[test]
+    fn a_repo_is_removed_by_name_and_the_others_stay() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[[repos]]\nname = \"api\"\npath = \"~/Code/api\"\n\n# the shop\n[[repos]]\nname = \"shop\"\npath = \"~/Code/shop\"\npost_worktree = [\"composer install\"]\n",
+        )
+        .unwrap();
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        assert!(!doc.remove_repo("web"));
+        assert!(doc.remove_repo("api"));
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("api"), "{text}");
+        assert!(
+            text.contains("# the shop\n[[repos]]\nname = \"shop\""),
+            "{text}"
+        );
+        assert_eq!(ConfigDoc::open(&path).unwrap().repo_names(), ["shop"]);
     }
 
     #[test]

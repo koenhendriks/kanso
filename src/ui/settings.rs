@@ -32,7 +32,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             let [list, side] =
                 Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
                     .areas(area);
-            render_list(frame, list, settings, state.ignored().len());
+            render_list(frame, list, settings, state);
             side
         } else {
             area
@@ -51,38 +51,38 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     } else {
         Layout::vertical([Constraint::Min(0), Constraint::Length(12)]).areas(area)
     };
-    render_list(frame, list, settings, state.ignored().len());
-    if settings.shown().is_empty() {
+    render_list(frame, list, settings, state);
+    if settings.shown(&state.repos).is_empty() {
         return;
     }
-    match (&settings.pane, settings.row()) {
+    match (&settings.pane, settings.cursor) {
         (SettingsPane::Boards { boards, cursor }, _) => {
             render_boards(frame, side, boards, *cursor, state.spinner);
         }
         (_, SettingsRow::Ignored) => render_ignored(frame, side, state, &settings.pane),
+        (pane, SettingsRow::Repo(index)) => render_repo(frame, side, state, index, pane),
+        (pane, SettingsRow::AddRepo) => render_add_repo(frame, side, pane),
         (_, SettingsRow::Prompt(kind)) => render_prompt_side(frame, side, kind),
         (_, SettingsRow::Field(index)) => render_side(frame, side, settings, index, state.spinner),
     }
 }
 
-fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: usize) {
+fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, state: &State) {
     let area = area.inner(ratatui::layout::Margin::new(1, 0));
     let mut boxes: Vec<sections::Section> = Vec::new();
     // The section holding the cursor, and its line there.
     let mut cursor_at: Option<(usize, usize)> = None;
-    let shown = settings.shown();
+    let shown = settings.shown(&state.repos);
     if shown.is_empty() {
         let message = super::no_match(&settings.filter).unwrap_or_default();
         frame.render_widget(Line::styled(message, theme::muted()), area);
         return;
     }
-    for (index, field) in FIELDS.iter().enumerate() {
-        if !shown.contains(&index) {
-            continue;
-        }
-        if boxes.last().is_none_or(|b| b.title != field.section) {
+    for row in shown {
+        let section = row.section();
+        if boxes.last().is_none_or(|b| b.title != section) {
             boxes.push(sections::Section {
-                title: field.section.to_owned(),
+                title: section.to_owned(),
                 count: None,
                 lines: Vec::new(),
                 active: false,
@@ -90,89 +90,64 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: 
         }
         let at = boxes.len() - 1;
         let lines = &mut boxes[at].lines;
-        let selected = index == settings.cursor;
+        let selected = row == settings.cursor;
         if selected {
             cursor_at = Some((at, lines.len()));
         }
-        let changed = settings.changes.contains_key(&index);
-        let marker = if selected { " ▸ " } else { "   " };
-        let label_style = if selected {
-            theme::bold().fg(theme::accent())
+        let (marker, label_style) = if selected {
+            (" ▸ ", theme::bold().fg(theme::accent()))
         } else {
-            Style::new()
+            ("   ", Style::new())
         };
-        let mut spans = vec![
-            Span::styled(marker, theme::bold().fg(theme::accent())),
-            Span::styled(
-                format!("{:<width$}", field.label, width = LABEL - 3),
-                label_style,
-            ),
-        ];
-        spans.extend(value(settings, index));
-        if changed {
-            spans.push(Span::styled("  •", theme::bold().fg(theme::accent())));
+        let label = |text: &str| {
+            [
+                Span::styled(marker, theme::bold().fg(theme::accent())),
+                Span::styled(format!("{text:<width$}", width = LABEL - 3), label_style),
+            ]
+        };
+        let mut spans = Vec::new();
+        match row {
+            SettingsRow::Field(index) => {
+                spans.extend(label(FIELDS[index].label));
+                spans.extend(value(settings, index));
+                if settings.changes.contains_key(&index) {
+                    spans.push(Span::styled("  •", theme::bold().fg(theme::accent())));
+                }
+            }
+            SettingsRow::Repo(index) => {
+                let repo = &state.repos[index];
+                spans.extend(label(&repo.name));
+                spans.push(Span::raw(repo.path.clone()));
+            }
+            SettingsRow::AddRepo => {
+                spans.extend(label("Add a repository"));
+                let enter = if super::glyphs::ascii() {
+                    "enter"
+                } else {
+                    "⏎"
+                };
+                spans.push(Span::styled(
+                    format!("{enter} types its path"),
+                    theme::muted(),
+                ));
+            }
+            SettingsRow::Prompt(kind) => {
+                spans.extend(label(kind.title()));
+                spans.push(Span::styled(
+                    format!("prompts/{}", kind.file_name()),
+                    theme::muted(),
+                ));
+            }
+            SettingsRow::Ignored => {
+                spans.extend(label("Ignored items"));
+                spans.push(match state.ignored().len() {
+                    0 => Span::styled("none", theme::muted()),
+                    1 => Span::raw("1 item"),
+                    n => Span::raw(format!("{n} items")),
+                });
+            }
         }
         lines.push(Line::from(spans));
-    }
-    let mut prompts = Vec::new();
-    for (offset, kind) in PromptKind::ALL.into_iter().enumerate() {
-        if !shown.contains(&(FIELDS.len() + offset)) {
-            continue;
-        }
-        let selected = FIELDS.len() + offset == settings.cursor;
-        if selected {
-            cursor_at = Some((boxes.len(), prompts.len()));
-        }
-        let (marker, label_style) = if selected {
-            (" ▸ ", theme::bold().fg(theme::accent()))
-        } else {
-            ("   ", Style::new())
-        };
-        prompts.push(Line::from(vec![
-            Span::styled(marker, theme::bold().fg(theme::accent())),
-            Span::styled(
-                format!("{:<width$}", kind.title(), width = LABEL - 3),
-                label_style,
-            ),
-            Span::styled(format!("prompts/{}", kind.file_name()), theme::muted()),
-        ]));
-    }
-    if !prompts.is_empty() {
-        boxes.push(sections::Section {
-            title: "Prompts".to_owned(),
-            count: None,
-            lines: prompts,
-            active: false,
-        });
-    }
-    if shown.contains(&(SettingsRow::COUNT - 1)) {
-        let selected = settings.row() == SettingsRow::Ignored;
-        if selected {
-            cursor_at = Some((boxes.len(), 0));
-        }
-        let (marker, label_style) = if selected {
-            (" ▸ ", theme::bold().fg(theme::accent()))
-        } else {
-            ("   ", Style::new())
-        };
-        let count = match ignored {
-            0 => Span::styled("none", theme::muted()),
-            1 => Span::raw("1 item"),
-            n => Span::raw(format!("{n} items")),
-        };
-        boxes.push(sections::Section {
-            title: "Ignored".to_owned(),
-            count: None,
-            lines: vec![Line::from(vec![
-                Span::styled(marker, theme::bold().fg(theme::accent())),
-                Span::styled(
-                    format!("{:<width$}", "Ignored items", width = LABEL - 3),
-                    label_style,
-                ),
-                count,
-            ])],
-            active: false,
-        });
     }
     if let Some((at, _)) = cursor_at {
         boxes[at].active = true;
@@ -185,20 +160,25 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, ignored: 
     let offset = (selected_line + 2).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
 
-    if let SettingsPane::Editing(field) = &settings.pane {
-        let row = (selected_line - offset) as u16;
-        // Inside the box: past its left edge, short of its right one.
-        let x = LABEL as u16 + 1;
-        if row < area.height && x + 1 < area.width {
-            let at = Rect::new(area.x + x, area.y + row, area.width - x - 1, 1);
-            frame.render_widget(ratatui::widgets::Clear, at);
+    let (field, masked, placeholder) = match (&settings.pane, settings.cursor) {
+        (SettingsPane::Editing(field), SettingsRow::Field(index)) => {
             let text = field.0.value();
-            let masked = FIELDS[settings.cursor].kind == Kind::Secret
+            let masked = FIELDS[index].kind == Kind::Secret
                 && !["env:", "cmd:", "keyring:"]
                     .iter()
                     .any(|prefix| text.starts_with(prefix));
-            input::render(frame, at, &field.0, true, masked, "");
+            (field, masked, "")
         }
+        (SettingsPane::AddRepo { input, .. }, SettingsRow::AddRepo) => (input, false, "~/Code/…"),
+        _ => return,
+    };
+    let row = (selected_line - offset) as u16;
+    // Inside the box: past its left edge, short of its right one.
+    let x = LABEL as u16 + 1;
+    if row < area.height && x + 1 < area.width {
+        let at = Rect::new(area.x + x, area.y + row, area.width - x - 1, 1);
+        frame.render_widget(ratatui::widgets::Clear, at);
+        input::render(frame, at, &field.0, true, masked, placeholder);
     }
 }
 
@@ -268,6 +248,125 @@ fn render_prompt_side(frame: &mut Frame, area: Rect, kind: PromptKind) {
             theme::muted(),
         ),
     ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn side_block(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect {
+    let border = if focused {
+        theme::selected_border()
+    } else {
+        theme::border()
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border)
+        .title(Span::styled(format!(" {title} "), theme::bold()));
+    let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 1));
+    frame.render_widget(block, area);
+    inner
+}
+
+fn fact(label: &str, value: String) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{label:<12}"), theme::muted()),
+        Span::raw(value),
+    ])
+}
+
+/// A configured repo, with what Kanso does with it and, once `x` was
+/// pressed, the question whether to remove it.
+fn render_repo(frame: &mut Frame, area: Rect, state: &State, index: usize, pane: &SettingsPane) {
+    let Some(repo) = state.repos.get(index) else {
+        return;
+    };
+    let removing = matches!(pane, SettingsPane::RemoveRepo { .. });
+    let inner = side_block(frame, area, &repo.name, removing);
+    let list = |items: &[String]| {
+        if items.is_empty() {
+            "any".to_owned()
+        } else {
+            items.join(", ")
+        }
+    };
+    let mut lines = vec![
+        Line::raw("A git checkout Claude starts in for tickets that match it."),
+        Line::default(),
+        fact("Path", repo.path.clone()),
+    ];
+    let project = state
+        .repo_projects
+        .iter()
+        .find(|(_, name)| **name == repo.name)
+        .map(|(project, _)| project.clone());
+    if let Some(project) = project {
+        lines.push(fact("GitLab", project));
+    }
+    let matches = &repo.matches;
+    if !(matches.projects.is_empty() && matches.components.is_empty() && matches.labels.is_empty())
+    {
+        lines.push(fact("Projects", list(&matches.projects)));
+        lines.push(fact("Components", list(&matches.components)));
+        lines.push(fact("Labels", list(&matches.labels)));
+    }
+    if repo.default {
+        lines.push(fact("Default", "yes".to_owned()));
+    }
+    if !repo.post_worktree.is_empty() {
+        lines.push(fact("Setup", repo.post_worktree.join("; ")));
+    }
+    lines.push(Line::default());
+    if removing {
+        lines.push(Line::styled(
+            format!("Remove {} from the config?", repo.name),
+            theme::bold().fg(theme::accent()),
+        ));
+        lines.push(Line::styled(
+            "The checkout itself stays. y removes, esc keeps it.",
+            theme::muted(),
+        ));
+    } else {
+        lines.push(Line::styled(
+            "x removes it. Match rules and commands are set in the config file.",
+            theme::muted(),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn render_add_repo(frame: &mut Frame, area: Rect, pane: &SettingsPane) {
+    let (typing, error) = match pane {
+        SettingsPane::AddRepo { error, .. } => (true, error.as_deref()),
+        _ => (false, None),
+    };
+    let inner = side_block(frame, area, "Add a repository", typing);
+    let enter = if super::glyphs::ascii() {
+        "enter"
+    } else {
+        "⏎"
+    };
+    let mut lines = vec![
+        Line::raw("A git checkout for Claude to work in, named after its directory."),
+        Line::default(),
+        Line::styled(
+            if typing {
+                format!("tab completes the path, {enter} adds it.")
+            } else {
+                format!("{enter} types its path.")
+            },
+            theme::muted(),
+        ),
+        Line::styled(
+            "Claude can start in it right away; merge requests from its origin show after a restart.",
+            theme::muted(),
+        ),
+    ];
+    if let Some(error) = error {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            format!("✗ {error}"),
+            Style::new().fg(theme::error()),
+        ));
+    }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 

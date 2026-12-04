@@ -312,6 +312,7 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
         | Cmd::LoadPrompt(_)
         | Cmd::OpenUrl(_)
         | Cmd::AddRepo(_)
+        | Cmd::RemoveRepo(_)
         | Cmd::Copy { .. }
         | Cmd::CopyLink { .. }
         | Cmd::WriteThread { .. } => {

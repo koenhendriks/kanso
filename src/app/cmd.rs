@@ -81,6 +81,7 @@ pub enum Cmd {
     SaveSession(Box<ClaudeSession>),
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
+    RemoveRepo(String),
     SaveLanePrefs(LanePrefs),
     /// What the palette was last used on.
     SaveRecents(Vec<super::palette::Target>),
@@ -1030,6 +1031,34 @@ impl Executor {
                     let (activity, titles) = claude_activity(&sessions);
                     let _ = tx.send(Msg::ClaudeActivity(activity));
                     let _ = tx.send(Msg::ClaudeTitles(titles));
+                });
+            }
+            Cmd::RemoveRepo(name) => {
+                let mut config = (*self.config).clone();
+                config.repos.retain(|r| r.name != name);
+                self.config = Arc::new(config);
+
+                let path = self.config_path.clone();
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = ConfigDoc::open(&path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut doc| {
+                            if !doc.remove_repo(&name) {
+                                tracing::debug!(repo = %name, "repo to remove was not in the config file");
+                            }
+                            doc.save().map_err(|e| e.to_string())
+                        });
+                    match result {
+                        Ok(()) => tracing::info!(repo = %name, "repo removed from the config"),
+                        Err(err) => {
+                            tracing::warn!(repo = %name, %err, "could not remove the repo from the config");
+                            let _ = tx.send(Msg::Error(format!(
+                                "could not remove repo from {}: {err}",
+                                path.display()
+                            )));
+                        }
+                    }
                 });
             }
             Cmd::LoadSettings => {

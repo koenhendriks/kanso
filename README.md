@@ -49,7 +49,7 @@ The first start walks through everything Kanso needs. Each step is saved as soon
 
 ![Your team](docs/images/onboarding-3-team.png)
 
-**4. Add a repository (optional).** The checkout Kanso creates worktrees in when you press `c`. Tab completes paths; leave it empty to skip and Kanso asks again the first time you need it.
+**4. Add a repository (optional).** The checkout Kanso creates worktrees in when you press `c`. Tab completes paths; leave it empty to skip and Kanso asks again the first time you need it. More repositories are added later under Repositories in [Settings](#settings).
 
 ![Add a repository](docs/images/onboarding-4-repo.png)
 
@@ -240,7 +240,9 @@ While Kanso runs, it shows a desktop notification when something happens to your
 
 ## Settings
 
-Alt+5 shows the settings: Jira, GitLab, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+Alt+5 shows the settings: Jira, GitLab, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+
+Under Repositories, after GitLab, are the checkouts Claude works in (`[[repos]]` in the config), with the GitLab project each one checks out and its match rules. `Enter` on "Add a repository" types the path of another one (`Tab` completes it) and adds it once it is a git checkout not listed yet; `x` on a repository removes it from the config, after asking, and leaves the checkout itself alone. Both are written right away, without `s`. Claude can start in a new repository at once; merge requests from its `origin` show after a restart. Which tickets go to which repository (`match`), `default`, `strategy` and `post_worktree` are set in the config file (see `config.example.toml`).
 
 Under Prompts, at the bottom, are the files Claude's first message is made from (`~/.config/kanso/prompts/`). `Enter` edits one in Kanso, `Ctrl-s` saves it and `Esc` leaves it as it was; `x`, or `Ctrl-r` while editing, starts from Kanso's own prompt. A saved prompt is used from the next `c` on.
 

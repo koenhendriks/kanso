@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 18)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                                  Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+" │   Backlog sprint         <team> Backlog                    │ ╭ shop ──────────────────────────────────────╮"
+" │   Active sprints only    on                                │ │                                            │"
+" │   Extra JQL              not set                           │ │ A git checkout Claude starts in for        │"
+" ╰────────────────────────────────────────────────────────────╯ │ tickets that match it.                     │"
+"                                                                │                                            │"
+" ╭ GitLab ────────────────────────────────────────────────────╮ │ Path        ~/Code/shop                    │"
+" │   Site                   not set                           │ │ Projects    any                            │"
+" │   Token                  not set                           │ │ Components  Checkout                       │"
+" │   Extra projects         not set                           │ │ Labels      any                            │"
+" ╰────────────────────────────────────────────────────────────╯ │ Setup       composer install               │"
+"                                                                │                                            │"
+" ╭ Repositories ──────────────────────────────────────────────╮ │ x removes it. Match rules and commands are │"
+" │   api                    ~/Code/api                        │ │ set in the config file.                    │"
+" │ ▸ shop                   ~/Code/shop                       │ │                                            │"
+" │   Add a repository       ⏎ types its path                  │ ╰────────────────────────────────────────────╯"
+" j/k move  / filter  ⏎ change  x default  s save  t test  u discard  q quit  ? help       synced 14 Nov 22:13 "
