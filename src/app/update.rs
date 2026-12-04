@@ -5411,6 +5411,75 @@ mod tests {
     }
 
     #[test]
+    fn slack_unread_goes_on_top_and_u_marks_it_unread_again() {
+        use crate::app::slack_view::{ListRow, rows};
+        use crate::app::state::{SlackPane, SlackSection};
+        use crate::domain::slack::Activity;
+
+        let mut state = kan_board();
+        state.slack = slack_on();
+        state.slack.on_mut().unwrap().activity.insert(
+            "C1".into(),
+            Activity {
+                last_read: Some("1600000000.000000".into()),
+                latest: Some("1700000000.000100".into()),
+                mentions: 0,
+                unread: true,
+            },
+        );
+        let first = |state: &State| match rows(state).first() {
+            Some(ListRow::Section(section)) => section.section.clone(),
+            other => panic!("{other:?}"),
+        };
+        update(&mut state, alt('5'));
+        assert_eq!(first(&state), SlackSection::Unread);
+
+        update(&mut state, press(KeyCode::Enter));
+        let cmds = update(&mut state, slack_history("C1"));
+        assert!(matches!(cmds.as_slice(), [Cmd::SlackMark { .. }]));
+        assert_eq!(first(&state), SlackSection::Channels, "read: back in place");
+
+        let cmds = update(&mut state, key('u'));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackMarkUnread { channel, thread: None, ts }]
+                if channel == "C1" && ts == "1700000000.000099"),
+            "{cmds:?}"
+        );
+        assert_eq!(
+            state.slack_view.pane,
+            SlackPane::List,
+            "staying would read it"
+        );
+        assert_eq!(first(&state), SlackSection::Unread);
+
+        // In a thread, the thread from the selected reply.
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, slack_history("C1"));
+        update(&mut state, press(KeyCode::Enter));
+        let Msg::Slack(super::super::msg::SlackEvent::History {
+            result: Ok(thread), ..
+        }) = slack_history("C1")
+        else {
+            unreachable!()
+        };
+        update(
+            &mut state,
+            Msg::Slack(super::super::msg::SlackEvent::Replies {
+                channel: "C1".into(),
+                thread: "1700000000.000100".into(),
+                result: Ok(thread),
+            }),
+        );
+        let cmds = update(&mut state, key('u'));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackMarkUnread { thread: Some(t), .. }]
+                if t == "1700000000.000100"),
+            "{cmds:?}"
+        );
+        assert!(matches!(state.slack_view.pane, SlackPane::Thread { .. }));
+    }
+
+    #[test]
     fn slack_conversations_are_read_and_answered_in_kanso() {
         use crate::app::state::{SlackFocus, SlackPane};
 

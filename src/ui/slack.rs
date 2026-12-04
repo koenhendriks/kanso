@@ -129,7 +129,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                 };
                 let count = if section.folded && section.mentions > 0 {
                     format!(" {}", section.mentions)
-                } else if section.folded {
+                } else if section.folded && section.count > 0 {
                     format!(" {}", section.count)
                 } else {
                     String::new()
@@ -201,7 +201,10 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
                     SlackSection::Group(_) => {
                         "⏎ folds this group, x removes it. a on a conversation puts it in a group."
                     }
-                    SlackSection::Direct | SlackSection::Groups | SlackSection::Channels => {
+                    SlackSection::Unread
+                    | SlackSection::Direct
+                    | SlackSection::Groups
+                    | SlackSection::Channels => {
                         "⏎ folds this section. a on a conversation puts it in a group of your own."
                     }
                 };

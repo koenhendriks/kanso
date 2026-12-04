@@ -278,6 +278,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("m", "write"),
             ("a", "group"),
             ("x", "ungroup"),
+            ("u", "mark unread"),
             ("c/C", "claude"),
             ("o", "browser"),
             ("R", "refresh"),
@@ -290,6 +291,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("⏎", "thread"),
             ("r", "reply"),
             ("m", "write"),
+            ("u", "mark unread"),
             ("c/C", "claude"),
             ("\\", "ticket"),
             ("O", "mr"),
@@ -303,6 +305,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Slack(SlackFocus::Thread) => &[
             ("j/k", "move"),
             ("r", "reply"),
+            ("u", "mark unread"),
             ("c/C", "claude"),
             ("\\", "ticket"),
             ("O", "mr"),

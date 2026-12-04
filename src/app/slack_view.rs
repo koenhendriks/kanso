@@ -18,7 +18,7 @@ use crate::claude::task::{Subject, Task};
 use crate::domain::filter::TextFilter;
 use crate::domain::slack::{
     Author, ConversationKind, Directory, Message, Reference, app_link, permalink, references,
-    ts_after,
+    ts_after, ts_before,
 };
 use crate::domain::{IssueKey, MergeRequest};
 
@@ -65,7 +65,8 @@ pub struct Row {
     pub mentions: u32,
 }
 
-/// The user's groups, then direct messages, then channels, each with the
+/// What has news on top, then the user's groups, direct messages, group
+/// messages and channels, each with the
 /// latest activity first (what Slack gave no activity for after, by name)
 /// and its conversations left out when folded. While filtering, folds are
 /// ignored and sections without a match left out.
@@ -87,18 +88,20 @@ fn list(state: &State, unfold: bool) -> Vec<ListRow> {
     let filtering = filter.is_some();
     // A conversation named in two groups shows in the first.
     let mut grouped: HashMap<&str, usize> = HashMap::new();
-    for (index, group) in on.groups.iter().enumerate() {
+    for (index, group) in (1..).zip(&on.groups) {
         for reference in &group.conversations {
             if let Some(conversation) = directory.find(reference) {
                 grouped.entry(conversation.id.as_str()).or_insert(index);
             }
         }
     }
-    let mut sections: Vec<(SlackSection, String, Vec<Ranked>)> = on
-        .groups
-        .iter()
-        .map(|g| (SlackSection::Group(g.name.clone()), g.name.clone(), vec![]))
-        .collect();
+    let mut sections: Vec<(SlackSection, String, Vec<Ranked>)> =
+        vec![(SlackSection::Unread, "Unread".to_owned(), vec![])];
+    sections.extend(
+        on.groups
+            .iter()
+            .map(|g| (SlackSection::Group(g.name.clone()), g.name.clone(), vec![])),
+    );
     let direct = sections.len();
     sections.push((SlackSection::Direct, "Direct messages".to_owned(), vec![]));
     sections.push((SlackSection::Groups, "Group messages".to_owned(), vec![]));
@@ -126,6 +129,7 @@ fn list(state: &State, unfold: bool) -> Vec<ListRow> {
             mentions: activity.map_or(0, |a| if unread { a.mentions } else { 0 }),
         };
         let section = match (grouped.get(conversation.id.as_str()), &conversation.kind) {
+            _ if unread => 0,
             (Some(group), _) => *group,
             (None, ConversationKind::Direct { .. }) => direct,
             (None, ConversationKind::Group) => direct + 1,
@@ -441,6 +445,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         }
         (SlackPane::List, Action::Group) => pick_group(state),
         (SlackPane::List, Action::Ungroup) => ungroup(state),
+        (_, Action::MarkUnread) => mark_unread(state),
         (SlackPane::List, _) => vec![],
         (_, Action::Down | Action::Up | Action::Top | Action::Bottom)
         | (_, Action::HalfPageDown | Action::HalfPageUp) => {
@@ -523,6 +528,79 @@ pub fn open_selected(state: &mut State) -> Vec<Cmd> {
         Some(SlackKey::Section(section)) => fold(state, section),
         None => vec![],
     }
+}
+
+/// `u`: unread from the selected message on, as Slack's "Mark unread"
+/// does; on the list, from the conversation's latest message. A
+/// conversation goes back to the list, where it shows under Unread, since
+/// staying in it would read it again.
+fn mark_unread(state: &mut State) -> Vec<Cmd> {
+    let message = selected(state).map(|m| m.ts.clone());
+    let Some(on) = state.slack.on() else {
+        return vec![];
+    };
+    let (channel, thread, ts) = match &state.slack_view.pane {
+        SlackPane::List => {
+            let Some(id) = state.slack_view.conversation() else {
+                state.notice = Some(Notice::info("Select a conversation to mark unread"));
+                return vec![];
+            };
+            let latest = on
+                .activity
+                .get(id)
+                .and_then(|a| a.latest.clone())
+                .or_else(|| match on.history.get(id) {
+                    Some(Loadable::Ready(messages)) => messages.last().map(|m| m.ts.clone()),
+                    _ => None,
+                });
+            let Some(latest) = latest else {
+                state.notice = Some(Notice::info("Nothing in it to mark unread yet"));
+                return vec![];
+            };
+            (id.to_owned(), None, latest)
+        }
+        SlackPane::Conversation { id, .. } => {
+            let Some(ts) = message else {
+                return vec![];
+            };
+            (id.clone(), None, ts)
+        }
+        SlackPane::Thread { id, thread, .. } => {
+            let Some(ts) = message else {
+                return vec![];
+            };
+            (id.clone(), Some(thread.clone()), ts)
+        }
+    };
+    let label = title(state, &channel);
+    let read = ts_before(&ts);
+    match &thread {
+        Some(_) => {
+            state.notice = Some(Notice::info(format!(
+                "The thread in {label} is unread from there in Slack"
+            )));
+        }
+        None => {
+            if let Some(on) = state.slack.on_mut() {
+                let activity = on.activity.entry(channel.clone()).or_default();
+                activity.last_read = Some(read.clone());
+                activity.unread = true;
+                if activity.latest.as_ref().is_none_or(|l| ts_after(&ts, l)) {
+                    activity.latest = Some(ts.clone());
+                }
+            }
+            state.slack_view.pane = SlackPane::List;
+            state.slack_view.selected = Some(SlackKey::Conversation(channel.clone()));
+            reselect(state);
+            state.notice = Some(Notice::info(format!("{label} is unread")));
+        }
+    }
+    tracing::info!(%channel, thread = ?thread, "Slack marked unread");
+    vec![Cmd::SlackMarkUnread {
+        channel,
+        thread,
+        ts: read,
+    }]
 }
 
 /// `a`: asks which group the selected conversation goes in.

@@ -130,6 +130,12 @@ pub enum Cmd {
         ts: String,
     },
     FetchSlackImage(String),
+    /// Read up to `ts`, so what follows is unread: in the thread when given.
+    SlackMarkUnread {
+        channel: String,
+        thread: Option<String>,
+        ts: String,
+    },
     /// The Slack list's groups, into `[[slack.groups]]` in the config.
     SaveSlackGroups(Vec<crate::config::SlackGroup>),
     SaveSlackFolds(Vec<crate::app::state::SlackSection>),
@@ -1172,6 +1178,32 @@ impl Executor {
                 tokio::spawn(async move {
                     if let Err(err) = crate::slack::mark(&client, &channel, &ts).await {
                         tracing::debug!(%channel, %err, "Slack conversation not marked read");
+                    }
+                });
+            }
+            Cmd::SlackMarkUnread {
+                channel,
+                thread,
+                ts,
+            } => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%channel, "Slack mark unread without a Slack client");
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let (what, result) = match &thread {
+                        Some(thread) => (
+                            format!("mark Slack thread {channel} {thread} unread"),
+                            crate::slack::mark_thread_unread(&client, &channel, thread, &ts).await,
+                        ),
+                        None => (
+                            format!("mark Slack conversation {channel} unread"),
+                            crate::slack::mark(&client, &channel, &ts).await,
+                        ),
+                    };
+                    if let Err(err) = Request::write(what).finish(result) {
+                        let _ = tx.send(Msg::Error(format!("Not marked unread on Slack: {err}")));
                     }
                 });
             }

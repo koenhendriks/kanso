@@ -97,6 +97,8 @@ pub enum Action {
     Group,
     /// `x` in the Slack list: take it out of its group, or remove the group.
     Ungroup,
+    /// `u` in the Slack view: the conversation, message or thread unread.
+    MarkUnread,
 }
 
 impl Action {
@@ -160,6 +162,7 @@ impl Action {
         ("write", Action::Write),
         ("group", Action::Group),
         ("ungroup", Action::Ungroup),
+        ("mark_unread", Action::MarkUnread),
     ];
 }
 
@@ -466,6 +469,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('m') => Some(Write),
             KeyCode::Char('a') => Some(Group),
             KeyCode::Char('x') => Some(Ungroup),
+            KeyCode::Char('u') => Some(MarkUnread),
             KeyCode::Char('r') => Some(Reply),
             KeyCode::Char('R') => Some(Refresh),
             KeyCode::Char('o') => Some(OpenInBrowser),

@@ -520,6 +520,18 @@ pub fn time_of(ts: &str) -> Option<Timestamp> {
     Timestamp::new(seconds.parse().ok()?, (micros * 1000) as i32).ok()
 }
 
+/// Just before `ts`: read up to there, `ts` and what follows are unread.
+pub fn ts_before(ts: &str) -> String {
+    let (seconds, micros) = ts.split_once('.').unwrap_or((ts, "0"));
+    let micros: i64 = format!("{micros:0<6}")[..6].parse().unwrap_or(0);
+    let total = seconds.parse::<i64>().unwrap_or(0) * 1_000_000 + micros - 1;
+    format!(
+        "{}.{:06}",
+        total.div_euclid(1_000_000),
+        total.rem_euclid(1_000_000)
+    )
+}
+
 /// Slack's timestamps compare as numbers, not as text.
 pub fn ts_after(a: &str, b: &str) -> bool {
     let number = |ts: &str| ts.parse::<f64>().unwrap_or(0.0);
@@ -817,6 +829,17 @@ mod tests {
             ],
             fetched: None,
         }
+    }
+
+    #[test]
+    fn unread_starts_just_before_a_message() {
+        assert_eq!(ts_before("1700000000.000100"), "1700000000.000099");
+        assert_eq!(ts_before("1700000000.000000"), "1699999999.999999");
+        assert_eq!(ts_before("1700000000.5"), "1700000000.499999");
+        assert!(ts_after(
+            "1700000000.000100",
+            &ts_before("1700000000.000100")
+        ));
     }
 
     #[test]

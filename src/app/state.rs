@@ -595,6 +595,8 @@ pub enum SlackKey {
 /// A foldable part of the Slack list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SlackSection {
+    /// What has news, from every other section, on top.
+    Unread,
     /// One of `[[slack.groups]]`, by name.
     Group(String),
     /// Direct messages with one person.

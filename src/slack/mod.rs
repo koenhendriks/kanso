@@ -186,6 +186,29 @@ pub async fn mark(client: &SlackClient, channel: &str, ts: &str) -> Result<(), S
         .map(|_| ())
 }
 
+/// Marks a thread read up to `ts` (unread from there) with what the Slack
+/// web client calls for its own "Mark unread" on a reply: not part of the
+/// public API, which has no thread read marker.
+pub async fn mark_thread_unread(
+    client: &SlackClient,
+    channel: &str,
+    thread: &str,
+    ts: &str,
+) -> Result<(), SlackError> {
+    client
+        .call::<serde_json::Value>(
+            "subscriptions.thread.mark",
+            &[
+                ("channel", channel),
+                ("thread_ts", thread),
+                ("ts", ts),
+                ("read", "0"),
+            ],
+        )
+        .await
+        .map(|_| ())
+}
+
 /// An image a message carries, scaled down like the others Kanso shows.
 pub async fn image(client: &SlackClient, url: &str) -> Result<image::DynamicImage, String> {
     const MAX_SIDE: u32 = 1600;

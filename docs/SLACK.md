@@ -107,6 +107,8 @@ Conversation list with what is new, history and threads, posting and replying, r
 
 **After S2: groups.** Done. Sections of the user's own above Direct messages, Group messages and Channels (group messages have their own section, named by the others in them, so a search for a person finds the direct message with them first) (`a` to put a conversation in one, `x` to take it out or remove the group, `Enter` on any title folds it, as the board's lanes do). Groups are user data, so they live in the config as `[[slack.groups]]`, written with `ConfigDoc::set_slack_groups` and naming conversations readably (`#channel`, `@handle`, else the id; `Directory::find` reads them back). Which sections are folded is view state, kept in the store like the board's lane folds. The list's cursor is a `SlackKey` (a section or a conversation) so it stays put while the list reorders.
 
+**After S2: unread.** Done. An Unread section on top gathers every conversation with news, out of its own section until read. `u` marks unread as Slack's "Mark unread" does: `conversations.mark` to just before the selected message (`ts_before`), or its latest from the list; the view goes back to the list, since the poll would otherwise read it again. In a thread `u` calls `subscriptions.thread.mark` with `read=0`, which the Slack web client uses and the public API does not document; a failure shows as an error. Kanso does not track thread read state itself, nor mark threads read when opening them.
+
 **S3: aware.** Slack comes to you.
 Notifications for DMs and mentions, Dashboard entries for "asked on Slack" (a DM or mention naming one of your tickets or merge requests), "Discussed on Slack" via `search.messages` in the ticket detail and merge request panel.
 
