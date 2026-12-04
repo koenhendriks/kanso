@@ -2,17 +2,21 @@ use crate::config::RepoConfig;
 
 use super::issue::Issue;
 
-/// Indices of the repos a ticket could be worked on in. Explicit `match`
-/// rules win; without a hit the `default` repos are offered, and without
-/// defaults every repo is.
-pub fn candidates(issue: &Issue, repos: &[RepoConfig]) -> Vec<usize> {
+/// Indices of the repos a ticket could be worked on in, from the
+/// strongest evidence that names any: explicit `match` rules, the repos of
+/// its merge requests (`mr_repos`, by name), a component or label that is a
+/// repo's name, a repo's name as a word in its summary, then in its
+/// parent's. Without any, the `default` repos, and without those every repo.
+pub fn candidates(issue: &Issue, repos: &[RepoConfig], mr_repos: &[String]) -> Vec<usize> {
     let project = issue.key.0.split('-').next().unwrap_or_default();
-    let eq = |a: &String, b: &str| a.eq_ignore_ascii_case(b);
-
-    let matched: Vec<usize> = repos
-        .iter()
-        .enumerate()
-        .filter(|(_, repo)| {
+    let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mentions = |text: &str, name: &str| {
+        text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+            .any(|word| eq(word, name))
+    };
+    let parent = issue.parent.as_ref().map_or("", |p| p.summary.as_str());
+    let tiers: [&dyn Fn(&RepoConfig) -> bool; 6] = [
+        &|repo| {
             let m = &repo.matches;
             m.projects.iter().any(|p| eq(p, project))
                 || m.components
@@ -21,21 +25,24 @@ pub fn candidates(issue: &Issue, repos: &[RepoConfig]) -> Vec<usize> {
                 || m.labels
                     .iter()
                     .any(|l| issue.labels.iter().any(|il| eq(l, il)))
-        })
-        .map(|(i, _)| i)
-        .collect();
-    if !matched.is_empty() {
-        return matched;
-    }
-
-    let defaults: Vec<usize> = repos
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.default)
-        .map(|(i, _)| i)
-        .collect();
-    if !defaults.is_empty() {
-        return defaults;
+        },
+        &|repo| mr_repos.contains(&repo.name),
+        &|repo| {
+            issue
+                .components
+                .iter()
+                .chain(&issue.labels)
+                .any(|c| eq(c, &repo.name))
+        },
+        &|repo| mentions(&issue.summary, &repo.name),
+        &|repo| mentions(parent, &repo.name),
+        &|repo| repo.default,
+    ];
+    for tier in tiers {
+        let hits: Vec<usize> = (0..repos.len()).filter(|&i| tier(&repos[i])).collect();
+        if !hits.is_empty() {
+            return hits;
+        }
     }
     (0..repos.len()).collect()
 }
@@ -115,10 +122,10 @@ mod tests {
                 false,
             ),
         ];
-        assert_eq!(candidates(&ticket, &repos), [1, 2]);
+        assert_eq!(candidates(&ticket, &repos, &[]), [1, 2]);
 
         let other = issue("WEB-1", "1", 0);
-        assert_eq!(candidates(&other, &repos), [0]);
+        assert_eq!(candidates(&other, &repos, &[]), [0]);
 
         let no_defaults: Vec<_> = repos
             .into_iter()
@@ -127,7 +134,39 @@ mod tests {
                 r
             })
             .collect();
-        assert_eq!(candidates(&other, &no_defaults), [0, 1, 2]);
+        assert_eq!(candidates(&other, &no_defaults, &[]), [0, 1, 2]);
+    }
+
+    #[test]
+    fn without_rules_the_ticket_names_its_repo() {
+        let repos: Vec<_> = ["riverfront", "kestrel", "watchtower"]
+            .into_iter()
+            .map(|name| repo(name, RepoMatch::default(), false))
+            .collect();
+        let mut ticket = issue("ORB-1", "1", 0);
+        ticket.summary = "Fix the invoice export".into();
+        assert_eq!(candidates(&ticket, &repos, &[]), [0, 1, 2], "nothing says");
+
+        ticket.parent = Some(crate::domain::issue::Parent {
+            key: "ORB-2".into(),
+            summary: "Make actions used in vega available in kestrel".into(),
+            url: String::new(),
+        });
+        assert_eq!(candidates(&ticket, &repos, &[]), [1], "its epic");
+
+        ticket.summary = "watchtower: fetch user per subscription".into();
+        assert_eq!(candidates(&ticket, &repos, &[]), [2], "before the epic");
+        ticket.summary = "Watchtowers are nice".into();
+        assert_eq!(candidates(&ticket, &repos, &[]), [1], "whole words only");
+
+        ticket.components = vec!["Riverfront".into()];
+        assert_eq!(candidates(&ticket, &repos, &[]), [0], "a component");
+
+        assert_eq!(
+            candidates(&ticket, &repos, &["watchtower".into()]),
+            [2],
+            "its merge request's repo over anything the ticket says"
+        );
     }
 
     #[test]

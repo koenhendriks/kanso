@@ -180,7 +180,7 @@ Any of these can be moved to another key under `[keys]` in the config, for examp
 
 Pressing `c` on a ticket:
 
-1. picks the repo from `[[repos]]` (by Jira project, component or label; a picker appears when several match),
+1. picks the repo from `[[repos]]`: by its `match` rules, else the repo of the ticket's merge request, else a component or label named like a repo, else a repo named in the summary (`kestrel: fetch users`) or in its epic's; a picker, likely ones first, appears only when that leaves several or none,
 2. creates or reuses a branch and worktree named after the ticket (`{key}-{slug}`), running any `post_worktree` commands,
 3. writes the ticket, its merge requests' feedback and its latest comments to `~/.cache/kanso/sessions/<KEY>/<session id>.md` and passes it to Claude with `--append-system-prompt-file`,
 4. starts `claude` on Kanso's own tmux server with a session id that Kanso remembers, so the next `c` can resume the same conversation, and shows it in the [Claude view](#the-claude-view).

@@ -39,7 +39,10 @@ token = { cmd = "glab config get token --host gitlab.example.com" }
 # Projects to watch for merge requests. The origin remotes of [[repos]] are watched too.
 projects = []
 
-# Local checkouts Kanso can open tickets in. When several match a ticket you get a picker.
+# Local checkouts Kanso can open tickets in. Without `match` rules a ticket
+# goes to the repo of its merge request, of a component or label named like
+# the repo, or named in its summary or its epic's. When that leaves several
+# or none you get a picker.
 [[repos]]
 name = "api"
 path = "~/Code/api"

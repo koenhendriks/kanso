@@ -126,14 +126,20 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         return launch(state, task, repo, intent);
     }
     let options = match &task.subject {
-        Subject::Ticket { issue, .. } => candidates(issue, &state.repos),
+        Subject::Ticket { issue, mrs, .. } => {
+            let mr_repos: Vec<String> = mrs
+                .iter()
+                .filter_map(|mr| repo_of_project(state, &mr.project))
+                .collect();
+            candidates(issue, &state.repos, &mr_repos)
+        }
         // The repo whose origin is the merge request's project; any other
         // would not have its branch.
-        Subject::MergeRequest { mr, .. } => match state.repo_projects.get(&mr.project) {
+        Subject::MergeRequest { mr, .. } => match repo_of_project(state, &mr.project) {
             Some(name) => state
                 .repos
                 .iter()
-                .position(|r| &r.name == name)
+                .position(|r| r.name == name)
                 .into_iter()
                 .collect(),
             None => (0..state.repos.len()).collect(),
@@ -151,6 +157,13 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         let repo = state.repos[*only].name.clone();
         return launch(state, task, repo, intent);
     }
+    tracing::debug!(key = %task.key, likely = options.len(), "no single repo for this work; asking");
+    // The likely ones first, then the rest, in case the guess is wrong.
+    let mut options = options;
+    let rest: Vec<usize> = (0..state.repos.len())
+        .filter(|i| !options.contains(i))
+        .collect();
+    options.extend(rest);
     state.modal = Some(Modal::PickRepo {
         task: Box::new(task),
         options,
@@ -190,6 +203,21 @@ fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cm
         intent,
         previous,
     }]
+}
+
+/// The configured repo that checks out GitLab `project`: the one whose
+/// `origin` it is, or, when origins were not read, the one named like the
+/// project's last part.
+fn repo_of_project(state: &State, project: &str) -> Option<String> {
+    if let Some(name) = state.repo_projects.get(project) {
+        return Some(name.clone());
+    }
+    let last = project.rsplit('/').next()?;
+    state
+        .repos
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(last))
+        .map(|r| r.name.clone())
 }
 
 /// Text entry for the "which repo?" prompt shown when no repos are configured.
@@ -605,6 +633,44 @@ mod tests {
         assert_eq!(
             launched_repo(&cmds),
             Some(("web", Intent::WorktreeOnly, false))
+        );
+    }
+
+    #[test]
+    fn a_ticket_opens_in_the_repo_its_merge_request_or_summary_names() {
+        let ticket = |state: &State| claude_task::ticket(state, &"KAN-1".into()).unwrap();
+        let mut state = state(&["web", "api", "shop"]);
+
+        let mut task = ticket(&state);
+        if let Subject::Ticket { mrs, .. } = &mut task.subject {
+            mrs.push(crate::domain::link::tests::mr(3, "KAN-1", "Fix it"));
+        }
+        let cmds = choose_repo(&mut state, task, Intent::WorktreeOnly);
+        assert_eq!(
+            launched_repo(&cmds),
+            Some(("api", Intent::WorktreeOnly, false)),
+            "group/api is api's, even before origins are read"
+        );
+
+        let mut task = ticket(&state);
+        if let Subject::Ticket { issue, .. } = &mut task.subject {
+            issue.summary = "shop: show the cart".into();
+        }
+        let cmds = choose_repo(&mut state, task, Intent::WorktreeOnly);
+        assert_eq!(
+            launched_repo(&cmds),
+            Some(("shop", Intent::WorktreeOnly, false))
+        );
+
+        let mut task = ticket(&state);
+        if let Subject::Ticket { issue, .. } = &mut task.subject {
+            issue.components = vec!["Shop".into(), "Api".into()];
+        }
+        assert!(choose_repo(&mut state, task, Intent::WorktreeOnly).is_empty());
+        assert!(
+            matches!(&state.modal, Some(Modal::PickRepo { options, .. }) if options == &[1, 2, 0]),
+            "the likely ones first, then the rest: {:?}",
+            state.modal
         );
     }
 
