@@ -151,24 +151,48 @@ pub async fn fetch_snapshot(
 /// Merge requests linked to the given tickets in Jira's development panel
 /// (filled by the GitLab for Jira integration). `sources` caches the panel's
 /// integration names between calls, since they never change.
+///
+/// A project that denies the "View Development Tools" permission answers the
+/// dev-status endpoints with 403 for all its issues. Such an issue is skipped,
+/// not treated as a failure, so one forbidden project does not sink the whole
+/// board's links. Any other error still aborts, so the caller can retry.
 pub async fn fetch_mr_links(
     client: &JiraClient,
     keys: &[String],
     sources: &mut Vec<String>,
 ) -> Result<HashMap<IssueKey, Vec<JiraMrRef>>, JiraError> {
     let issues = client.issues_with_merge_requests(keys).await?;
-    if sources.is_empty()
-        && let Some(first) = issues.first()
-    {
-        *sources = client.merge_request_sources(&first.id).await?;
+    // The first issue decides the sources, but it may be a forbidden one, so
+    // try issues in turn until one answers.
+    if sources.is_empty() {
+        for issue in &issues {
+            match client.merge_request_sources(&issue.id).await {
+                Ok(found) => {
+                    *sources = found;
+                    break;
+                }
+                Err(JiraError::Forbidden(_)) => continue,
+                Err(err) => return Err(err),
+            }
+        }
     }
     let mut links = HashMap::new();
     for issue in issues {
         let mut refs = Vec::new();
+        let mut forbidden = false;
         for source in sources.iter() {
-            for pr in client.merge_requests(&issue.id, source).await? {
-                refs.extend(map::merge_request_ref(pr));
+            match client.merge_requests(&issue.id, source).await {
+                Ok(prs) => refs.extend(prs.into_iter().filter_map(map::merge_request_ref)),
+                Err(JiraError::Forbidden(_)) => {
+                    forbidden = true;
+                    break;
+                }
+                Err(err) => return Err(err),
             }
+        }
+        if forbidden {
+            tracing::debug!(key = %issue.key, "no dev-status access, skipping its links");
+            continue;
         }
         links.insert(IssueKey(issue.key), refs);
     }
@@ -438,5 +462,69 @@ mod tests {
             ["AB-3"]
         );
         assert!(search_anywhere(&client, " ", 5).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_mr_links_skips_forbidden_issues() {
+        use secrecy::SecretString;
+        use serde_json::json;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        // Two board issues have merge requests, the forbidden one first.
+        Mock::given(method("GET"))
+            .and(path("/rest/api/3/search/jql"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issues": [{"id": "1", "key": "ADM-1"}, {"id": "2", "key": "ORB-2"}]
+            })))
+            .mount(&server)
+            .await;
+        // Source discovery skips the forbidden issue and takes the next one's.
+        Mock::given(method("GET"))
+            .and(path("/rest/dev-status/latest/issue/summary"))
+            .and(query_param("issueId", "1"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/dev-status/latest/issue/summary"))
+            .and(query_param("issueId", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "summary": {"pullrequest": {"byInstanceType": {"gl": {}}}}
+            })))
+            .mount(&server)
+            .await;
+        // Detail: the forbidden issue 403s, the other returns a merge request.
+        Mock::given(method("GET"))
+            .and(path("/rest/dev-status/latest/issue/detail"))
+            .and(query_param("issueId", "1"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/rest/dev-status/latest/issue/detail"))
+            .and(query_param("issueId", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "detail": [{"pullRequests": [{
+                    "id": "grp/proj!7", "name": "T", "url": "http://x/7",
+                    "status": "OPEN", "source": {"branch": "b"}
+                }]}]
+            })))
+            .mount(&server)
+            .await;
+
+        let client =
+            JiraClient::new(&server.uri(), "me@example.com", SecretString::from("t")).unwrap();
+        let mut sources = Vec::new();
+        let links = fetch_mr_links(&client, &["ADM-1".into(), "ORB-2".into()], &mut sources)
+            .await
+            .unwrap();
+
+        assert_eq!(sources, ["gl"]);
+        assert!(!links.contains_key(&IssueKey("ADM-1".into())));
+        let refs = &links[&IssueKey("ORB-2".into())];
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].project_and_iid(), Some(("grp/proj", 7)));
     }
 }
