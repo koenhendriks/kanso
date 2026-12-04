@@ -11,7 +11,7 @@ use super::state::{
     Loadable, Notice, SettingsPane, SettingsRow, SettingsView, State, TextField, View,
 };
 use super::textarea::TextArea;
-use crate::config::settings::{FIELDS, HIDDEN, Kind};
+use crate::config::settings::{FIELDS, HIDDEN, Kind, RepoField};
 use crate::config::{RepoConfig, RepoMatch, expand_tilde};
 use crate::domain::ignored::Target;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
@@ -87,10 +87,10 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             SettingsRow::Field(index) => return change(settings, index),
             SettingsRow::Repo(index) => {
                 if let Some(repo) = state.repos.get(index) {
-                    state.notice = Some(Notice::info(format!(
-                        "x removes {}; its match rules are set in the config file",
-                        repo.name
-                    )));
+                    settings.pane = SettingsPane::Repo {
+                        name: repo.name.clone(),
+                        field: RepoField::ALL[0],
+                    };
                 }
             }
             SettingsRow::AddRepo => {
@@ -196,13 +196,19 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let cancel = key.code == KeyCode::Esc
         || (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'));
     if cancel {
-        settings.pane = SettingsPane::List;
+        settings.pane = match std::mem::take(&mut settings.pane) {
+            // Typing a repo's field goes back to its other fields.
+            SettingsPane::RepoEdit { name, field, .. } => SettingsPane::Repo { name, field },
+            _ => SettingsPane::List,
+        };
         return vec![];
     }
     match &settings.pane {
         SettingsPane::Ignored { .. } => return ignored_key(state, key),
         SettingsPane::AddRepo { .. } => return add_repo_key(state, key),
         SettingsPane::RemoveRepo { .. } => return remove_repo_key(state, key),
+        SettingsPane::Repo { .. } => return repo_key(state, key),
+        SettingsPane::RepoEdit { .. } => return repo_edit_key(state, key),
         _ => {}
     }
     // Typing a value and picking a board change the field under the cursor.
@@ -327,6 +333,7 @@ fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                 default: false,
                 strategy: None,
                 post_worktree: vec![],
+                aliases: vec![],
             };
             tracing::info!(repo = %repo.name, path = %repo.path, "repo added in the settings");
             state.notice = Some(Notice::info(format!(
@@ -347,6 +354,89 @@ fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         }
     }
     vec![]
+}
+
+/// Keys on a repo's settings: the arrows (or `j`/`k`) move, `⏎` types a
+/// list or flips a toggle, `x` clears one.
+fn repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let SettingsPane::Repo { name, field } = &mut settings.pane else {
+        return vec![];
+    };
+    let at = RepoField::ALL.iter().position(|f| f == field).unwrap_or(0);
+    let last = RepoField::ALL.len() - 1;
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+            *field = RepoField::ALL[(at + 1).min(last)];
+        }
+        KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+            *field = RepoField::ALL[at.saturating_sub(1)];
+        }
+        KeyCode::Char('g') | KeyCode::Home => *field = RepoField::ALL[0],
+        KeyCode::Char('G') | KeyCode::End => *field = RepoField::ALL[last],
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            let (name, field) = (name.clone(), *field);
+            if !field.typed() {
+                return change_repo(state, &name, field, Some(""));
+            }
+            let Some(repo) = state.repos.iter().find(|r| r.name == name) else {
+                return vec![];
+            };
+            settings.pane = SettingsPane::RepoEdit {
+                input: TextField(tui_input::Input::new(field.text(repo))),
+                name,
+                field,
+            };
+        }
+        KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => {
+            let (name, field) = (name.clone(), *field);
+            return change_repo(state, &name, field, None);
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+fn repo_edit_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let SettingsPane::RepoEdit { name, field, input } = &mut settings.pane else {
+        return vec![];
+    };
+    if key.code != KeyCode::Enter {
+        if let Some(request) = crate::ui::input::request(key) {
+            input.0.handle(request);
+        }
+        return vec![];
+    }
+    let (name, field, text) = (name.clone(), *field, input.0.value().to_owned());
+    settings.pane = SettingsPane::Repo {
+        name: name.clone(),
+        field,
+    };
+    change_repo(state, &name, field, Some(&text))
+}
+
+/// `field` of the repo named `name` changed as `RepoField::change` does,
+/// and written when that changed anything.
+fn change_repo(state: &mut State, name: &str, field: RepoField, text: Option<&str>) -> Vec<Cmd> {
+    let Some(repo) = state.repos.iter_mut().find(|r| r.name == name) else {
+        tracing::debug!(repo = %name, "setting for a repo no longer listed");
+        return vec![];
+    };
+    let before = field.text(repo);
+    field.change(repo, text);
+    if field.text(repo) == before {
+        return vec![];
+    }
+    state.notice = Some(Notice::info(format!("Saved {} of {name}", field.label())));
+    vec![Cmd::UpdateRepo {
+        repo: Box::new(repo.clone()),
+        field,
+    }]
 }
 
 /// `⏎` or `y` takes the repo out of the config, anything else keeps it.
@@ -449,7 +539,11 @@ pub fn paste(state: &mut State, text: &str) {
                 crate::ui::input::paste(&mut input.0, text);
                 *error = None;
             }
-            SettingsPane::List | SettingsPane::Boards { .. } | SettingsPane::RemoveRepo { .. } => {}
+            SettingsPane::RepoEdit { input, .. } => crate::ui::input::paste(&mut input.0, text),
+            SettingsPane::List
+            | SettingsPane::Boards { .. }
+            | SettingsPane::RemoveRepo { .. }
+            | SettingsPane::Repo { .. } => {}
         }
     }
 }

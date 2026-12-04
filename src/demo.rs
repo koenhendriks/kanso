@@ -313,6 +313,7 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
         | Cmd::OpenUrl(_)
         | Cmd::AddRepo(_)
         | Cmd::RemoveRepo(_)
+        | Cmd::UpdateRepo { .. }
         | Cmd::Copy { .. }
         | Cmd::CopyLink { .. }
         | Cmd::WriteThread { .. } => {
@@ -337,6 +338,7 @@ pub fn state(now: Timestamp) -> State {
         default: true,
         strategy: None,
         post_worktree: vec![],
+        aliases: vec![],
     }];
 
     update(

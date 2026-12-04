@@ -5,8 +5,8 @@ use super::issue::Issue;
 /// Indices of the repos a ticket could be worked on in, from the
 /// strongest evidence that names any: explicit `match` rules, the repos of
 /// its merge requests (`mr_repos`, by name), a component or label that is a
-/// repo's name, a repo's name as a word in its summary, then in its
-/// parent's. Without any, the `default` repos, and without those every repo.
+/// repo's name or alias, a repo's name or alias as a word in its summary,
+/// then in its parent's. Without any, the `default` repos, and without those every repo.
 pub fn candidates(issue: &Issue, repos: &[RepoConfig], mr_repos: &[String]) -> Vec<usize> {
     let project = issue.key.0.split('-').next().unwrap_or_default();
     let eq = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -32,10 +32,10 @@ pub fn candidates(issue: &Issue, repos: &[RepoConfig], mr_repos: &[String]) -> V
                 .components
                 .iter()
                 .chain(&issue.labels)
-                .any(|c| eq(c, &repo.name))
+                .any(|c| repo.names().any(|name| eq(c, name)))
         },
-        &|repo| mentions(&issue.summary, &repo.name),
-        &|repo| mentions(parent, &repo.name),
+        &|repo| repo.names().any(|name| mentions(&issue.summary, name)),
+        &|repo| repo.names().any(|name| mentions(parent, name)),
         &|repo| repo.default,
     ];
     for tier in tiers {
@@ -96,6 +96,7 @@ mod tests {
             default,
             strategy: None,
             post_worktree: vec![],
+            aliases: vec![],
         }
     }
 
@@ -158,6 +159,11 @@ mod tests {
         assert_eq!(candidates(&ticket, &repos, &[]), [2], "before the epic");
         ticket.summary = "Watchtowers are nice".into();
         assert_eq!(candidates(&ticket, &repos, &[]), [1], "whole words only");
+
+        ticket.summary = "Rf: keep the customer when a profile is rejected".into();
+        let mut aliased = repos.clone();
+        aliased[0].aliases = vec!["rf".into()];
+        assert_eq!(candidates(&ticket, &aliased, &[]), [0], "an alias");
 
         ticket.components = vec!["Riverfront".into()];
         assert_eq!(candidates(&ticket, &repos, &[]), [0], "a component");

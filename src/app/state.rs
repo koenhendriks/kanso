@@ -10,6 +10,7 @@ use crate::claude::Intent;
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::Task;
 use crate::config::RepoConfig;
+use crate::config::settings::RepoField;
 use crate::domain::filter::{TextFilter, is_mine};
 use crate::domain::ignored::{Ignored, Target};
 use crate::domain::link::link;
@@ -513,6 +514,8 @@ pub enum SettingsFocus {
     AddRepo,
     /// Asking before a repo leaves the config.
     RemoveRepo,
+    /// Moving through the settings of one repo.
+    Repo,
 }
 
 /// A row of the settings screen, in the order `SettingsRow::all` lists
@@ -661,7 +664,12 @@ impl SettingsView {
                     }
                     SettingsRow::Repo(index) => {
                         let repo = &repos[index];
-                        format!("Repositories {} {}", repo.name, repo.path)
+                        format!(
+                            "Repositories {} {} {}",
+                            repo.name,
+                            repo.path,
+                            repo.aliases.join(" ")
+                        )
                     }
                     SettingsRow::AddRepo => "Repositories Add a repository".to_owned(),
                     SettingsRow::Prompt(kind) => {
@@ -723,6 +731,18 @@ pub enum SettingsPane {
     RemoveRepo {
         name: String,
     },
+    /// The settings of the repo named `name`, beside the list, with
+    /// `field` selected.
+    Repo {
+        name: String,
+        field: RepoField,
+    },
+    /// Typing `field` of the repo named `name`.
+    RepoEdit {
+        name: String,
+        field: RepoField,
+        input: TextField,
+    },
 }
 
 impl SettingsPane {
@@ -735,6 +755,8 @@ impl SettingsPane {
             Self::Ignored { .. } => SettingsFocus::Ignored,
             Self::AddRepo { .. } => SettingsFocus::AddRepo,
             Self::RemoveRepo { .. } => SettingsFocus::RemoveRepo,
+            Self::Repo { .. } => SettingsFocus::Repo,
+            Self::RepoEdit { .. } => SettingsFocus::Editing,
         }
     }
 }

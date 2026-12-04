@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, value};
 
-use super::{ConfigError, SecretSource};
+use super::settings::RepoField;
+use super::{ConfigError, RepoConfig, SecretSource};
 
 const HEADER: &str = "# Kanso configuration. Written by Kanso; safe to edit by hand.\n\
 # config.example.toml in the Kanso repository documents every option.\n\n";
@@ -267,6 +268,69 @@ impl ConfigDoc {
         }
     }
 
+    /// Writes `field` of `repo` to the `[[repos]]` entry with its name,
+    /// leaving the key out when it is empty or off, and `match` too once
+    /// it has no rules left. False when there is no such entry.
+    pub fn set_repo_field(&mut self, repo: &RepoConfig, field: RepoField) -> bool {
+        let entry = self
+            .doc
+            .get_mut("repos")
+            .and_then(Item::as_array_of_tables_mut)
+            .and_then(|repos| {
+                repos
+                    .iter_mut()
+                    .find(|r| r.get("name").and_then(Item::as_str) == Some(repo.name.as_str()))
+            });
+        let Some(entry) = entry else {
+            return false;
+        };
+        let (parent, key) = field.key();
+        let table: &mut dyn TableLike = match parent {
+            None => entry,
+            Some(parent) => {
+                let item = entry
+                    .entry(parent)
+                    .or_insert_with(|| value(InlineTable::new()));
+                if item.as_table_like().is_none() {
+                    *item = value(InlineTable::new());
+                }
+                item.as_table_like_mut().expect("just ensured a table")
+            }
+        };
+        match field.value(repo) {
+            Some(new) => match table.get_mut(key) {
+                // Keeps a comment above the key and behind its value.
+                Some(Item::Value(old)) => {
+                    let decor = old.decor().clone();
+                    *old = new;
+                    *old.decor_mut() = decor;
+                }
+                _ => {
+                    table.insert(key, Item::Value(new));
+                }
+            },
+            None => {
+                table.remove(key);
+            }
+        }
+        if let Some(parent) = parent {
+            match entry.get_mut(parent) {
+                Some(item) if item.as_table_like().is_some_and(|t| t.is_empty()) => {
+                    entry.remove(parent);
+                }
+                // A key added to an inline table keeps the spacing of the
+                // last one, leaving `["a"] , b = …`.
+                Some(item) => {
+                    if let Some(inline) = item.as_inline_table_mut() {
+                        inline.fmt();
+                    }
+                }
+                None => {}
+            }
+        }
+        true
+    }
+
     fn table(&mut self, name: &str) -> &mut dyn TableLike {
         let is_new = self.is_new && self.doc.is_empty();
         let item = self.doc.entry(name).or_insert_with(|| {
@@ -408,6 +472,63 @@ mod tests {
             "{text}"
         );
         assert_eq!(ConfigDoc::open(&path).unwrap().repo_names(), ["shop"]);
+    }
+
+    #[test]
+    fn repo_fields_are_written_key_by_key() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[[repos]]\nname = \"riverfront\"\npath = \"~/Code/riverfront\" # the shop\nmatch = { components = [\"Shop\"] } # ours\n\n[[repos]]\nname = \"api\"\npath = \"~/Code/api\"\n",
+        )
+        .unwrap();
+        let config = |text: &str| -> crate::config::Config {
+            toml::from_str(&format!(
+                "[jira]\nhost = \"https://x\"\nemail = \"a\"\ntoken = \"t\"\nboard_id = 1\n{text}"
+            ))
+            .unwrap()
+        };
+        let mut repo = config(&std::fs::read_to_string(&path).unwrap()).repos[0].clone();
+        let mut doc = ConfigDoc::open(&path).unwrap();
+        let mut stranger = repo.clone();
+        stranger.name = "web".into();
+        assert!(!doc.set_repo_field(&stranger, RepoField::Aliases));
+
+        RepoField::Aliases.change(&mut repo, Some("rf, front"));
+        RepoField::Labels.change(&mut repo, Some("shop"));
+        RepoField::Default.change(&mut repo, Some(""));
+        for field in [RepoField::Aliases, RepoField::Labels, RepoField::Default] {
+            assert!(doc.set_repo_field(&repo, field));
+        }
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("path = \"~/Code/riverfront\" # the shop\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(r#"match = { components = ["Shop"], labels = ["shop"] } # ours"#),
+            "{text}"
+        );
+        let read = config(&text);
+        assert_eq!(read.repos[0].aliases, ["rf", "front"]);
+        assert!(read.repos[0].default);
+        assert!(
+            read.repos[1].aliases.is_empty(),
+            "the other repo is left alone"
+        );
+
+        for field in [RepoField::Components, RepoField::Labels, RepoField::Aliases] {
+            field.change(&mut repo, None);
+            assert!(doc.set_repo_field(&repo, field));
+        }
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("match") && !text.contains("aliases"),
+            "{text}"
+        );
     }
 
     #[test]

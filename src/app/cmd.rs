@@ -82,6 +82,11 @@ pub enum Cmd {
     OpenUrl(String),
     AddRepo(Box<RepoConfig>),
     RemoveRepo(String),
+    /// Writes one field of the repo with this name to the config.
+    UpdateRepo {
+        repo: Box<RepoConfig>,
+        field: crate::config::settings::RepoField,
+    },
     SaveLanePrefs(LanePrefs),
     /// What the palette was last used on.
     SaveRecents(Vec<super::palette::Target>),
@@ -1056,6 +1061,38 @@ impl Executor {
                             let _ = tx.send(Msg::Error(format!(
                                 "could not remove repo from {}: {err}",
                                 path.display()
+                            )));
+                        }
+                    }
+                });
+            }
+            Cmd::UpdateRepo { repo, field } => {
+                let mut config = (*self.config).clone();
+                if let Some(entry) = config.repos.iter_mut().find(|r| r.name == repo.name) {
+                    *entry = (*repo).clone();
+                }
+                self.config = Arc::new(config);
+
+                let path = self.config_path.clone();
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result =
+                        ConfigDoc::open(&path)
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut doc| {
+                                if !doc.set_repo_field(&repo, field) {
+                                    return Err(format!("{} is not in the config file", repo.name));
+                                }
+                                doc.save().map_err(|e| e.to_string())
+                            });
+                    let name = &repo.name;
+                    match result {
+                        Ok(()) => tracing::info!(repo = %name, ?field, "repo setting saved"),
+                        Err(err) => {
+                            tracing::warn!(repo = %name, ?field, %err, "could not save a repo setting");
+                            let _ = tx.send(Msg::Error(format!(
+                                "could not save {} of {name}: {err}",
+                                field.label()
                             )));
                         }
                     }

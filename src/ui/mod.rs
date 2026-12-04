@@ -410,6 +410,7 @@ mod tests {
             default: false,
             strategy: None,
             post_worktree: vec![],
+            aliases: vec![],
         };
         state.repos = vec![repo("api", "~/Code/api"), repo("shop", "~/Code/shop")];
         state.repos[1].matches.components = vec!["Checkout".into()];
@@ -420,6 +421,15 @@ mod tests {
             settings.test = None;
         }
         assert_snapshot!("settings_repo", render(&state, 110, 18));
+
+        if let Loadable::Ready(settings) = &mut state.settings {
+            settings.pane = SettingsPane::RepoEdit {
+                name: "shop".into(),
+                field: crate::config::settings::RepoField::Aliases,
+                input: TextField(tui_input::Input::new("sh, store".into())),
+            };
+        }
+        assert_snapshot!("settings_repo_edit", render(&state, 110, 18));
 
         if let Loadable::Ready(settings) = &mut state.settings {
             settings.cursor = SettingsRow::AddRepo;

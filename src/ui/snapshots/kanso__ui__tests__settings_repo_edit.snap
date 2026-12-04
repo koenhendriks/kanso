@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 18)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                                  Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+" │   Backlog sprint         <team> Backlog                    │ ╭ shop ──────────────────────────────────────╮"
+" │   Active sprints only    on                                │ │                                            │"
+" │   Extra JQL              not set                           │ │   Path           ~/Code/shop               │"
+" ╰────────────────────────────────────────────────────────────╯ │                                            │"
+"                                                                │ ▸ Aliases        sh, store                 │"
+" ╭ GitLab ────────────────────────────────────────────────────╮ │   Jira projects  none                      │"
+" │   Site                   not set                           │ │   Components     Checkout                  │"
+" │   Token                  not set                           │ │   Labels         none                      │"
+" │   Extra projects         not set                           │ │   Default        off                       │"
+" ╰────────────────────────────────────────────────────────────╯ │   Strategy       as under Worktree         │"
+"                                                                │   Setup          composer install          │"
+" ╭ Repositories ──────────────────────────────────────────────╮ │                                            │"
+" │   api                    ~/Code/api                        │ │ Other names tickets use for it, e.g. rf: a │"
+" │ ▸ shop                   ~/Code/shop                       │ │                                            │"
+" │   Add a repository       ⏎ types its path                  │ ╰────────────────────────────────────────────╯"
+" type the value  ⏎ keep  esc cancel                                                       synced 14 Nov 22:13 "

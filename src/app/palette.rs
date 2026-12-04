@@ -745,7 +745,10 @@ fn candidates(state: &State) -> Vec<Entry> {
                         name: repo.name.clone(),
                     }),
                     repo.name.clone(),
-                    repo.path.clone(),
+                    std::iter::once(repo.path.as_str())
+                        .chain(repo.aliases.iter().map(String::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" "),
                     "Repositories".to_owned(),
                 )
             }

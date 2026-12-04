@@ -107,6 +107,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         | SettingsFocus::Ignored
                         | SettingsFocus::AddRepo
                         | SettingsFocus::RemoveRepo
+                        | SettingsFocus::Repo
                 )
             ) {
                 return settings::key(state, key);
@@ -2460,6 +2461,7 @@ mod tests {
             default: false,
             strategy: None,
             post_worktree: vec![],
+            aliases: vec![],
         }];
         update(
             &mut state,
@@ -4467,6 +4469,7 @@ mod tests {
             default: false,
             strategy: None,
             post_worktree: vec![],
+            aliases: vec![],
         }];
         let press = |state: &mut State, code: KeyCode, modifiers: KeyModifiers| {
             update(state, Msg::Key(KeyEvent::new(code, modifiers)))
@@ -5413,6 +5416,62 @@ mod tests {
 
         update(&mut state, key('k'));
         assert_eq!(settings(&state).cursor, SettingsRow::Repo(0));
+
+        // Its settings, beside the list: typed, toggled and cleared.
+        use crate::config::settings::RepoField;
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Repo));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Editing));
+        update(&mut state, Msg::Paste("rf, front".into()));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::UpdateRepo { repo, field: RepoField::Aliases }] if repo.aliases == ["rf", "front"]),
+            "{cmds:?}"
+        );
+        assert_eq!(state.repos[0].aliases, ["rf", "front"]);
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Repo));
+
+        update(&mut state, key('j'));
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, Msg::Paste("ORB".into()));
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(
+            state.focus(),
+            Focus::Settings(SettingsFocus::Repo),
+            "esc leaves the typing, not the repo"
+        );
+        assert!(state.repos[0].matches.projects.is_empty());
+
+        for _ in 0..3 {
+            update(&mut state, key('j'));
+        }
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::UpdateRepo {
+                field: RepoField::Default,
+                ..
+            }]
+        ));
+        assert!(state.repos[0].default);
+        update(&mut state, key('g'));
+        let cmds = update(&mut state, key('x'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::UpdateRepo {
+                field: RepoField::Aliases,
+                ..
+            }]
+        ));
+        assert!(state.repos[0].aliases.is_empty());
+        assert!(
+            update(&mut state, key('x')).is_empty(),
+            "nothing left to clear"
+        );
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+
         assert!(update(&mut state, key('x')).is_empty());
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::RemoveRepo));
         update(&mut state, press(KeyCode::Esc));
@@ -5527,6 +5586,7 @@ mod tests {
                 default: false,
                 strategy: None,
                 post_worktree: vec![],
+                aliases: vec![],
             })
             .into();
         state.repo_projects.insert("group/api".into(), "api".into());

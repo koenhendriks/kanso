@@ -3,7 +3,7 @@
 //! file, comments included, stays as it was.
 
 use super::secret::SecretSource;
-use super::{Config, ConfigDoc};
+use super::{Config, ConfigDoc, RepoConfig, WorktreeStrategy};
 use crate::domain::notify::EventKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,6 +374,168 @@ pub const FIELDS: &[Field] = &[
     ),
 ];
 
+/// What the settings can change of one `[[repos]]` entry. Changes are
+/// written right away, key by key, like adding or removing the repo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoField {
+    Aliases,
+    Projects,
+    Components,
+    Labels,
+    Default,
+    Strategy,
+    Setup,
+}
+
+/// `Strategy` cycles through these; the first leaves the key out.
+const STRATEGIES: [Option<WorktreeStrategy>; 4] = [
+    None,
+    Some(WorktreeStrategy::Worktree),
+    Some(WorktreeStrategy::Checkout),
+    Some(WorktreeStrategy::None),
+];
+
+impl RepoField {
+    pub const ALL: [Self; 7] = [
+        Self::Aliases,
+        Self::Projects,
+        Self::Components,
+        Self::Labels,
+        Self::Default,
+        Self::Strategy,
+        Self::Setup,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aliases => "Aliases",
+            Self::Projects => "Jira projects",
+            Self::Components => "Components",
+            Self::Labels => "Labels",
+            Self::Default => "Default",
+            Self::Strategy => "Strategy",
+            Self::Setup => "Setup",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::Aliases => {
+                "Other names tickets use for it, e.g. rf: a summary, component or label saying one opens it here"
+            }
+            Self::Projects => "Tickets of these Jira projects open here, e.g. ORB",
+            Self::Components => "Tickets with one of these components open here",
+            Self::Labels => "Tickets with one of these labels open here",
+            Self::Default => "Offered when nothing about a ticket names a repo",
+            Self::Strategy => "Overrides Worktree strategy for this repo",
+            Self::Setup => "Commands run in a new worktree, separated by ;",
+        }
+    }
+
+    /// Typed as text; the rest change on `⏎`.
+    pub fn typed(self) -> bool {
+        !matches!(self, Self::Default | Self::Strategy)
+    }
+
+    fn list(self, repo: &RepoConfig) -> &[String] {
+        match self {
+            Self::Aliases => &repo.aliases,
+            Self::Projects => &repo.matches.projects,
+            Self::Components => &repo.matches.components,
+            Self::Labels => &repo.matches.labels,
+            Self::Setup => &repo.post_worktree,
+            Self::Default | Self::Strategy => &[],
+        }
+    }
+
+    fn separator(self) -> char {
+        if self == Self::Setup { ';' } else { ',' }
+    }
+
+    /// The value as the settings show it, also as the text that edits it;
+    /// empty when not set.
+    pub fn text(self, repo: &RepoConfig) -> String {
+        match self {
+            Self::Default => if repo.default { "on" } else { "off" }.to_owned(),
+            Self::Strategy => repo
+                .strategy
+                .map(strategy_name)
+                .unwrap_or_default()
+                .to_owned(),
+            _ => self.list(repo).join(&format!("{} ", self.separator())),
+        }
+    }
+
+    /// `repo` with `text` typed for this field, or, for a toggle or choice,
+    /// moved on to its next value. `None` for `text` clears the field.
+    pub fn change(self, repo: &mut RepoConfig, text: Option<&str>) {
+        let items = || -> Vec<String> {
+            let mut items: Vec<String> = Vec::new();
+            for item in text
+                .unwrap_or_default()
+                .split(self.separator())
+                .map(str::trim)
+            {
+                if !item.is_empty() && !items.iter().any(|i| i.eq_ignore_ascii_case(item)) {
+                    items.push(item.to_owned());
+                }
+            }
+            items
+        };
+        match self {
+            Self::Aliases => repo.aliases = items(),
+            Self::Projects => repo.matches.projects = items(),
+            Self::Components => repo.matches.components = items(),
+            Self::Labels => repo.matches.labels = items(),
+            Self::Setup => repo.post_worktree = items(),
+            Self::Default => repo.default = text.is_some() && !repo.default,
+            Self::Strategy => {
+                repo.strategy = match text {
+                    None => None,
+                    Some(_) => {
+                        let at = STRATEGIES.iter().position(|s| *s == repo.strategy);
+                        STRATEGIES[at.map_or(0, |at| (at + 1) % STRATEGIES.len())]
+                    }
+                };
+            }
+        }
+    }
+
+    /// The `[[repos]]` key it is written to, inside `match` for the rules.
+    pub fn key(self) -> (Option<&'static str>, &'static str) {
+        match self {
+            Self::Aliases => (None, "aliases"),
+            Self::Projects => (Some("match"), "projects"),
+            Self::Components => (Some("match"), "components"),
+            Self::Labels => (Some("match"), "labels"),
+            Self::Default => (None, "default"),
+            Self::Strategy => (None, "strategy"),
+            Self::Setup => (None, "post_worktree"),
+        }
+    }
+
+    /// The value to write, `None` to leave the key out.
+    pub fn value(self, repo: &RepoConfig) -> Option<toml_edit::Value> {
+        match self {
+            Self::Default => repo.default.then(|| true.into()),
+            Self::Strategy => repo.strategy.map(|s| strategy_name(s).into()),
+            _ => {
+                let list = self.list(repo);
+                (!list.is_empty())
+                    .then(|| toml_edit::Value::Array(list.iter().map(String::as_str).collect()))
+            }
+        }
+    }
+}
+
+pub fn strategy_name(strategy: WorktreeStrategy) -> &'static str {
+    match strategy {
+        WorktreeStrategy::Worktree => "worktree",
+        WorktreeStrategy::Checkout => "checkout",
+        WorktreeStrategy::None => "none",
+    }
+}
+
 /// The config file's text per field; `None` where the default applies.
 pub fn read(doc: &ConfigDoc) -> Vec<Option<String>> {
     let events = doc.text("notifications", "events");
@@ -687,6 +849,47 @@ jira_interval_secs = 120
             keyring_entry(&FIELDS[index("jira", "email", "Email")]),
             None
         );
+    }
+
+    #[test]
+    fn repo_fields_are_typed_as_lists_and_toggled() {
+        let mut repo: RepoConfig = toml::from_str(
+            "name = \"riverfront\"\npath = \"~/Code/riverfront\"\nmatch = { components = [\"Shop\"] }",
+        )
+        .unwrap();
+        assert_eq!(RepoField::Components.text(&repo), "Shop");
+        RepoField::Aliases.change(&mut repo, Some(" rf, front ,, RF "));
+        assert_eq!(repo.aliases, ["rf", "front"], "trimmed, once each");
+        assert_eq!(RepoField::Aliases.text(&repo), "rf, front");
+        RepoField::Setup.change(
+            &mut repo,
+            Some("cp ../.env .env; composer install, quietly"),
+        );
+        assert_eq!(
+            repo.post_worktree,
+            ["cp ../.env .env", "composer install, quietly"]
+        );
+        assert_eq!(
+            RepoField::Setup.text(&repo),
+            "cp ../.env .env; composer install, quietly"
+        );
+
+        assert_eq!(RepoField::Default.text(&repo), "off");
+        RepoField::Default.change(&mut repo, Some(""));
+        assert!(repo.default);
+        RepoField::Default.change(&mut repo, None);
+        assert!(!repo.default, "cleared");
+
+        assert_eq!(RepoField::Strategy.text(&repo), "");
+        RepoField::Strategy.change(&mut repo, Some(""));
+        assert_eq!(RepoField::Strategy.text(&repo), "worktree");
+        RepoField::Strategy.change(&mut repo, Some(""));
+        RepoField::Strategy.change(&mut repo, Some(""));
+        RepoField::Strategy.change(&mut repo, Some(""));
+        assert_eq!(repo.strategy, None, "round to the Worktree setting");
+        RepoField::Components.change(&mut repo, None);
+        assert!(repo.matches.components.is_empty());
+        assert!(RepoField::Components.value(&repo).is_none());
     }
 
     #[test]

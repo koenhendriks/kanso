@@ -82,6 +82,16 @@ pub struct RepoConfig {
     /// Shell commands run inside a freshly created worktree.
     #[serde(default)]
     pub post_worktree: Vec<String>,
+    /// Other names tickets use for it, such as `rf`: in a summary, a
+    /// component or a label they count as the repo's name.
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+impl RepoConfig {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.name.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
 }
 
 impl JiraConfig {

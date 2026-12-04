@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use super::{SPINNER, input, sections, theme};
 use crate::app::state::{Loadable, SettingsPane, SettingsRow, SettingsView, State};
 use crate::claude::prompt::PromptKind;
-use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind};
+use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind, RepoField};
 use crate::doctor::{Check, Verdict};
 
 /// Width of the label column, cursor marker included.
@@ -118,6 +118,12 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, state: &S
                 let repo = &state.repos[index];
                 spans.extend(label(&repo.name));
                 spans.push(Span::raw(repo.path.clone()));
+                if !repo.aliases.is_empty() {
+                    spans.push(Span::styled(
+                        format!("  {}", repo.aliases.join(", ")),
+                        theme::muted(),
+                    ));
+                }
             }
             SettingsRow::AddRepo => {
                 spans.extend(label("Add a repository"));
@@ -266,71 +272,130 @@ fn side_block(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect
     inner
 }
 
-fn fact(label: &str, value: String) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!("{label:<12}"), theme::muted()),
-        Span::raw(value),
-    ])
-}
+/// Width of the repo panel's label column.
+const REPO_LABEL: usize = 17;
 
-/// A configured repo, with what Kanso does with it and, once `x` was
-/// pressed, the question whether to remove it.
+/// A configured repo: where it is and every setting it has, with a cursor
+/// once `⏎` moved into them, and the question whether to remove it once
+/// `x` was pressed.
 fn render_repo(frame: &mut Frame, area: Rect, state: &State, index: usize, pane: &SettingsPane) {
     let Some(repo) = state.repos.get(index) else {
         return;
     };
-    let removing = matches!(pane, SettingsPane::RemoveRepo { .. });
-    let inner = side_block(frame, area, &repo.name, removing);
-    let list = |items: &[String]| {
-        if items.is_empty() {
-            "any".to_owned()
-        } else {
-            items.join(", ")
+    let (selected, input) = match pane {
+        SettingsPane::Repo { name, field } if *name == repo.name => (Some(*field), None),
+        SettingsPane::RepoEdit { name, field, input } if *name == repo.name => {
+            (Some(*field), Some(input))
         }
+        _ => (None, None),
     };
-    let mut lines = vec![
-        Line::raw("A git checkout Claude starts in for tickets that match it."),
-        Line::default(),
-        fact("Path", repo.path.clone()),
-    ];
+    let removing = matches!(pane, SettingsPane::RemoveRepo { .. });
+    let inner = side_block(frame, area, &repo.name, removing || selected.is_some());
+    let fact = |label: &str, value: Span<'static>| {
+        Line::from(vec![
+            Span::styled(
+                format!("  {label:<width$}", width = REPO_LABEL - 2),
+                theme::muted(),
+            ),
+            value,
+        ])
+    };
+    let mut top = vec![fact("Path", Span::raw(repo.path.clone()))];
     let project = state
         .repo_projects
         .iter()
         .find(|(_, name)| **name == repo.name)
         .map(|(project, _)| project.clone());
     if let Some(project) = project {
-        lines.push(fact("GitLab", project));
+        top.push(fact("GitLab", Span::raw(project)));
     }
-    let matches = &repo.matches;
-    if !(matches.projects.is_empty() && matches.components.is_empty() && matches.labels.is_empty())
-    {
-        lines.push(fact("Projects", list(&matches.projects)));
-        lines.push(fact("Components", list(&matches.components)));
-        lines.push(fact("Labels", list(&matches.labels)));
+    top.push(Line::default());
+    let first_field = top.len();
+    for field in RepoField::ALL {
+        let text = field.text(repo);
+        let value = match (field, text.as_str()) {
+            (RepoField::Strategy, "") => Span::styled("as under Worktree", theme::muted()),
+            (RepoField::Default, "off") | (_, "") => {
+                Span::styled(if text.is_empty() { "none" } else { "off" }, theme::muted())
+            }
+            _ => Span::raw(text),
+        };
+        let on = selected == Some(field);
+        let (marker, style) = if on {
+            ("▸ ", theme::bold().fg(theme::accent()))
+        } else {
+            ("  ", theme::muted())
+        };
+        top.push(Line::from(vec![
+            Span::styled(marker, theme::bold().fg(theme::accent())),
+            Span::styled(
+                format!("{:<width$}", field.label(), width = REPO_LABEL - 2),
+                style,
+            ),
+            value,
+        ]));
     }
-    if repo.default {
-        lines.push(fact("Default", "yes".to_owned()));
+    let [top_area, rest] =
+        Layout::vertical([Constraint::Length(top.len() as u16 + 1), Constraint::Min(0)])
+            .areas(inner);
+    frame.render_widget(Paragraph::new(top), top_area);
+
+    if let (Some(field), Some(input)) = (selected, input) {
+        let row = first_field + RepoField::ALL.iter().position(|f| *f == field).unwrap_or(0);
+        let x = REPO_LABEL as u16;
+        if (row as u16) < top_area.height && x + 1 < top_area.width {
+            let at = Rect::new(
+                top_area.x + x,
+                top_area.y + row as u16,
+                top_area.width - x,
+                1,
+            );
+            frame.render_widget(ratatui::widgets::Clear, at);
+            let placeholder = if field == RepoField::Setup {
+                "command; command"
+            } else {
+                "comma, separated"
+            };
+            input::render(frame, at, &input.0, true, false, placeholder);
+        }
     }
-    if !repo.post_worktree.is_empty() {
-        lines.push(fact("Setup", repo.post_worktree.join("; ")));
-    }
-    lines.push(Line::default());
-    if removing {
-        lines.push(Line::styled(
-            format!("Remove {} from the config?", repo.name),
-            theme::bold().fg(theme::accent()),
-        ));
-        lines.push(Line::styled(
-            "The checkout itself stays. y removes, esc keeps it.",
-            theme::muted(),
-        ));
+
+    let enter = if super::glyphs::ascii() {
+        "enter"
     } else {
-        lines.push(Line::styled(
-            "x removes it. Match rules and commands are set in the config file.",
-            theme::muted(),
-        ));
-    }
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        "⏎"
+    };
+    let lines = if removing {
+        vec![
+            Line::styled(
+                format!("Remove {} from the config?", repo.name),
+                theme::bold().fg(theme::accent()),
+            ),
+            Line::styled(
+                "The checkout itself stays. y removes, esc keeps it.",
+                theme::muted(),
+            ),
+        ]
+    } else if let Some(field) = selected {
+        let how = match (field.typed(), input.is_some()) {
+            (_, true) => format!("{enter} keeps it, esc cancels."),
+            (true, false) => format!("{enter} types it, x clears it. Saved right away."),
+            (false, false) => format!("{enter} changes it, x clears it. Saved right away."),
+        };
+        vec![Line::raw(field.help()), Line::styled(how, theme::muted())]
+    } else {
+        vec![
+            Line::raw(
+                "A git checkout Claude works in. Without match rules a ticket comes here when its merge request, a component, a label or its summary names the repo or an alias.",
+            ),
+            Line::default(),
+            Line::styled(
+                format!("{enter} changes these, x removes the repo."),
+                theme::muted(),
+            ),
+        ]
+    };
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rest);
 }
 
 fn render_add_repo(frame: &mut Frame, area: Rect, pane: &SettingsPane) {

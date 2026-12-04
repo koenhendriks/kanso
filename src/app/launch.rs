@@ -261,6 +261,7 @@ pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
                         default: true,
                         strategy: None,
                         post_worktree: vec![],
+                        aliases: vec![],
                     };
                     let name = repo.name.clone();
                     state.repos.push(repo.clone());
@@ -475,6 +476,7 @@ mod tests {
             default: false,
             strategy: None,
             post_worktree: vec![],
+            aliases: vec![],
         }
     }
 

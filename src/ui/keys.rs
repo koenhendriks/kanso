@@ -248,6 +248,12 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("esc", "cancel"),
         ],
         Focus::Settings(SettingsFocus::RemoveRepo) => &[("⏎/y", "remove"), ("esc", "keep")],
+        Focus::Settings(SettingsFocus::Repo) => &[
+            ("j/k", "move"),
+            ("⏎", "change"),
+            ("x", "clear"),
+            ("esc", "back"),
+        ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),
             ("c/C", "claude"),
@@ -302,7 +308,8 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
             | SettingsFocus::Prompt
             | SettingsFocus::Ignored
             | SettingsFocus::AddRepo
-            | SettingsFocus::RemoveRepo,
+            | SettingsFocus::RemoveRepo
+            | SettingsFocus::Repo,
         )
         | Focus::Claude(ClaudeFocus::Session) => None,
         Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
