@@ -234,6 +234,13 @@ pub enum TermEvent {
     },
 }
 
+/// Where each conversation stands, by id, and conversations the directory
+/// did not have yet.
+pub type Counts = (
+    Vec<(String, crate::domain::slack::Activity)>,
+    Vec<crate::domain::slack::Conversation>,
+);
+
 #[derive(Debug)]
 pub enum SlackEvent {
     Directory(Result<crate::domain::slack::Directory, String>),
@@ -242,6 +249,28 @@ pub enum SlackEvent {
         item: String,
         to: crate::domain::slack::Recipient,
         result: Result<String, String>,
+    },
+    /// Every few seconds while Slack is set up, to poll what is shown.
+    Tick,
+    Counts(Result<Counts, String>),
+    History {
+        channel: String,
+        result: Result<Vec<crate::domain::slack::Message>, String>,
+    },
+    Replies {
+        channel: String,
+        thread: String,
+        result: Result<Vec<crate::domain::slack::Message>, String>,
+    },
+    /// The posted message's `ts`, or why it was not posted.
+    Posted {
+        channel: String,
+        thread: Option<String>,
+        result: Result<String, String>,
+    },
+    Image {
+        url: String,
+        result: Result<super::state::ImageData, String>,
     },
 }
 

@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 110, 16)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                                  Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings                        Me "
 "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 " │   Colors                 auto                              │ ╭ Failed job prompt ─────────────────────────╮"
 " │   ASCII only             off                               │ │                                            │"
@@ -16,5 +16,5 @@ expression: "render(&state, 110, 16)"
 " │   Thread on mine         prompts/thread-feedback.md        │ │ own. The comment at its top lists the      │"
 " │   Thread to review       prompts/thread-review.md          │ │ {names} filled in.                         │"
 " │ ▸ Failed job             prompts/failed-job.md             │ │                                            │"
-" │   New chat               prompts/chat.md                   │ ╰────────────────────────────────────────────╯"
+" │   Slack thread           prompts/slack.md                  │ ╰────────────────────────────────────────────╯"
 " j/k move  / filter  ⏎ change  x default  s save  t test  u discard  q quit  ? help       synced 14 Nov 22:13 "

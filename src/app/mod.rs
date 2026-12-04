@@ -13,6 +13,7 @@ pub mod palette;
 mod review;
 pub mod settings;
 pub mod share;
+pub mod slack_view;
 pub mod state;
 pub mod textarea;
 pub mod thread;
@@ -45,6 +46,7 @@ use state::State;
 const FRAME: Duration = Duration::from_millis(16);
 const SPINNER_TICK: Duration = Duration::from_millis(120);
 const TMUX_POLL: Duration = Duration::from_secs(3);
+const SLACK_TICK: Duration = Duration::from_secs(5);
 /// Every how many tmux polls the running Claude processes are looked at.
 const PROCESS_SCAN_EVERY: u64 = 3;
 const THEME_POLL: Duration = Duration::from_secs(2);
@@ -183,6 +185,9 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         refreshers.push(gitlab_refresh);
     }
     let (slack, slack_stale) = start_slack(&config, store.as_ref(), &mut state).await;
+    if slack.is_some() {
+        spawn_slack_tick(tx.clone());
+    }
     spawn_signal_handler(tx.clone())?;
     // Kanso's own tmux server runs the Claude sessions, in tmux or not.
     spawn_tmux_poll(
@@ -317,11 +322,7 @@ async fn start_slack(
             return (None, false);
         }
     };
-    let mut on = state::SlackOn {
-        directory: state::Loadable::Loading,
-        recents: vec![],
-        shares: vec![],
-    };
+    let mut on = state::SlackOn::new(state::Loadable::Loading);
     if let Some(store) = store {
         match store
             .load_value::<crate::domain::slack::Directory>(cmd::SLACK_DIRECTORY_KEY)
@@ -346,7 +347,7 @@ async fn start_slack(
             .is_none_or(|at| jiff::Timestamp::now().duration_since(at) > SLACK_DIRECTORY_AGE),
         _ => true,
     };
-    state.slack = state::Slack::On(on);
+    state.slack = state::Slack::On(Box::new(on));
     (Some(client), stale)
 }
 
@@ -527,6 +528,20 @@ fn spawn_theme_poll(tx: UnboundedSender<Msg>) {
             });
             tracing::debug!("Omarchy theme changed");
             if tx.send(Msg::Theme(theme)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// The Slack view polls what it shows on these ticks; `slack_view::event`
+/// decides what each one fetches.
+fn spawn_slack_tick(tx: UnboundedSender<Msg>) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(SLACK_TICK);
+        loop {
+            every.tick().await;
+            if tx.send(Msg::Slack(msg::SlackEvent::Tick)).is_err() {
                 return;
             }
         }

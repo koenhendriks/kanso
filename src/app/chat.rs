@@ -29,7 +29,11 @@ pub fn open(state: &mut State) -> Vec<Cmd> {
             Some(key) => claude_task::ticket(state, &key),
             None => Err("No ticket selected".to_owned()),
         },
-        Focus::Filter(_) | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => {
+        Focus::Filter(_)
+        | Focus::Settings(_)
+        | Focus::Claude(_)
+        | Focus::Slack(_)
+        | Focus::Dashboard => {
             return vec![];
         }
     };
@@ -83,7 +87,11 @@ fn show(state: &mut State) {
             set_ticket_pane(state, TicketPane::Chat);
         }
         Focus::Ticket(_) => set_ticket_pane(state, TicketPane::Chat),
-        Focus::Filter(_) | Focus::Settings(_) | Focus::Claude(_) | Focus::Dashboard => {}
+        Focus::Filter(_)
+        | Focus::Settings(_)
+        | Focus::Claude(_)
+        | Focus::Slack(_)
+        | Focus::Dashboard => {}
     }
 }
 

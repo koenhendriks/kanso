@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 22)"
 ---
-" kanso   1 2 Board   3 4 5  │ Board · All · 4 issues                                   Me "
+" kanso   1 2 Board   3 4 5 6  │ Board · All · 4 issues                                 Me "
 "──────────────────────────────────────────────────────────────────────────────────────────"
 "╭ KAN-1 ──────────────────────────────────────────────────────────────────────────── Bug ╮"
 "│Allow exporting invoices as CSV so finance can reconcile                                │"

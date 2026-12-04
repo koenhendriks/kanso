@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 130, 16)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Settings                                                      Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings                                            Me "
 "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 " ╭ Your merge requests 2 ──────────────────────────────────────╮ ╭ group/api !3 ─────────────────────────────────────────────────╮"
 " │   !2                                   Export invoices  grou│ │Fix rounding                                                   │"

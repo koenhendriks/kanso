@@ -21,16 +21,19 @@ pub enum PromptKind {
     /// A new chat from the Claude view, linked to a ticket or merge
     /// request or to nothing.
     Chat,
+    /// A Slack thread or conversation, from the Slack view.
+    SlackThread,
 }
 
 impl PromptKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Ticket,
         Self::Review,
         Self::Feedback,
         Self::ThreadFeedback,
         Self::ThreadReview,
         Self::FailedJob,
+        Self::SlackThread,
         Self::Chat,
     ];
 
@@ -43,6 +46,7 @@ impl PromptKind {
             Self::ThreadReview => "thread-review.md",
             Self::FailedJob => "failed-job.md",
             Self::Chat => "chat.md",
+            Self::SlackThread => "slack.md",
         }
     }
 
@@ -55,6 +59,7 @@ impl PromptKind {
             Self::ThreadReview => "Thread to review",
             Self::FailedJob => "Failed job",
             Self::Chat => "New chat",
+            Self::SlackThread => "Slack thread",
         }
     }
 
@@ -68,6 +73,7 @@ impl PromptKind {
             Self::ThreadReview => "following up a review thread",
             Self::FailedJob => "fixing a failed pipeline job",
             Self::Chat => "chatting",
+            Self::SlackThread => "following up a Slack thread",
         }
     }
 
@@ -91,6 +97,9 @@ impl PromptKind {
             Self::Chat => {
                 "Used when a new chat starts from the Claude view. Empty, Claude waits for your first message."
             }
+            Self::SlackThread => {
+                "Used when c starts Claude in the Slack view, on a thread or a conversation."
+            }
         }
     }
 
@@ -103,6 +112,7 @@ impl PromptKind {
             Self::ThreadReview => include_str!("../../prompts/thread-review.md"),
             Self::FailedJob => include_str!("../../prompts/failed-job.md"),
             Self::Chat => include_str!("../../prompts/chat.md"),
+            Self::SlackThread => include_str!("../../prompts/slack.md"),
         }
     }
 }

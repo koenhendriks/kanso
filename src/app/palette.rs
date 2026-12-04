@@ -80,6 +80,7 @@ pub enum Command {
     Board,
     MergeRequests,
     Claude,
+    Slack,
     Settings,
     Refresh,
     Scope,
@@ -95,11 +96,12 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
         Self::Claude,
+        Self::Slack,
         Self::Settings,
         Self::Refresh,
         Self::Scope,
@@ -120,6 +122,7 @@ impl Command {
             Self::Board => "Go to the Board",
             Self::MergeRequests => "Go to Merge requests",
             Self::Claude => "Go to Claude sessions",
+            Self::Slack => "Go to Slack",
             Self::Settings => "Go to Settings",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
@@ -142,7 +145,8 @@ impl Command {
             Self::Board => "alt+2",
             Self::MergeRequests => "alt+3",
             Self::Claude => "alt+4",
-            Self::Settings => "alt+5",
+            Self::Slack => "alt+5",
+            Self::Settings => "alt+6",
             Self::Refresh => "r",
             Self::Scope => "m",
             Self::Team => "S",
@@ -1286,12 +1290,13 @@ fn in_view(state: &State) -> Vec<Target> {
                 }
             }
         }
-        Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
+        Focus::Dashboard | Focus::Board | Focus::Filter(_) | Focus::Slack(_) => {}
     }
     // The merge request and the ticket of what is selected, in every view.
     let mr = state.mr_in_view().map(|mr| mr.id.clone());
     let mut ticket = match focus {
         Focus::Board | Focus::Ticket(_) => state.selected_key().cloned(),
+        Focus::Slack(_) => super::slack_view::ticket_in_view(state),
         Focus::Dashboard => match super::dashboard::selected(state).map(|e| e.subject) {
             Some(super::dashboard::Subject::Ticket(key)) => Some(key),
             _ => None,
@@ -1543,7 +1548,8 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
         Command::Board => update::act(state, Action::SwitchView(2)),
         Command::MergeRequests => update::act(state, Action::SwitchView(3)),
         Command::Claude => update::act(state, Action::SwitchView(4)),
-        Command::Settings => update::act(state, Action::SwitchView(5)),
+        Command::Slack => update::act(state, Action::SwitchView(5)),
+        Command::Settings => update::act(state, Action::SwitchView(6)),
         Command::Refresh => vec![Cmd::Refresh],
         Command::Scope => board(state, Action::ToggleScope),
         Command::Team => board(state, Action::ToggleTeam),

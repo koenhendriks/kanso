@@ -15,6 +15,7 @@ mod palette;
 mod sections;
 mod settings;
 mod share;
+mod slack;
 pub mod statusbar;
 pub mod theme;
 mod thread;
@@ -80,6 +81,10 @@ fn draw(frame: &mut Frame, state: &State) {
         }
         View::Claude => {
             claude::render(frame, main, state);
+            None
+        }
+        View::Slack => {
+            slack::render(frame, main, state);
             None
         }
         View::Settings => {
@@ -321,6 +326,94 @@ mod tests {
             };
         }
         assert_snapshot!("palette_actions", render(&state, 100, 24));
+    }
+
+    #[test]
+    fn slack_lists_conversations_and_shows_the_open_one() {
+        use crate::app::state::{Reading, Slack, SlackOn, SlackPane};
+        use crate::app::textarea::TextArea;
+        use crate::domain::slack::{
+            Activity, Author, Conversation, ConversationKind, Directory, Message, SlackUser,
+        };
+
+        let mut state = state();
+        let person = |id: &str, name: &str| SlackUser {
+            id: id.into(),
+            name: name.to_lowercase(),
+            real_name: name.into(),
+            display_name: String::new(),
+            email: None,
+        };
+        let mut on = SlackOn::new(Loadable::Ready(Directory {
+            team_url: "https://acme.slack.com/".into(),
+            me: "U0".into(),
+            users: vec![person("U0", "Me"), person("U1", "Mila Peters")],
+            conversations: vec![
+                Conversation {
+                    id: "C1".into(),
+                    kind: ConversationKind::Channel { private: false },
+                    name: "otter-dev".into(),
+                    members: Some(9),
+                },
+                Conversation {
+                    id: "D1".into(),
+                    kind: ConversationKind::Direct { user: "U1".into() },
+                    name: String::new(),
+                    members: None,
+                },
+            ],
+            fetched: None,
+        }));
+        on.activity.insert(
+            "D1".into(),
+            Activity {
+                last_read: Some("1700000000.000000".into()),
+                latest: Some("1700000600.000000".into()),
+                mentions: 2,
+                unread: true,
+            },
+        );
+        let message = |ts: &str, author: &str, text: &str| Message {
+            ts: ts.into(),
+            author: Author::User(author.into()),
+            text: text.into(),
+            thread_ts: None,
+            replies: 0,
+            latest_reply: None,
+            files: vec![],
+            edited: false,
+        };
+        let mut asked = message("1700000000.000100", "U1", "Is *KAN-1* ready, <@U0>?");
+        asked.thread_ts = Some(asked.ts.clone());
+        asked.replies = 2;
+        asked.latest_reply = Some("1700003600.000000".into());
+        on.history.insert(
+            "C1".into(),
+            Loadable::Ready(vec![
+                asked,
+                message("1700000300.000000", "U0", "Deploying `api` now"),
+            ]),
+        );
+        state.slack = Slack::On(Box::new(on));
+        state.view = View::Slack;
+        state.slack_view.selected = Some("C1".into());
+        state.slack_view.pane = SlackPane::Conversation {
+            id: "C1".into(),
+            reading: Reading {
+                selected: Some("1700000000.000100".into()),
+                writing: None,
+            },
+        };
+        assert_snapshot!("slack_conversation", render(&state, 100, 14));
+
+        state.slack_view.pane = SlackPane::Conversation {
+            id: "C1".into(),
+            reading: Reading {
+                selected: None,
+                writing: Some(TextArea::new("On it")),
+            },
+        };
+        assert_snapshot!("slack_writing", render(&state, 100, 14));
     }
 
     #[test]

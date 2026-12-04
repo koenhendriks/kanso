@@ -383,6 +383,326 @@ pub struct Share {
     pub at: Timestamp,
 }
 
+/// A message in a conversation or thread, as shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Message {
+    pub ts: String,
+    /// Who wrote it: a user id, or a bot's name.
+    pub author: Author,
+    /// Slack's mrkdwn.
+    pub text: String,
+    /// Set on a thread's parent and its replies.
+    pub thread_ts: Option<String>,
+    pub replies: u32,
+    pub latest_reply: Option<String>,
+    pub files: Vec<File>,
+    pub edited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Author {
+    User(String),
+    Bot(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub name: String,
+    /// Where Kanso fetches it (with the session), an image's thumbnail.
+    pub url: Option<String>,
+    pub image: bool,
+    pub permalink: Option<String>,
+}
+
+impl Message {
+    /// Starts a thread others replied to.
+    pub fn is_thread(&self) -> bool {
+        self.replies > 0 && self.thread_ts.as_deref() == Some(self.ts.as_str())
+    }
+
+    /// The thread it belongs to or starts, for replying.
+    pub fn thread(&self) -> &str {
+        self.thread_ts.as_deref().unwrap_or(&self.ts)
+    }
+
+    /// The text as Markdown, its files after it: images inline, the rest
+    /// as links.
+    pub fn markdown(&self, name_of: &dyn Fn(&str) -> Option<String>) -> String {
+        let mut out = to_markdown(&self.text, name_of);
+        for file in &self.files {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            match (&file.url, file.image, &file.permalink) {
+                (Some(url), true, _) => out.push_str(&format!("![{}]({url})", file.name)),
+                (_, _, Some(link)) => out.push_str(&format!("📎 [{}]({link})", file.name)),
+                _ => out.push_str(&format!("📎 {}", file.name)),
+            }
+        }
+        out
+    }
+}
+
+/// Where a conversation stands, from what the Slack app's sidebar shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Activity {
+    pub last_read: Option<String>,
+    pub latest: Option<String>,
+    /// Direct messages and mentions not read yet.
+    pub mentions: u32,
+    pub unread: bool,
+}
+
+/// A message's `ts` (`1700000000.000100`) as a time.
+pub fn time_of(ts: &str) -> Option<Timestamp> {
+    let (seconds, micros) = ts.split_once('.').unwrap_or((ts, "0"));
+    let micros: i64 = format!("{micros:0<6}")[..6].parse().ok()?;
+    Timestamp::new(seconds.parse().ok()?, (micros * 1000) as i32).ok()
+}
+
+/// Slack's timestamps compare as numbers, not as text.
+pub fn ts_after(a: &str, b: &str) -> bool {
+    let number = |ts: &str| ts.parse::<f64>().unwrap_or(0.0);
+    number(a) > number(b)
+}
+
+/// The message in Slack's web app, which hands over to the desktop app.
+pub fn permalink(team_url: &str, channel: &str, ts: &str, thread: Option<&str>) -> String {
+    let base = team_url.trim_end_matches('/');
+    let mut link = format!("{base}/archives/{channel}/p{}", ts.replace('.', ""));
+    if let Some(thread) = thread.filter(|thread| *thread != ts) {
+        link.push_str(&format!("?thread_ts={thread}&cid={channel}"));
+    }
+    link
+}
+
+/// A ticket or merge request a message names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    Ticket(String),
+    /// The project as written (`kestrel`, or `group/kestrel` from a link)
+    /// and the number.
+    MergeRequest {
+        project: String,
+        iid: u64,
+    },
+}
+
+static TICKET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"\b([A-Z][A-Z0-9]+-[0-9]+)\b").expect("valid regex")
+});
+static MR_URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"https?://[^/\s|>]+/([\w./-]+?)/-/merge_requests/([0-9]+)")
+        .expect("valid regex")
+});
+static MR_REF: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?:^|[\s(\[|])([\w.-]+(?:/[\w.-]+)*)!([0-9]+)\b").expect("valid regex")
+});
+
+/// Tickets and merge requests named in `text`, in order, each once.
+pub fn references(text: &str) -> Vec<Reference> {
+    let mut found: Vec<(usize, Reference)> = Vec::new();
+    for m in TICKET.captures_iter(text) {
+        let at = m.get(1).map_or(0, |g| g.start());
+        found.push((at, Reference::Ticket(m[1].to_owned())));
+    }
+    for m in MR_URL.captures_iter(text) {
+        let at = m.get(0).map_or(0, |g| g.start());
+        if let Ok(iid) = m[2].parse() {
+            found.push((
+                at,
+                Reference::MergeRequest {
+                    project: m[1].to_owned(),
+                    iid,
+                },
+            ));
+        }
+    }
+    for m in MR_REF.captures_iter(text) {
+        let at = m.get(1).map_or(0, |g| g.start());
+        if let Ok(iid) = m[2].parse() {
+            found.push((
+                at,
+                Reference::MergeRequest {
+                    project: m[1].to_owned(),
+                    iid,
+                },
+            ));
+        }
+    }
+    found.sort_by_key(|(at, _)| *at);
+    let mut out: Vec<Reference> = Vec::new();
+    for (_, reference) in found {
+        if !out.contains(&reference) {
+            out.push(reference);
+        }
+    }
+    out
+}
+
+static BOLD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(^|[^\w*])\*([^*\n]+?)\*($|[^\w*])").expect("valid regex")
+});
+static ITALIC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(^|[^\w_])_([^_\n]+?)_($|[^\w_])").expect("valid regex")
+});
+static STRIKE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(^|[^\w~])~([^~\n]+?)~($|[^\w~])").expect("valid regex")
+});
+static EMOJI: std::sync::LazyLock<regex::Regex> =
+    std::sync::LazyLock::new(|| regex::Regex::new(r":([a-z0-9_+-]+):").expect("valid regex"));
+
+/// Slack's mrkdwn as Markdown, for the renderer every other body goes
+/// through. `name_of` names a user or channel id (`U…`, `C…`).
+pub fn to_markdown(text: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    // Code blocks first: nothing inside them is formatting.
+    for (i, part) in text.split("```").enumerate() {
+        if i % 2 == 1 {
+            let code = part.trim_matches('\n');
+            out.push_str("\n```\n");
+            out.push_str(&unescape(code));
+            out.push_str("\n```\n");
+            continue;
+        }
+        let mut inline = String::new();
+        for (j, piece) in part.split('`').enumerate() {
+            if j % 2 == 1 {
+                inline.push('`');
+                inline.push_str(&unescape(piece));
+                inline.push('`');
+            } else {
+                inline.push_str(&prose(piece, name_of));
+            }
+        }
+        out.push_str(&inline);
+    }
+    out.trim().to_owned()
+}
+
+fn prose(text: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let text = special(text, name_of);
+    let text = twice(&BOLD, &text, "$1**$2**$3");
+    let text = twice(&ITALIC, &text, "$1*$2*$3");
+    let text = twice(&STRIKE, &text, "$1~~$2~~$3");
+    let text = EMOJI.replace_all(&text, |c: &regex::Captures| {
+        emoji(&c[1]).map_or_else(|| c[0].to_owned(), str::to_owned)
+    });
+    // Slack keeps every line break; Markdown needs two spaces for one.
+    let text = unescape(&text);
+    text.replace('\n', "  \n")
+}
+
+/// Adjacent matches share the character between them, so one pass misses
+/// every second one.
+fn twice(re: &regex::Regex, text: &str, with: &str) -> String {
+    let once = re.replace_all(text, with);
+    re.replace_all(&once, with).into_owned()
+}
+
+/// `<…>`: links, people, channels and the `@here` kind.
+fn special(text: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('>') else {
+            out.push('<');
+            rest = after;
+            continue;
+        };
+        let inner = &after[..end];
+        let (target, label) = match inner.split_once('|') {
+            Some((target, label)) => (target, Some(label)),
+            None => (inner, None),
+        };
+        let shown = if let Some(id) = target.strip_prefix('@') {
+            format!(
+                "@{}",
+                label
+                    .map(str::to_owned)
+                    .or_else(|| name_of(id))
+                    .unwrap_or_else(|| id.to_owned())
+            )
+        } else if let Some(id) = target.strip_prefix('#') {
+            format!(
+                "#{}",
+                label
+                    .map(str::to_owned)
+                    .or_else(|| name_of(id))
+                    .unwrap_or_else(|| id.to_owned())
+            )
+        } else if let Some(command) = target.strip_prefix('!') {
+            match label {
+                Some(label) => label.to_owned(),
+                None => format!("@{}", command.split('^').next().unwrap_or(command)),
+            }
+        } else {
+            match label {
+                Some(label) => format!("[{label}]({target})"),
+                None => target.to_owned(),
+            }
+        };
+        out.push_str(&shown);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// The emoji people use most; others stay as `:name:`.
+fn emoji(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "smile" | "slightly_smiling_face" => "🙂",
+        "smiley" | "grinning" => "😀",
+        "joy" => "😂",
+        "laughing" | "satisfied" => "😆",
+        "wink" => "😉",
+        "thinking_face" => "🤔",
+        "sweat_smile" => "😅",
+        "sob" | "cry" => "😢",
+        "pray" => "🙏",
+        "clap" => "👏",
+        "+1" | "thumbsup" => "👍",
+        "-1" | "thumbsdown" => "👎",
+        "ok_hand" => "👌",
+        "wave" => "👋",
+        "muscle" => "💪",
+        "eyes" => "👀",
+        "heart" => "❤️",
+        "fire" => "🔥",
+        "tada" => "🎉",
+        "rocket" => "🚀",
+        "100" => "💯",
+        "white_check_mark" | "heavy_check_mark" => "✅",
+        "x" => "❌",
+        "warning" => "⚠️",
+        "bug" => "🐛",
+        "point_up" => "☝️",
+        "point_right" => "👉",
+        "raised_hands" => "🙌",
+        "see_no_evil" => "🙈",
+        "coffee" => "☕",
+        "beers" | "beer" => "🍻",
+        "sunglasses" => "😎",
+        "facepalm" | "face_palm" => "🤦",
+        "shrug" => "🤷",
+        "hourglass" | "hourglass_flowing_sand" => "⏳",
+        "construction" => "🚧",
+        "memo" => "📝",
+        "bulb" => "💡",
+        "zap" => "⚡",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,6 +742,71 @@ mod tests {
             ],
             fetched: None,
         }
+    }
+
+    #[test]
+    fn mrkdwn_reads_as_markdown() {
+        let names = |id: &str| match id {
+            "U1" => Some("Marco Jansen".to_owned()),
+            "C1" => Some("otter-dev".to_owned()),
+            _ => None,
+        };
+        assert_eq!(
+            to_markdown(
+                "*Merged*, _thanks_ <@U1> in <#C1>: ~old~ <https://x.nl/a|the MR> &amp; <https://y.nl> :tada:",
+                &names
+            ),
+            "**Merged**, *thanks* @Marco Jansen in #otter-dev: ~~old~~ [the MR](https://x.nl/a) & https://y.nl 🎉"
+        );
+        assert_eq!(
+            to_markdown("one\ntwo *a* *b*", &names),
+            "one  \ntwo **a** **b**"
+        );
+        assert_eq!(
+            to_markdown("see ```let *a* = 1;``` and `*b*`", &names),
+            "see \n```\nlet *a* = 1;\n```\n and `*b*`"
+        );
+        assert_eq!(
+            to_markdown("snake_case_name stays", &names),
+            "snake_case_name stays"
+        );
+        assert_eq!(to_markdown("<!here> look", &names), "@here look");
+    }
+
+    #[test]
+    fn messages_name_tickets_and_merge_requests() {
+        assert_eq!(
+            references(
+                "Can someone look at ORB-18513? kestrel!812 fails, also <https://git.x.nl/shop/storefront/-/merge_requests/9|this> and ORB-18513"
+            ),
+            [
+                Reference::Ticket("ORB-18513".into()),
+                Reference::MergeRequest {
+                    project: "kestrel".into(),
+                    iid: 812
+                },
+                Reference::MergeRequest {
+                    project: "shop/storefront".into(),
+                    iid: 9
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn timestamps_and_links() {
+        let at = time_of("1700000000.000100").unwrap();
+        assert_eq!(at.as_microsecond(), 1_700_000_000_000_100);
+        assert!(ts_after("1700000000.000100", "1700000000.000099"));
+        assert!(!ts_after("999999999.9", "1700000000.0"));
+        assert_eq!(
+            permalink("https://acme.slack.com/", "C1", "1700000000.000100", None),
+            "https://acme.slack.com/archives/C1/p1700000000000100"
+        );
+        assert_eq!(
+            permalink("https://acme.slack.com/", "C1", "2.0", Some("1.0")),
+            "https://acme.slack.com/archives/C1/p20?thread_ts=1.0&cid=C1"
+        );
     }
 
     #[test]

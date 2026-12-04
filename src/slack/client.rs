@@ -169,6 +169,24 @@ impl SlackClient {
         Ok(all)
     }
 
+    /// A file Slack hosts (an image in a message). The session only goes
+    /// along to Slack's own hosts, never to a file hosted elsewhere.
+    pub async fn bytes(&self, url: &str) -> Result<Vec<u8>, SlackError> {
+        let mut request = self.http.get(url);
+        if slack_host(url) {
+            request = request
+                .bearer_auth(self.token.expose_secret())
+                .header(header::COOKIE, format!("d={}", self.cookie.expose_secret()));
+        }
+        let response = request.send().await.map_err(SlackError::Network)?;
+        let bytes = Self::check("file", response)
+            .await?
+            .bytes()
+            .await
+            .map_err(SlackError::Network)?;
+        Ok(bytes.to_vec())
+    }
+
     /// Every call passes here, so this is where each one is logged. The
     /// secrets travel in the body and a header, never in the URL.
     async fn check(
@@ -193,6 +211,15 @@ impl SlackClient {
             _ => SlackError::Http(status),
         })
     }
+}
+
+fn slack_host(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url
+                .host_str()
+                .is_some_and(|host| host == "slack.com" || host.ends_with(".slack.com"))
+    })
 }
 
 /// What a user copies from the developer tools often carries the field
@@ -243,6 +270,14 @@ mod tests {
             SecretString::from("d=ab/c+d=;"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_session_only_goes_to_slack() {
+        assert!(slack_host("https://files.slack.com/files-pri/T1-F1/a.png"));
+        assert!(!slack_host("https://slack.com.evil.example/a.png"));
+        assert!(!slack_host("http://files.slack.com/a.png"));
+        assert!(!slack_host("https://example.com/slack.com"));
     }
 
     #[test]

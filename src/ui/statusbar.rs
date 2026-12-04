@@ -53,6 +53,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                     View::Dashboard => "key, title, project, reason",
                     View::MergeRequests => "title, project, author, branch",
                     View::Claude => "ticket, label, title, repo",
+                    View::Slack => "person, channel",
                     View::Settings => "setting, section, prompt",
                 },
             );

@@ -87,6 +87,7 @@ fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
             let key = state.selected_key().ok_or("No ticket selected")?;
             ticket(state, key)
         }
+        Focus::Slack(_) => super::slack_view::task(state),
     }
 }
 

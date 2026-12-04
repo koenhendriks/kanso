@@ -16,10 +16,11 @@ use super::palette;
 use super::review;
 use super::settings;
 use super::share;
+use super::slack_view;
 use super::state::{
     ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
     Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem,
-    Selection, SettingsFocus, State, TextField, TicketPane, TicketRow, View,
+    Selection, SettingsFocus, SlackFocus, State, TextField, TicketPane, TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -123,6 +124,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             ) {
                 return chat::key(state, key);
             }
+            if state.focus() == Focus::Slack(SlackFocus::Writing) {
+                return slack_view::write_key(state, key);
+            }
             // A shown Claude session takes every key but Alt+number, which
             // still switches views.
             let alt_number = key.modifiers.contains(KeyModifiers::ALT)
@@ -205,6 +209,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if state.modal.is_none() {
                 chat::paste(state, &text);
                 settings::paste(state, &text);
+                if state.focus() == Focus::Slack(SlackFocus::Writing) {
+                    slack_view::write_paste(state, &text);
+                    state.dirty = true;
+                }
             }
             if state.modal.is_none() && matches!(state.focus(), Focus::Filter(_)) {
                 change_filter(state, |filter| {
@@ -248,7 +256,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Slack(event) => {
             state.dirty = true;
-            share::event(state, event)
+            slack_view::event(state, event)
         }
         Msg::MrDetail {
             id,
@@ -645,6 +653,19 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         };
     }
+    // `y` in Slack copies the message's own link.
+    if action == Action::CopyLink && state.view == View::Slack {
+        return match slack_view::link_in_view(state) {
+            Some(text) => vec![Cmd::Copy {
+                text,
+                what: "the link to the message".into(),
+            }],
+            None => {
+                state.notice = Some(Notice::info("No message here"));
+                vec![]
+            }
+        };
+    }
     if action == Action::CopyLink && state.focus() != Focus::Dashboard {
         return match state.mr_in_view() {
             Some(mr) => vec![copy_mr_link(mr)],
@@ -690,6 +711,22 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if state.view == View::Settings {
         return settings::act(state, action);
+    }
+    if state.view == View::Slack {
+        return match action {
+            Action::Quit => {
+                state.quit = true;
+                vec![]
+            }
+            Action::GoToTicket => match slack_view::ticket_in_view(state) {
+                Some(key) => open_ticket(state, &key),
+                None => {
+                    state.notice = Some(Notice::info("No ticket here"));
+                    vec![]
+                }
+            },
+            _ => slack_view::act(state, action),
+        };
     }
     if state.view == View::Dashboard && state.dashboard_panel_open() {
         let cmds = mr_view(state, action);
@@ -1566,6 +1603,7 @@ fn shown(state: &mut State) -> Vec<Cmd> {
         }
         View::Settings => settings::shown(state),
         View::Dashboard => dashboard::shown(state),
+        View::Slack => slack_view::shown(state),
         View::Board | View::Claude => vec![],
     }
 }
@@ -1788,6 +1826,7 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
                 settings.keep_cursor_shown(&state.repos);
             }
         }
+        View::Slack => slack_view::reselect(state),
         View::Dashboard | View::Claude => {}
     }
 }
@@ -5194,12 +5233,153 @@ mod tests {
         // The Claude view's New chat: a chat about nothing.
         update(&mut state, alt('4'));
         assert_eq!(claude_for(&state), (PromptKind::Chat, "chat".to_owned()));
+
+        // A Slack conversation that names a ticket: about it, with the talk.
+        state.slack = slack_on();
+        update(&mut state, alt('5'));
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, slack_history("C1"));
+        let task = super::super::claude_task::current(&state).unwrap();
+        assert_eq!(task.kind, PromptKind::SlackThread);
+        assert_eq!(task.label, "slack KAN-1");
+        assert_eq!(var(&task, "channel"), "#otter-dev");
+        assert!(var(&task, "thread").contains("Is KAN-1 done?"));
+    }
+
+    fn slack_on() -> crate::app::state::Slack {
+        use crate::domain::slack::{Conversation, ConversationKind, Directory, SlackUser};
+        crate::app::state::Slack::On(Box::new(crate::app::state::SlackOn::new(Loadable::Ready(
+            Directory {
+                team_url: "https://acme.slack.com/".into(),
+                me: "U0".into(),
+                users: vec![SlackUser {
+                    id: "U1".into(),
+                    name: "mila".into(),
+                    real_name: "Mila Peters".into(),
+                    display_name: String::new(),
+                    email: None,
+                }],
+                conversations: vec![Conversation {
+                    id: "C1".into(),
+                    kind: ConversationKind::Channel { private: false },
+                    name: "otter-dev".into(),
+                    members: Some(3),
+                }],
+                fetched: None,
+            },
+        ))))
+    }
+
+    fn slack_history(channel: &str) -> Msg {
+        use crate::domain::slack::{Author, Message};
+        Msg::Slack(super::super::msg::SlackEvent::History {
+            channel: channel.into(),
+            result: Ok(vec![Message {
+                ts: "1700000000.000100".into(),
+                author: Author::User("U1".into()),
+                text: "Is KAN-1 done?".into(),
+                thread_ts: None,
+                replies: 0,
+                latest_reply: None,
+                files: vec![],
+                edited: false,
+            }]),
+        })
+    }
+
+    #[test]
+    fn slack_conversations_are_read_and_answered_in_kanso() {
+        use crate::app::state::{SlackFocus, SlackPane};
+
+        let mut state = kan_board();
+        update(&mut state, alt('5'));
+        assert_eq!(state.view, View::Slack);
+        assert!(update(&mut state, press(KeyCode::Enter)).is_empty());
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.contains("kanso slack login")),
+            "without Slack the view says how to set it up"
+        );
+
+        state.slack = slack_on();
+        let cmds = update(&mut state, alt('5'));
+        assert!(matches!(cmds.as_slice(), [Cmd::SlackCounts { .. }]));
+        assert_eq!(state.slack_view.selected.as_deref(), Some("C1"));
+
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(cmds.as_slice(), [Cmd::SlackHistory(id)] if id == "C1"));
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Conversation));
+        let cmds = update(&mut state, slack_history("C1"));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackMark { channel, ts }] if channel == "C1" && ts == "1700000000.000100"),
+            "what was shown is read: {cmds:?}"
+        );
+
+        // `y` copies the message's link.
+        let cmds = update(&mut state, key('y'));
+        assert!(matches!(cmds.as_slice(), [Cmd::Copy { text, .. }]
+            if text == "https://acme.slack.com/archives/C1/p1700000000000100"));
+
+        // `r` answers in the message's thread.
+        let cmds = update(&mut state, key('r'));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackReplies { thread, .. }] if thread == "1700000000.000100")
+        );
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Writing));
+        assert!(update(&mut state, key('q')).is_empty(), "q is typed");
+        assert!(!state.quit);
+        update(&mut state, Msg::Paste("uick fix".into()));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        let [
+            Cmd::SlackPost {
+                channel,
+                thread,
+                text,
+            },
+        ] = cmds.as_slice()
+        else {
+            panic!("not posted: {cmds:?}");
+        };
+        assert_eq!(
+            (channel.as_str(), thread.as_deref()),
+            ("C1", Some("1700000000.000100"))
+        );
+        assert_eq!(text, "quick fix");
+
+        let cmds = update(
+            &mut state,
+            Msg::Slack(super::super::msg::SlackEvent::Posted {
+                channel: "C1".into(),
+                thread: Some("1700000000.000100".into()),
+                result: Ok("1700000100.000000".into()),
+            }),
+        );
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Thread));
+        assert!(
+            cmds.is_empty(),
+            "the thread's first fetch is still under way"
+        );
+
+        update(&mut state, press(KeyCode::Esc));
+        assert!(matches!(
+            state.slack_view.pane,
+            SlackPane::Conversation { .. }
+        ));
+        // `\` opens the ticket the message names.
+        update(&mut state, key('\\'));
+        assert_eq!(state.view, View::Board);
+        assert_eq!(selected(&state), Some("KAN-1"));
+        update(&mut state, alt('5'));
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::List));
     }
 
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('5'));
+        update(&mut state, alt('6'));
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -5223,7 +5403,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('5'));
+        let cmds = update(&mut state, alt('6'));
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -5334,7 +5514,7 @@ mod tests {
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('5')).is_empty(),
+            update(&mut state, alt('6')).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));
@@ -5610,6 +5790,7 @@ mod tests {
             SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
+        update(&mut state, key('k'));
         update(&mut state, key('k'));
         update(&mut state, key('k'));
         let cmds = update(&mut state, press(KeyCode::Enter));

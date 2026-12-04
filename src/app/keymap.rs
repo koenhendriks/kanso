@@ -91,6 +91,8 @@ pub enum Action {
     Share,
     /// `F`: the same, with the message opened for editing first.
     ShareEdit,
+    /// `m` in the Slack view: write a message in the open conversation.
+    Write,
 }
 
 impl Action {
@@ -151,6 +153,7 @@ impl Action {
         ("link_chat", Action::LinkChat),
         ("share", Action::Share),
         ("share_edit", Action::ShareEdit),
+        ("write", Action::Write),
     ];
 }
 
@@ -435,6 +438,37 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
             KeyCode::Char('x') => Some(Finish),
             KeyCode::Esc => Some(Back),
+            KeyCode::Char('/') => Some(Filter),
+            KeyCode::Char('?') => Some(Help),
+            _ => None,
+        };
+    }
+
+    if view == View::Slack {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
+            KeyCode::Esc => Some(Back),
+            KeyCode::Char('m') => Some(Write),
+            KeyCode::Char('r') => Some(Reply),
+            KeyCode::Char('R') => Some(Refresh),
+            KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
+            KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('O') => Some(OpenMr),
+            KeyCode::Char('f') => Some(Share),
+            KeyCode::Char('F') => Some(ShareEdit),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('/') => Some(Filter),
             KeyCode::Char('?') => Some(Help),
             _ => None,

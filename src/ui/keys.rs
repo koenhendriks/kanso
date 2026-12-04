@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::keymap::{self, Action, Keymap};
 use crate::app::state::{
-    ClaudeFocus, Focus, ItemView, Mode, MrPane, SettingsFocus, TicketPane, View,
+    ClaudeFocus, Focus, ItemView, Mode, MrPane, SettingsFocus, SlackFocus, TicketPane, View,
 };
 
 /// A key, or keys, and what it does there. An empty key is a hint without
@@ -224,7 +224,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Claude(ClaudeFocus::Session) => &[
             ("ctrl-]", "sessions"),
-            ("alt+1..5", "views"),
+            ("alt+1..6", "views"),
             ("", "other keys go to Claude"),
         ],
         Focus::Claude(ClaudeFocus::Sidebar) => &[
@@ -271,6 +271,52 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("x", "clear"),
             ("esc", "back"),
         ],
+        Focus::Slack(SlackFocus::List) => &[
+            ("j/k", "move"),
+            ("/", "filter"),
+            ("⏎", "open"),
+            ("m", "write"),
+            ("c/C", "claude"),
+            ("o", "browser"),
+            ("R", "refresh"),
+            ("[/]", "views"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
+        Focus::Slack(SlackFocus::Conversation) => &[
+            ("j/k", "move"),
+            ("⏎", "thread"),
+            ("r", "reply"),
+            ("m", "write"),
+            ("c/C", "claude"),
+            ("\\", "ticket"),
+            ("O", "mr"),
+            ("o", "browser"),
+            ("y", "copy link"),
+            ("Y", "copy ticket link"),
+            ("f/F", "slack"),
+            ("esc", "back"),
+            ("?", "help"),
+        ],
+        Focus::Slack(SlackFocus::Thread) => &[
+            ("j/k", "move"),
+            ("r", "reply"),
+            ("c/C", "claude"),
+            ("\\", "ticket"),
+            ("O", "mr"),
+            ("o", "browser"),
+            ("y", "copy link"),
+            ("Y", "copy ticket link"),
+            ("f/F", "slack"),
+            ("esc", "back"),
+            ("?", "help"),
+        ],
+        Focus::Slack(SlackFocus::Writing) => &[
+            ("", "type a message"),
+            ("⏎", "send"),
+            ("shift-⏎", "new line"),
+            ("esc", "drop it"),
+        ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),
             ("c/C", "claude"),
@@ -284,8 +330,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
     (
-        "alt+1/2/3/4/5",
-        "dashboard / board / merge requests / claude / settings",
+        "alt+1..6",
+        "dashboard / board / merge requests / claude / slack / settings",
     ),
     ("[/]", "previous / next view"),
     ("g/G", "first / last"),
@@ -329,7 +375,9 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
             | SettingsFocus::Repo
             | SettingsFocus::Search,
         )
+        | Focus::Slack(SlackFocus::Writing)
         | Focus::Claude(ClaudeFocus::Session) => None,
+        Focus::Slack(_) => Some((View::Slack, Mode::Board)),
         Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
             Some((View::Claude, Mode::Board))
         }

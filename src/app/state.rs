@@ -332,22 +332,73 @@ pub enum Slack {
     Off,
     /// Set up, but the login could not be read.
     Broken(String),
-    On(SlackOn),
+    On(Box<SlackOn>),
 }
 
 #[derive(Debug)]
 pub struct SlackOn {
     pub directory: Loadable<crate::domain::slack::Directory>,
+    /// Where each conversation stands, by id; empty until Slack answered.
+    pub activity: HashMap<String, crate::domain::slack::Activity>,
+    /// The latest messages of each conversation opened, by id.
+    pub history: HashMap<String, Loadable<Vec<crate::domain::slack::Message>>>,
+    /// Threads opened, by conversation id and the thread's `ts`.
+    pub threads: HashMap<(String, String), Loadable<Vec<crate::domain::slack::Message>>>,
+    /// Images in messages, by URL.
+    pub images: HashMap<String, Loadable<ImageData>>,
+    /// What is being fetched (`SlackOn::COUNTS`, a conversation id, a
+    /// thread's `ts`), so a poll does not ask again before the answer.
+    pub fetching: HashSet<String>,
+    /// A message on its way: the conversation and thread it goes to.
+    pub posting: Option<(String, Option<String>)>,
+    /// Polls since the start, to ask for the counts every few.
+    pub ticks: u32,
+    /// The counts failed and that was warned about; set back on success.
+    pub counts_failing: bool,
     /// Who was last sent to, most recent first.
     pub recents: Vec<crate::domain::slack::Target>,
     /// What was sent, most recent first.
     pub shares: Vec<crate::domain::slack::Share>,
 }
 
+impl SlackOn {
+    pub const COUNTS: &str = "counts";
+
+    pub fn new(directory: Loadable<crate::domain::slack::Directory>) -> Self {
+        Self {
+            directory,
+            activity: HashMap::new(),
+            history: HashMap::new(),
+            threads: HashMap::new(),
+            images: HashMap::new(),
+            fetching: HashSet::new(),
+            posting: None,
+            ticks: 0,
+            counts_failing: false,
+            recents: Vec::new(),
+            shares: Vec::new(),
+        }
+    }
+
+    pub fn directory(&self) -> Option<&crate::domain::slack::Directory> {
+        match &self.directory {
+            Loadable::Ready(directory) => Some(directory),
+            _ => None,
+        }
+    }
+}
+
 impl Slack {
+    pub fn on_mut(&mut self) -> Option<&mut SlackOn> {
+        match self {
+            Self::On(on) => Some(&mut **on),
+            _ => None,
+        }
+    }
+
     pub fn on(&self) -> Option<&SlackOn> {
         match self {
-            Self::On(on) => Some(on),
+            Self::On(on) => Some(&**on),
             _ => None,
         }
     }
@@ -409,6 +460,7 @@ pub enum View {
     Board,
     MergeRequests,
     Claude,
+    Slack,
     Settings,
 }
 
@@ -421,17 +473,19 @@ impl View {
             Self::Board => Focus::Board,
             Self::MergeRequests => Focus::Mr(MrPane::List),
             Self::Claude => Focus::Claude(ClaudeFocus::List),
+            Self::Slack => Focus::Slack(SlackFocus::List),
             Self::Settings => Focus::Settings(SettingsFocus::List),
         }
     }
 
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
         Self::Claude,
+        Self::Slack,
         Self::Settings,
     ];
 
@@ -441,6 +495,7 @@ impl View {
             Self::Board => "Board",
             Self::MergeRequests => "Merge requests",
             Self::Claude => "Claude",
+            Self::Slack => "Slack",
             Self::Settings => "Settings",
         }
     }
@@ -479,7 +534,79 @@ pub enum Focus {
     Ticket(TicketPane),
     Mr(MrPane),
     Claude(ClaudeFocus),
+    Slack(SlackFocus),
     Settings(SettingsFocus),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackFocus {
+    List,
+    Conversation,
+    Thread,
+    /// The message box under a conversation or thread has the keys.
+    Writing,
+}
+
+/// The Slack view: the conversations, and one of them (or a thread in it)
+/// beside the list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SlackView {
+    pub filter: ListFilter,
+    /// Id of the selected conversation.
+    pub selected: Option<String>,
+    pub pane: SlackPane,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum SlackPane {
+    #[default]
+    List,
+    Conversation {
+        id: String,
+        reading: Reading,
+    },
+    Thread {
+        id: String,
+        /// The `ts` of the thread's first message.
+        thread: String,
+        reading: Reading,
+        /// The message selected in the conversation, to return to.
+        from: Option<String>,
+    },
+}
+
+/// Where in a conversation or thread the keys are.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    /// The selected message's `ts`; `None` follows the newest.
+    pub selected: Option<String>,
+    /// A message being written under it.
+    pub writing: Option<TextArea>,
+}
+
+impl SlackPane {
+    pub fn reading(&self) -> Option<&Reading> {
+        match self {
+            Self::List => None,
+            Self::Conversation { reading, .. } | Self::Thread { reading, .. } => Some(reading),
+        }
+    }
+
+    pub fn reading_mut(&mut self) -> Option<&mut Reading> {
+        match self {
+            Self::List => None,
+            Self::Conversation { reading, .. } | Self::Thread { reading, .. } => Some(reading),
+        }
+    }
+
+    /// The conversation shown, and the thread when one is open.
+    pub fn open(&self) -> Option<(&str, Option<&str>)> {
+        match self {
+            Self::List => None,
+            Self::Conversation { id, .. } => Some((id, None)),
+            Self::Thread { id, thread, .. } => Some((id, Some(thread))),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1672,6 +1799,7 @@ pub struct State {
     /// What the palette was last used on, the latest first.
     pub palette_recents: Vec<super::palette::Target>,
     pub slack: Slack,
+    pub slack_view: SlackView,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
     pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
@@ -1726,6 +1854,7 @@ impl State {
             ignored_tickets: BTreeMap::new(),
             palette_recents: Vec::new(),
             slack: Slack::Off,
+            slack_view: SlackView::default(),
             create_types: None,
             spinner: 0,
             dirty: true,
@@ -1771,6 +1900,12 @@ impl State {
                 } => ClaudeFocus::Sidebar,
                 ClaudePane::Opening { .. } | ClaudePane::Shown { .. } => ClaudeFocus::Session,
             }),
+            (View::Slack, _) => Focus::Slack(match &self.slack_view.pane {
+                SlackPane::List => SlackFocus::List,
+                pane if pane.reading().is_some_and(|r| r.writing.is_some()) => SlackFocus::Writing,
+                SlackPane::Conversation { .. } => SlackFocus::Conversation,
+                SlackPane::Thread { .. } => SlackFocus::Thread,
+            }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) => Focus::Board,
         }
@@ -1798,6 +1933,7 @@ impl State {
                 super::dashboard::Subject::Ticket(key) => Some(key),
             },
             Focus::Board | Focus::Ticket(_) => self.selected_key().cloned(),
+            Focus::Slack(_) => super::slack_view::ticket_in_view(self),
             Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
                 use super::claude_view::{Row, cursor, rows};
                 let rows = rows(self, jiff::Timestamp::now());
@@ -1849,6 +1985,7 @@ impl State {
                 super::dashboard::Subject::Ticket(key) => first_of(&key),
             },
             Focus::Board => first_of(self.selected_key()?),
+            Focus::Slack(_) => super::slack_view::mr_in_view(self),
             Focus::Ticket(pane) => {
                 let key = self.selected_key()?;
                 let index = match pane {
@@ -1889,6 +2026,9 @@ impl State {
             View::Claude => {
                 (self.claude_view.pane == ClaudePane::List).then_some(&self.claude_view.filter)
             }
+            View::Slack => {
+                (self.slack_view.pane == SlackPane::List).then_some(&self.slack_view.filter)
+            }
             View::Settings => match &self.settings {
                 Loadable::Ready(settings) if settings.pane == SettingsPane::List => {
                     Some(&settings.filter)
@@ -1905,6 +2045,7 @@ impl State {
             View::Dashboard => &mut self.dashboard.filter,
             View::MergeRequests => &mut self.gitlab.filter,
             View::Claude => &mut self.claude_view.filter,
+            View::Slack => &mut self.slack_view.filter,
             View::Settings => match &mut self.settings {
                 Loadable::Ready(settings) => &mut settings.filter,
                 _ => return None,

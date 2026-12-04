@@ -362,6 +362,7 @@ pub fn event(state: &mut State, event: SlackEvent) -> Vec<Cmd> {
             vec![]
         }
         SlackEvent::Sent { item, to, result } => sent(state, item, to, result),
+        _ => vec![],
     }
 }
 

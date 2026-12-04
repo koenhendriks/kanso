@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::app::cmd::Cmd;
 use crate::app::msg::{LaunchEvent, Msg, TermEvent};
-use crate::app::state::{Notice, State, View};
+use crate::app::state::{Loadable, Notice, State, View};
 use crate::app::update::update;
 use crate::claude::Intent;
 use crate::claude::launch::LaunchSpec;
@@ -315,6 +315,91 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             key,
             result: Ok(()),
         }),
+        Cmd::SlackHistory(channel) => {
+            // What the demo already shows, posts included, stays.
+            let kept = match state.slack.on().and_then(|on| on.history.get(&channel)) {
+                Some(Loadable::Ready(messages)) => Some(messages.clone()),
+                _ => None,
+            };
+            Some(Msg::Slack(crate::app::msg::SlackEvent::History {
+                result: Ok(kept.unwrap_or_else(|| slack_history(&channel, Timestamp::now()))),
+                channel,
+            }))
+        }
+        Cmd::SlackReplies { channel, thread } => {
+            let on = state.slack.on()?;
+            let kept = match on.threads.get(&(channel.clone(), thread.clone())) {
+                Some(Loadable::Ready(messages)) => messages.clone(),
+                _ => match on.history.get(&channel) {
+                    Some(Loadable::Ready(messages)) => messages
+                        .iter()
+                        .find(|m| m.ts == thread)
+                        .map(slack_thread)
+                        .unwrap_or_default(),
+                    _ => vec![],
+                },
+            };
+            Some(Msg::Slack(crate::app::msg::SlackEvent::Replies {
+                result: Ok(kept),
+                channel,
+                thread,
+            }))
+        }
+        Cmd::SlackPost {
+            channel,
+            thread,
+            text,
+        } => {
+            let ts = slack_ts(Timestamp::now());
+            let message = |thread_ts: Option<String>| crate::domain::slack::Message {
+                ts: ts.clone(),
+                author: crate::domain::slack::Author::User("U0".into()),
+                text: text.clone(),
+                thread_ts,
+                replies: 0,
+                latest_reply: None,
+                files: vec![],
+                edited: false,
+            };
+            if let Some(on) = state.slack.on_mut() {
+                match &thread {
+                    None => {
+                        if let Some(Loadable::Ready(messages)) = on.history.get_mut(&channel) {
+                            messages.push(message(None));
+                        }
+                    }
+                    Some(thread) => {
+                        let key = (channel.clone(), thread.clone());
+                        if let Some(Loadable::Ready(messages)) = on.threads.get_mut(&key) {
+                            messages.push(message(Some(thread.clone())));
+                        }
+                        if let Some(Loadable::Ready(messages)) = on.history.get_mut(&channel)
+                            && let Some(parent) = messages.iter_mut().find(|m| m.ts == *thread)
+                        {
+                            parent.thread_ts = Some(thread.clone());
+                            parent.replies += 1;
+                            parent.latest_reply = Some(ts.clone());
+                        }
+                    }
+                }
+            }
+            Some(Msg::Slack(crate::app::msg::SlackEvent::Posted {
+                channel,
+                thread,
+                result: Ok(ts),
+            }))
+        }
+        Cmd::SlackCounts { .. } => {
+            let activity = state
+                .slack
+                .on()
+                .map(|on| on.activity.clone().into_iter().collect())
+                .unwrap_or_default();
+            Some(Msg::Slack(crate::app::msg::SlackEvent::Counts(Ok((
+                activity,
+                vec![],
+            )))))
+        }
         Cmd::SlackSend { item, to, .. } => Some(Msg::Slack(crate::app::msg::SlackEvent::Sent {
             item,
             to,
@@ -797,26 +882,148 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
         name: name.into(),
         members: Some(members),
     };
-    crate::app::state::Slack::On(crate::app::state::SlackOn {
-        directory: crate::app::state::Loadable::Ready(Directory {
-            team_url: "https://example.slack.com/".into(),
-            me: "U0".into(),
-            users,
-            conversations: vec![
-                channel("C01", "otter-dev", 14),
-                channel("C02", "storefront", 31),
-                channel("C03", "releases", 52),
-            ],
-            fetched: Some(now),
-        }),
-        recents: vec![Target::Conversation("C01".into())],
-        shares: vec![Share {
-            item: "SHOP-142".into(),
-            to: "#otter-dev".into(),
-            permalink: "https://example.slack.com/archives/C01/p1700000000000000".into(),
-            at: now - 2.hours(),
-        }],
-    })
+    let mut on = crate::app::state::SlackOn::new(crate::app::state::Loadable::Ready(Directory {
+        team_url: "https://example.slack.com/".into(),
+        me: "U0".into(),
+        users,
+        conversations: vec![
+            channel("C01", "otter-dev", 14),
+            channel("C02", "storefront", 31),
+            channel("C03", "releases", 52),
+            Conversation {
+                id: "D01".into(),
+                kind: ConversationKind::Direct { user: "U1".into() },
+                name: String::new(),
+                members: None,
+            },
+            Conversation {
+                id: "D02".into(),
+                kind: ConversationKind::Direct { user: "U2".into() },
+                name: String::new(),
+                members: None,
+            },
+        ],
+        fetched: Some(now),
+    }));
+    on.recents = vec![Target::Conversation("C01".into())];
+    let ts = |minutes_ago: i64| slack_ts(now - minutes_ago.minutes());
+    let activity = |latest: i64, read: i64, mentions| crate::domain::slack::Activity {
+        last_read: Some(ts(read)),
+        latest: Some(ts(latest)),
+        mentions,
+        unread: latest < read,
+    };
+    on.activity = HashMap::from([
+        ("D01".to_owned(), activity(12, 40, 1)),
+        ("D02".to_owned(), activity(300, 200, 0)),
+        ("C01".to_owned(), activity(25, 90, 0)),
+        ("C02".to_owned(), activity(180, 180, 0)),
+        ("C03".to_owned(), activity(1500, 1500, 0)),
+    ]);
+    on.shares = vec![Share {
+        item: "SHOP-142".into(),
+        to: "#otter-dev".into(),
+        permalink: "https://example.slack.com/archives/C01/p1700000000000000".into(),
+        at: now - 2.hours(),
+    }];
+    crate::app::state::Slack::On(Box::new(on))
+}
+
+fn slack_ts(at: Timestamp) -> String {
+    format!("{}.{:06}", at.as_second(), at.subsec_microsecond())
+}
+
+/// A message `minutes_ago` by user `U{who}`.
+fn slack_message(
+    minutes_ago: i64,
+    who: u8,
+    text: &str,
+    now: Timestamp,
+) -> crate::domain::slack::Message {
+    crate::domain::slack::Message {
+        ts: slack_ts(now - minutes_ago.minutes()),
+        author: crate::domain::slack::Author::User(format!("U{who}")),
+        text: text.into(),
+        thread_ts: None,
+        replies: 0,
+        latest_reply: None,
+        files: vec![],
+        edited: false,
+    }
+}
+
+/// The latest messages of a made-up conversation.
+fn slack_history(channel: &str, now: Timestamp) -> Vec<crate::domain::slack::Message> {
+    let m = |minutes_ago, who, text: &str| slack_message(minutes_ago, who, text, now);
+    match channel {
+        "D01" => vec![
+            m(55, 0, "Morning! I picked up SHOP-142, the CSV export."),
+            m(
+                40,
+                1,
+                "Nice. Finance asked whether the export can include *credit notes* too.",
+            ),
+            m(
+                12,
+                1,
+                "<@U0> could you look at <https://gitlab.example.com/shop/storefront/-/merge_requests/476|!476> today? The VAT rounding blocks the release :pray:",
+            ),
+        ],
+        "D02" => vec![
+            m(320, 2, "Pipeline on main is green again"),
+            m(300, 0, "Thanks for fixing it :tada:"),
+        ],
+        "C01" => {
+            let mut thread = m(
+                95,
+                3,
+                "Heads up: card payments with a soft decline are retried once since SHOP-150. Anything I missed?",
+            );
+            thread.thread_ts = Some(thread.ts.clone());
+            thread.replies = 2;
+            thread.latest_reply = Some(slack_ts(now - 60.minutes()));
+            vec![
+                m(130, 4, "Who owns the storefront deploy this week?"),
+                m(125, 0, "I do, ping me"),
+                thread,
+                m(
+                    25,
+                    2,
+                    "Reviewing shop/storefront!482 now. Two things in the `InvoiceExporter`:
+```fn rows(&self) -> Vec<Row>```
+should stream, and the header is not localized.",
+                ),
+            ]
+        }
+        "C02" => vec![m(180, 4, "New banner is live on the storefront :rocket:")],
+        "C03" => vec![m(
+            1500,
+            3,
+            "*Release 2026.48* is out: VAT fixes, faster search.",
+        )],
+        _ => vec![],
+    }
+}
+
+/// A thread: its first message, then made-up replies when it has any.
+fn slack_thread(parent: &crate::domain::slack::Message) -> Vec<crate::domain::slack::Message> {
+    let now = Timestamp::now();
+    let thread = parent.thread().to_owned();
+    let reply = |minutes_ago, who, text: &str| {
+        let mut message = slack_message(minutes_ago, who, text, now);
+        message.thread_ts = Some(thread.clone());
+        message
+    };
+    let mut messages = vec![parent.clone()];
+    if parent.is_thread() {
+        messages.push(reply(80, 2, "Do we log the retry? Support will ask."));
+        messages.push(reply(
+            60,
+            3,
+            "Yes, as `payment.retried` with the decline code.",
+        ));
+    }
+    messages
 }
 
 fn user(name: &str) -> GitlabUser {

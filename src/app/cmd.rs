@@ -110,6 +110,26 @@ pub enum Cmd {
         recents: Vec<crate::domain::slack::Target>,
         shares: Vec<crate::domain::slack::Share>,
     },
+    /// Where Slack's conversations stand; `known` are the ids the directory
+    /// has, so ones it lacks are looked up.
+    SlackCounts {
+        known: Vec<String>,
+    },
+    SlackHistory(String),
+    SlackReplies {
+        channel: String,
+        thread: String,
+    },
+    SlackPost {
+        channel: String,
+        thread: Option<String>,
+        text: String,
+    },
+    SlackMark {
+        channel: String,
+        ts: String,
+    },
+    FetchSlackImage(String),
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     PaletteSearch(String),
@@ -1026,6 +1046,149 @@ impl Executor {
                     let result =
                         request.finish(crate::slack::send(&client, &to.target, &text).await);
                     let _ = tx.send(Msg::Slack(SlackEvent::Sent { item, to, result }));
+                });
+            }
+            Cmd::SlackCounts { known } => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!("Slack counts asked for without a Slack client");
+                    let _ = self.tx.send(Msg::Slack(SlackEvent::Counts(Err(
+                        "Slack is not set up".into(),
+                    ))));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    // Polled every half minute, so only failures are logged.
+                    let result = match crate::slack::counts(&client).await {
+                        Ok(counts) => {
+                            // A handful per poll, so a workspace full of
+                            // unknown channels does not hit the rate limit.
+                            const LOOKUPS: usize = 10;
+                            let mut found = Vec::new();
+                            let unknown = counts
+                                .iter()
+                                .map(|(id, _)| id)
+                                .filter(|id| !known.contains(id))
+                                .take(LOOKUPS);
+                            for id in unknown {
+                                match crate::slack::info(&client, id).await {
+                                    Ok(conversation) => found.push(conversation),
+                                    Err(err) => {
+                                        tracing::debug!(%id, %err, "Slack conversation not looked up")
+                                    }
+                                }
+                            }
+                            Ok((counts, found))
+                        }
+                        Err(err) => Err(err.to_string()),
+                    };
+                    let _ = tx.send(Msg::Slack(SlackEvent::Counts(result)));
+                });
+            }
+            Cmd::SlackHistory(channel) => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%channel, "Slack history asked for without a Slack client");
+                    let _ = self.tx.send(Msg::Slack(SlackEvent::History {
+                        channel,
+                        result: Err("Slack is not set up".into()),
+                    }));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let result = crate::slack::history(&client, &channel)
+                        .await
+                        .map_err(|err| err.to_string());
+                    if let Err(error) = &result {
+                        tracing::debug!(%channel, %error, "Slack history not read");
+                    }
+                    let _ = tx.send(Msg::Slack(SlackEvent::History { channel, result }));
+                });
+            }
+            Cmd::SlackReplies { channel, thread } => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%channel, "Slack thread asked for without a Slack client");
+                    let _ = self.tx.send(Msg::Slack(SlackEvent::Replies {
+                        channel,
+                        thread,
+                        result: Err("Slack is not set up".into()),
+                    }));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let result = crate::slack::replies(&client, &channel, &thread)
+                        .await
+                        .map_err(|err| err.to_string());
+                    if let Err(error) = &result {
+                        tracing::debug!(%channel, %thread, %error, "Slack thread not read");
+                    }
+                    let _ = tx.send(Msg::Slack(SlackEvent::Replies {
+                        channel,
+                        thread,
+                        result,
+                    }));
+                });
+            }
+            Cmd::SlackPost {
+                channel,
+                thread,
+                text,
+            } => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%channel, "Slack post without a Slack client");
+                    let _ = self.tx.send(Msg::Slack(SlackEvent::Posted {
+                        channel,
+                        thread,
+                        result: Err("Slack is not set up".into()),
+                    }));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let what = match &thread {
+                        Some(thread) => format!("reply in Slack thread {channel} {thread}"),
+                        None => format!("post to Slack conversation {channel}"),
+                    };
+                    let request = Request::write(what);
+                    let result = request.finish(
+                        crate::slack::post(&client, &channel, thread.as_deref(), &text).await,
+                    );
+                    let _ = tx.send(Msg::Slack(SlackEvent::Posted {
+                        channel,
+                        thread,
+                        result,
+                    }));
+                });
+            }
+            Cmd::SlackMark { channel, ts } => {
+                let Some(client) = self.slack.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = crate::slack::mark(&client, &channel, &ts).await {
+                        tracing::debug!(%channel, %err, "Slack conversation not marked read");
+                    }
+                });
+            }
+            Cmd::FetchSlackImage(url) => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%url, "Slack image asked for without a Slack client");
+                    let _ = self.tx.send(Msg::Slack(SlackEvent::Image {
+                        url,
+                        result: Err("Slack is not set up".into()),
+                    }));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let request = Request::start(format!("Slack image {url}"));
+                    let result = request.finish(
+                        crate::slack::image(&client, &url)
+                            .await
+                            .map(|image| crate::app::state::ImageData(Arc::new(image))),
+                    );
+                    let _ = tx.send(Msg::Slack(SlackEvent::Image { url, result }));
                 });
             }
             Cmd::SaveSlack { recents, shares } => {

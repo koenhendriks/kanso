@@ -15,7 +15,8 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 - Milestone 3, GitLab merge requests: done
 - Milestone 4, search, Jira comments and in-app chat with Claude: done
 - Milestone 5, settings screen, notifications, `kanso doctor`, keyring tokens, configurable keys, ASCII mode and packaging: done
-- Slack, sending tickets and merge requests (S1 in `docs/SLACK.md`): done; the Slack view comes next
+- Slack, sending tickets and merge requests (S1 in `docs/SLACK.md`): done
+- Slack view, reading and answering conversations (S2): done
 
 ## Getting started
 
@@ -140,7 +141,15 @@ While Claude has the keys in the Claude view, or a text field does, `Ctrl+K` is 
 
 Where something was sent shows in its ticket detail and merge request panel ("Slack  #otter-dev, 04 Dec 09:12" with a link to the message).
 
-No Slack app is needed: Kanso uses the session of your own Slack login in the browser, a token (`xoxc-…`) and the `d` cookie. `kanso slack login` (or the last step of the setup) asks for both, checks them and keeps them in the system keyring. To find them, open your workspace in the browser and its developer tools: the token is the `token` form value of any request to `/api/` in the Network tab, the cookie is the value of `d` under Cookies in the Application (Chrome) or Storage (Firefox) tab. They stay valid as long as that browser session: after signing out of Slack there, run `kanso slack login` again. The pair is as good as your password for Slack, so it is only ever sent to slack.com and never logged. People and channels are cached and refreshed once a day. `docs/SLACK.md` has the plan, including the Slack view still to come.
+No Slack app is needed: Kanso uses the session of your own Slack login in the browser, a token (`xoxc-…`) and the `d` cookie. `kanso slack login` (or the last step of the setup) asks for both, checks them and keeps them in the system keyring. To find them, open your workspace in the browser and its developer tools: the token is the `token` form value of any request to `/api/` in the Network tab, the cookie is the value of `d` under Cookies in the Application (Chrome) or Storage (Firefox) tab. They stay valid as long as that browser session: after signing out of Slack there, run `kanso slack login` again. The pair is as good as your password for Slack, so it is only ever sent to slack.com and never logged. People and channels are cached and refreshed once a day. `docs/SLACK.md` has the plan.
+
+### The Slack view
+
+Alt+5 lists your direct messages and channels, each with the latest activity first; what you have not read is bold, with the number of mentions and direct messages beside it. `Enter` opens a conversation beside the list: its latest messages, newest at the bottom, with names, links, code, emoji and images shown as in the rest of Kanso, and how many replies a thread has. Opening a conversation marks it read in Slack too. `j`/`k` move between messages, `Enter` opens the selected message's thread, `Esc` goes back.
+
+`m` writes a message to the conversation, `r` replies in the selected message's thread; `Enter` sends it, as you, `Shift+Enter` starts a new line and `Esc` drops it. While the view is open, the conversation shown is checked for new messages every few seconds and the list every half minute.
+
+A message that names a ticket (`SHOP-142`) or merge request (`storefront!476`, or its link) works like it in the rest of Kanso: `\` opens the ticket, `O` the merge request, `Y` copies the ticket's link, `f` sends it on. `y` copies the message's own link, `o` opens it in Slack, `/` filters the list by name and `c` starts Claude on the conversation or thread (see [Claude Code sessions](#claude-code-sessions)).
 
 ## Colors
 
@@ -152,7 +161,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 | Key | Action |
 |---|---|
-| `Alt+1` to `Alt+5` | switch view: Dashboard / Board / Merge requests / Claude / Settings (shown as tabs in the title bar) |
+| `Alt+1` to `Alt+6` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Settings (shown as tabs in the title bar) |
 | `[` / `]` | the previous / next view, wrapping around |
 | `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
@@ -210,6 +219,7 @@ Pressing `c` on a ticket:
 | a review thread on someone else's | `thread-review.md` | help you answer it |
 | a failed job | `failed-job.md` | find out why it failed and fix it |
 | an item on the Dashboard | as for its ticket or merge request | as above; a finished session opens in the Claude view |
+| a Slack conversation or thread | `slack.md` | help you answer it; when it names a ticket or merge request Kanso knows, Claude works on that one |
 | New chat, atop the Claude view | `chat.md` | nothing: empty by default, Claude waits for your first message |
 
 Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one of the same kind. Each session keeps its own context file, so a review and a fix for a failed job of the same merge request do not mix.
@@ -228,7 +238,7 @@ Alt+4 lists every Claude session Kanso started: the running ones, then the ones 
 
 The Claude tab in the title bar carries a live count, visible from every view: a braille spinner (animated while any session runs) with how many sessions are working, and a green dot with how many have finished a turn and wait for you. A session busy with a background agent or a permission prompt counts as working.
 
-`Enter` (or `c`) opens the session in the view itself, between Kanso's title bar and status bar, with the list of sessions kept beside it as a sidebar and the open one highlighted there. It is the real `claude`, and every key goes to it (including `Shift+Enter` and `Shift+Tab`, carried through with the kitty keyboard protocol) and the mouse wheel scrolls its history, except `Ctrl-]`, which moves to the sidebar, and `Alt+1` to `Alt+5`, which still switch views (the session stays open, and Alt+4 brings it back). In the sidebar, `Enter` opens another session in its place, `Ctrl-]` or `l` goes back to Claude and `Esc` closes the session, leaving the list over the whole view; the session keeps running. An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and opens it here.
+`Enter` (or `c`) opens the session in the view itself, between Kanso's title bar and status bar, with the list of sessions kept beside it as a sidebar and the open one highlighted there. It is the real `claude`, and every key goes to it (including `Shift+Enter` and `Shift+Tab`, carried through with the kitty keyboard protocol) and the mouse wheel scrolls its history, except `Ctrl-]`, which moves to the sidebar, and `Alt+1` to `Alt+6`, which still switch views (the session stays open, and Alt+4 brings it back). In the sidebar, `Enter` opens another session in its place, `Ctrl-]` or `l` goes back to Claude and `Esc` closes the session, leaving the list over the whole view; the session keeps running. An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and opens it here.
 
 The sessions run on Kanso's own tmux server (`tmux -L kanso`), so they keep running when you switch views or quit Kanso, and are there again when it starts; tmux is needed for this, and `kanso doctor` checks it. Sessions started before the Claude view, in a window of your own tmux, are listed too: `Enter` switches your tmux to that window, and once such a session ends it continues in the Claude view.
 
@@ -254,7 +264,7 @@ While Kanso runs, it shows a desktop notification when something happens to your
 
 ## Settings
 
-Alt+5 shows the settings: Jira, GitLab, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+Alt+6 shows the settings: Jira, GitLab, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
 
 Under Repositories, after GitLab, are the checkouts Claude works in (`[[repos]]` in the config), with the GitLab project each one checks out. `Enter` on a repository moves into its settings beside the list: its aliases (other names tickets use for it, such as `rf`), the Jira projects, components and labels whose tickets go to it, whether it is a default, its worktree strategy and the setup commands run in a new worktree. `Enter` types a list (comma-separated, the commands separated by `;`) or flips the others, `x` clears one and `Esc` goes back. While you type Jira projects, components or labels, what Jira has is listed below them, the ones on your board first, and narrowed down as you type: `↑`/`↓` pick one and `Tab` puts it in place of the word you are typing; `Enter` does the same for a word that is not one of them yet, and keeps the list once it is. Components come from the repository's Jira projects, or from the projects on your board when it has none. `Enter` on "Add a repository" types the path of another one (`Tab` completes it) and adds it once it is a git checkout not listed yet; `x` on a repository removes it from the config, after asking, and leaves the checkout itself alone. All of this is written right away, without `s`, and only the key changed is touched. Claude can start in a new repository at once; merge requests from its `origin` show after a restart.
 
