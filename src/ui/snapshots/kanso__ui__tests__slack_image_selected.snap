@@ -1,0 +1,18 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 14)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings              Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"   ▾ Unread              │ ╭ #otter-dev ──────────────────────────────────────────────────────────╮ "
+"     Mila Peters       2 │ │  Mila Peters  14 Nov 22:13                                           │ "
+"                         │ │  Is KAN-1 ready, @Me?                                                │ "
+"   ▸ Favorites           │ │  ↳ 2 replies, last 14 Nov 23:13                                      │ "
+"                         │ │                                                                      │ "
+"   ▾ Channels            │ │  Me  14 Nov 22:18                                                    │ "
+"     #otter-dev          │ │  Deploying api now                                                   │ "
+"                         │ │                                                                      │ "
+"                         │ │  ▸ shot.png  could not load: 404 Not Found                           │ "
+"                         │ │                                                                      │ "
+"                         │ ╰────────────────────────────────────────────── ⏎ full size · esc back ╯ "
+" j/k move  ⏎ thread  r reply  m write  u mark unread  c/C claude  \ ticket  O m synced 14 Nov 22:13 "

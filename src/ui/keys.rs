@@ -316,6 +316,14 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("esc", "back"),
             ("?", "help"),
         ],
+        Focus::Slack(SlackFocus::Image) => &[
+            ("j/k", "next/previous"),
+            ("c/C", "claude"),
+            ("o", "browser"),
+            ("y", "copy link"),
+            ("esc", "back"),
+            ("?", "help"),
+        ],
         Focus::Slack(SlackFocus::Writing) => &[
             ("", "type a message"),
             ("⏎", "send"),

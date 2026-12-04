@@ -563,6 +563,8 @@ pub enum SlackFocus {
     Thread,
     /// The message box under a conversation or thread has the keys.
     Writing,
+    /// An image of the conversation or thread over the view.
+    Image,
 }
 
 /// The Slack view: the conversations, and one of them (or a thread in it)
@@ -620,25 +622,57 @@ pub enum SlackPane {
         /// The `ts` of the thread's first message.
         thread: String,
         reading: Reading,
-        /// The message selected in the conversation, to return to.
-        from: Option<String>,
+        /// Where the cursor was in the conversation, to return to.
+        from: Option<Spot>,
+    },
+    /// One of the images of the conversation or thread `back`, full size.
+    Image {
+        back: Box<SlackPane>,
+        /// Into `slack_view::images`, the images of `back` in order.
+        index: usize,
     },
 }
 
 /// Where in a conversation or thread the keys are.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
-    /// The selected message's `ts`; `None` follows the newest.
-    pub selected: Option<String>,
+    /// `None` follows the newest message.
+    pub selected: Option<Spot>,
     /// A message being written under it.
     pub writing: Option<TextArea>,
 }
 
+/// A message, or one of its images, as the cursor stops on both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spot {
+    pub ts: String,
+    /// Its place among the message's images.
+    pub image: Option<usize>,
+}
+
+impl Spot {
+    pub fn message(ts: &str) -> Self {
+        Self {
+            ts: ts.to_owned(),
+            image: None,
+        }
+    }
+}
+
 impl SlackPane {
+    /// The conversation or thread under a full-size image; itself otherwise.
+    pub fn base(&self) -> &SlackPane {
+        match self {
+            Self::Image { back, .. } => back.base(),
+            pane => pane,
+        }
+    }
+
     pub fn reading(&self) -> Option<&Reading> {
         match self {
             Self::List => None,
             Self::Conversation { reading, .. } | Self::Thread { reading, .. } => Some(reading),
+            Self::Image { back, .. } => back.reading(),
         }
     }
 
@@ -646,6 +680,7 @@ impl SlackPane {
         match self {
             Self::List => None,
             Self::Conversation { reading, .. } | Self::Thread { reading, .. } => Some(reading),
+            Self::Image { back, .. } => back.reading_mut(),
         }
     }
 
@@ -655,6 +690,7 @@ impl SlackPane {
             Self::List => None,
             Self::Conversation { id, .. } => Some((id, None)),
             Self::Thread { id, thread, .. } => Some((id, Some(thread))),
+            Self::Image { back, .. } => back.open(),
         }
     }
 }
@@ -1952,6 +1988,7 @@ impl State {
             }),
             (View::Slack, _) => Focus::Slack(match &self.slack_view.pane {
                 SlackPane::List => SlackFocus::List,
+                SlackPane::Image { .. } => SlackFocus::Image,
                 pane if pane.reading().is_some_and(|r| r.writing.is_some()) => SlackFocus::Writing,
                 SlackPane::Conversation { .. } => SlackFocus::Conversation,
                 SlackPane::Thread { .. } => SlackFocus::Thread,

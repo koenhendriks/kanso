@@ -407,7 +407,7 @@ mod tests {
         state.slack_view.pane = SlackPane::Conversation {
             id: "C1".into(),
             reading: Reading {
-                selected: Some("1700000000.000100".into()),
+                selected: Some(crate::app::state::Spot::message("1700000000.000100")),
                 writing: None,
             },
         };
@@ -421,6 +421,37 @@ mod tests {
             },
         };
         assert_snapshot!("slack_writing", render(&state, 100, 14));
+
+        // An image is a stop of its own and opens over the view.
+        let url = "https://files.slack.com/shot.png";
+        let on = state.slack.on_mut().unwrap();
+        on.images
+            .insert(url.into(), Loadable::Failed("404 Not Found".into()));
+        if let Some(Loadable::Ready(messages)) = on.history.get_mut("C1") {
+            messages[1].files.push(crate::domain::slack::File {
+                name: "shot.png".into(),
+                url: Some(url.into()),
+                image: true,
+                permalink: None,
+            });
+        }
+        let conversation = SlackPane::Conversation {
+            id: "C1".into(),
+            reading: Reading {
+                selected: Some(crate::app::state::Spot {
+                    ts: "1700000300.000000".into(),
+                    image: Some(0),
+                }),
+                writing: None,
+            },
+        };
+        state.slack_view.pane = conversation.clone();
+        assert_snapshot!("slack_image_selected", render(&state, 100, 14));
+        state.slack_view.pane = SlackPane::Image {
+            back: Box::new(conversation),
+            index: 0,
+        };
+        assert_snapshot!("slack_image_full_size", render(&state, 100, 10));
     }
 
     #[test]

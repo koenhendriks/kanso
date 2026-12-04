@@ -4,10 +4,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
-use super::{SPINNER, images, mr, sections, theme, thread};
-use crate::app::state::{
-    DetailState, ItemView, Loadable, MERGED_PAGE, MrPane, PanelSection, State,
-};
+use super::{SPINNER, mr, sections, theme, thread};
+use crate::app::state::{DetailState, ItemView, MERGED_PAGE, MrPane, PanelSection, State};
 use crate::domain::mr::{FailedJob, ReviewThread};
 use crate::domain::{MergeRequest, MrState};
 
@@ -448,48 +446,12 @@ pub fn render_image(frame: &mut Frame, area: Rect, state: &State, index: usize) 
     let Some(image) = images_list.get(index) else {
         return;
     };
-    let count = images_list.len();
-    let position = if count > 1 {
-        format!(" {}/{count}", index + 1)
-    } else {
-        String::new()
-    };
-    let hints = if count > 1 {
-        " j/k next/previous · esc back "
-    } else {
-        " esc back "
-    };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::accent()))
-        .title(Line::styled(
-            format!(" {}{position} ", image.label()),
-            theme::bold(),
-        ))
-        .title_bottom(Line::styled(hints, theme::muted()).right_aligned());
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    let message = match state.gitlab.images.get(&image.src) {
-        Some(Loadable::Ready(data)) if images::enabled() => {
-            images::render_full(frame, inner, &image.src, &data.0);
-            return;
-        }
-        Some(Loadable::Ready(data)) => {
-            format!("{}x{} pixels", data.0.width(), data.0.height())
-        }
-        Some(Loadable::Failed(error)) => format!("Could not load the image: {error}"),
-        None | Some(Loadable::Loading) => format!(
-            "{} Loading the image",
-            SPINNER[state.spinner % SPINNER.len()]
-        ),
-    };
-    frame.render_widget(
-        Paragraph::new(Line::styled(message, theme::muted())).alignment(Alignment::Center),
-        Rect {
-            y: inner.y + inner.height / 2,
-            height: 1.min(inner.height),
-            ..inner
-        },
+    thread::render_full_image(
+        frame,
+        area,
+        (&image.label(), &image.src),
+        (index, images_list.len()),
+        (&state.gitlab.images, state.spinner),
     );
 }
 

@@ -10,7 +10,8 @@ use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
 use crate::app::slack_view::{self, GroupChoice, ListRow};
 use crate::app::state::{
-    GroupPicker, ImageData, Loadable, Slack, SlackFocus, SlackKey, SlackPane, SlackSection, State,
+    GroupPicker, ImageData, Loadable, Slack, SlackFocus, SlackKey, SlackPane, SlackSection, Spot,
+    State,
 };
 use crate::domain::slack::{Message, time_of};
 
@@ -56,6 +57,20 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             );
         }
         _ => {}
+    }
+    // Full size over the whole view, as a merge request's images are.
+    if let SlackPane::Image { index, .. } = &state.slack_view.pane {
+        let images = slack_view::images(state);
+        if let Some((_, file)) = images.get(*index) {
+            thread::render_full_image(
+                frame,
+                area,
+                (&file.name, file.url.as_deref().unwrap_or_default()),
+                (*index, images.len()),
+                (&on.images, state.spinner),
+            );
+        }
+        return;
     }
     let width = (area.width / 4).clamp(24, 36).min(area.width / 2);
     let [list, rule, pane] = Layout::horizontal([
@@ -229,10 +244,16 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
         state.focus(),
         crate::app::state::Focus::Slack(SlackFocus::Conversation | SlackFocus::Thread)
     );
+    let on_image = pane
+        .reading()
+        .and_then(|r| r.selected.as_ref())
+        .is_some_and(|spot| spot.image.is_some());
     let footer = match pane {
+        _ if on_image && focused => " ⏎ full size · esc back ",
         SlackPane::List => " ⏎ open · m write ",
         SlackPane::Conversation { .. } => " ⏎ thread · r reply · m write · esc back ",
         SlackPane::Thread { .. } => " r reply · esc back ",
+        SlackPane::Image { .. } => "",
     };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -252,9 +273,7 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
     };
     match loaded {
         Some(Loadable::Ready(messages)) => {
-            let selected = pane
-                .reading()
-                .and_then(|reading| reading.selected.as_deref());
+            let selected = pane.reading().and_then(|reading| reading.selected.as_ref());
             render_messages(
                 frame,
                 inner,
@@ -311,7 +330,7 @@ fn render_messages(
     area: Rect,
     state: &State,
     messages: &[Message],
-    (selected, focused): (Option<&str>, bool),
+    (selected, focused): (Option<&Spot>, bool),
     threads: bool,
     images: (&HashMap<String, Loadable<ImageData>>, usize),
 ) {
@@ -322,14 +341,18 @@ fn render_messages(
     let directory = state.slack.on().and_then(|on| on.directory());
     let names = slack_view::name_of(directory);
     let picked = selected
-        .and_then(|ts| messages.iter().position(|m| m.ts == ts))
+        .and_then(|spot| messages.iter().position(|m| m.ts == spot.ts))
         .unwrap_or(messages.len() - 1);
+    // On one of the picked message's images rather than the message.
+    let picked_image = selected.and_then(|spot| spot.image);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut placed = Vec::new();
     let mut range = 0..0;
+    let mut image_rows = None;
     for (index, message) in messages.iter().enumerate() {
         let start = lines.len();
-        let is_picked = focused && index == picked;
+        let mut image = 0;
+        let is_picked = focused && index == picked && picked_image.is_none();
         let mut head = vec![
             Span::styled(
                 if is_picked { "▸ " } else { "  " },
@@ -362,7 +385,15 @@ fn render_messages(
                 indent: "  ",
             },
             images,
-            |_, _| false,
+            |at, rows| {
+                let this = image;
+                image += 1;
+                let on_it = focused && index == picked && picked_image == Some(this);
+                if on_it {
+                    image_rows = Some(at..at + rows + 1);
+                }
+                on_it
+            },
             &mut lines,
             &mut placed,
         );
@@ -384,7 +415,7 @@ fn render_messages(
             ));
         }
         if index == picked {
-            range = start..lines.len();
+            range = image_rows.take().unwrap_or(start..lines.len());
         }
         lines.push(Line::default());
     }

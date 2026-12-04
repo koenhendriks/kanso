@@ -209,6 +209,56 @@ pub fn render(
     draw_images(frame, inner, &placed, &rows_above, scroll);
 }
 
+/// An image over the whole view, `index` of `count` that `j`/`k` step
+/// through: the merge request description's, a Slack conversation's.
+pub(super) fn render_full_image(
+    frame: &mut Frame,
+    area: Rect,
+    (label, src): (&str, &str),
+    (index, count): (usize, usize),
+    (images, spinner): (&HashMap<String, Loadable<ImageData>>, usize),
+) {
+    let position = if count > 1 {
+        format!(" {}/{count}", index + 1)
+    } else {
+        String::new()
+    };
+    let hints = if count > 1 {
+        " j/k next/previous · esc back "
+    } else {
+        " esc back "
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::current().accent))
+        .title(Line::styled(format!(" {label}{position} "), theme::bold()))
+        .title_bottom(Line::styled(hints, theme::muted()).right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let message = match images.get(src) {
+        Some(Loadable::Ready(data)) if super::images::enabled() => {
+            super::images::render_full(frame, inner, src, &data.0);
+            return;
+        }
+        Some(Loadable::Ready(data)) => {
+            format!("{}x{} pixels", data.0.width(), data.0.height())
+        }
+        Some(Loadable::Failed(error)) => format!("Could not load the image: {error}"),
+        None | Some(Loadable::Loading) => {
+            format!("{} Loading the image", SPINNER[spinner % SPINNER.len()])
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(Line::styled(message, theme::muted()))
+            .alignment(ratatui::layout::Alignment::Center),
+        Rect {
+            y: inner.y + inner.height / 2,
+            height: 1.min(inner.height),
+            ..inner
+        },
+    );
+}
+
 /// The caption row above an image: its name and how fetching it went, with a
 /// cursor marker and the key to open it full size when it is selected. `indent`
 /// aligns it with the body it sits in.

@@ -10,7 +10,7 @@ use super::keymap::Action;
 use super::msg::SlackEvent;
 use super::state::{
     Focus, GroupPicker, Loadable, Modal, Notice, Reading, SlackFocus, SlackKey, SlackOn, SlackPane,
-    SlackSection, State, TextField, View,
+    SlackSection, Spot, State, TextField, View,
 };
 use super::textarea::TextArea;
 use crate::claude::prompt::PromptKind;
@@ -210,11 +210,33 @@ pub fn author(directory: Option<&Directory>, author: &Author) -> String {
 /// The messages of the open conversation or thread.
 pub fn messages(state: &State) -> Option<&Loadable<Vec<Message>>> {
     let on = state.slack.on()?;
-    match &state.slack_view.pane {
-        SlackPane::List => None,
+    match state.slack_view.pane.base() {
+        SlackPane::List | SlackPane::Image { .. } => None,
         SlackPane::Conversation { id, .. } => on.history.get(id),
         SlackPane::Thread { id, thread, .. } => on.threads.get(&(id.clone(), thread.clone())),
     }
+}
+
+/// Every image of the open conversation or thread, oldest first, with the
+/// spot of each: what `j`/`k` step through full size.
+pub fn images(state: &State) -> Vec<(Spot, &crate::domain::slack::File)> {
+    let Some(Loadable::Ready(messages)) = messages(state) else {
+        return vec![];
+    };
+    messages
+        .iter()
+        .flat_map(|m| {
+            m.images().enumerate().map(|(index, file)| {
+                (
+                    Spot {
+                        ts: m.ts.clone(),
+                        image: Some(index),
+                    },
+                    file,
+                )
+            })
+        })
+        .collect()
 }
 
 /// The message the keys are on: the selected one, else the newest.
@@ -224,7 +246,10 @@ pub fn selected(state: &State) -> Option<&Message> {
     };
     let reading = state.slack_view.pane.reading()?;
     match &reading.selected {
-        Some(ts) => messages.iter().find(|m| m.ts == *ts).or(messages.last()),
+        Some(spot) => messages
+            .iter()
+            .find(|m| m.ts == spot.ts)
+            .or(messages.last()),
         None => messages.last(),
     }
 }
@@ -447,6 +472,8 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         (SlackPane::List, Action::Ungroup) => ungroup(state),
         (_, Action::MarkUnread) => mark_unread(state),
         (SlackPane::List, _) => vec![],
+        (SlackPane::Image { .. }, _) => image_step(state, action),
+        (_, Action::Open | Action::Right) if on_image(state) => open_image(state),
         (_, Action::Down | Action::Up | Action::Top | Action::Bottom)
         | (_, Action::HalfPageDown | Action::HalfPageUp) => {
             move_in_messages(state, action);
@@ -492,21 +519,31 @@ fn move_in_list(state: &mut State, action: Action) {
     state.slack_view.selected = Some(ids[to].clone());
 }
 
+/// Steps through the messages and, like the rows of a merge request's
+/// description, the images in them.
 fn move_in_messages(state: &mut State, action: Action) {
     let Some(Loadable::Ready(messages)) = messages(state) else {
         return;
     };
-    let stamps: Vec<String> = messages.iter().map(|m| m.ts.clone()).collect();
-    let Some(last) = stamps.len().checked_sub(1) else {
+    let spots: Vec<Spot> = messages
+        .iter()
+        .flat_map(|m| {
+            std::iter::once(Spot::message(&m.ts)).chain((0..m.images().count()).map(|index| Spot {
+                ts: m.ts.clone(),
+                image: Some(index),
+            }))
+        })
+        .collect();
+    let Some(newest) = messages.last().map(|m| Spot::message(&m.ts)) else {
         return;
     };
+    let last = spots.len() - 1;
     let Some(reading) = state.slack_view.pane.reading_mut() else {
         return;
     };
-    let at = reading
-        .selected
-        .as_ref()
-        .and_then(|ts| stamps.iter().position(|s| s == ts))
+    let at = spots
+        .iter()
+        .position(|spot| *spot == *reading.selected.as_ref().unwrap_or(&newest))
         .unwrap_or(last);
     let to = match action {
         Action::Top => 0,
@@ -517,8 +554,69 @@ fn move_in_messages(state: &mut State, action: Action) {
         Action::HalfPageUp => at.saturating_sub(5),
         _ => at,
     };
-    // The newest selected follows new messages as they come.
-    reading.selected = (to != last).then(|| stamps[to].clone());
+    // The newest message selected follows new messages as they come.
+    reading.selected = (spots[to] != newest).then(|| spots[to].clone());
+}
+
+/// `⏎` on an image: it full size over the view.
+fn open_image(state: &mut State) -> Vec<Cmd> {
+    let Some(spot) = state
+        .slack_view
+        .pane
+        .reading()
+        .and_then(|r| r.selected.clone())
+    else {
+        return vec![];
+    };
+    let Some(index) = images(state).iter().position(|(s, _)| *s == spot) else {
+        return vec![];
+    };
+    let back = std::mem::take(&mut state.slack_view.pane);
+    state.slack_view.pane = SlackPane::Image {
+        back: Box::new(back),
+        index,
+    };
+    fetch_shown_image(state)
+}
+
+/// The full-size image: `j`/`k` step through the others, anything that
+/// means back returns to it in the conversation.
+fn image_step(state: &mut State, action: Action) -> Vec<Cmd> {
+    let count = images(state).len();
+    let SlackPane::Image { index, .. } = &mut state.slack_view.pane else {
+        return vec![];
+    };
+    match action {
+        Action::Down | Action::Right => *index = (*index + 1).min(count.saturating_sub(1)),
+        Action::Up => *index = index.saturating_sub(1),
+        Action::Left | Action::Back | Action::Open | Action::Quit => {
+            back(state);
+            return vec![];
+        }
+        _ => {}
+    }
+    fetch_shown_image(state)
+}
+
+/// Older messages' images are fetched only once looked at.
+fn fetch_shown_image(state: &mut State) -> Vec<Cmd> {
+    let SlackPane::Image { index, .. } = &state.slack_view.pane else {
+        return vec![];
+    };
+    let Some(url) = images(state)
+        .get(*index)
+        .and_then(|(_, file)| file.url.clone())
+    else {
+        return vec![];
+    };
+    let Some(on) = state.slack.on_mut() else {
+        return vec![];
+    };
+    if on.images.contains_key(&url) {
+        return vec![];
+    }
+    on.images.insert(url.clone(), Loadable::Loading);
+    vec![Cmd::FetchSlackImage(url)]
 }
 
 /// A conversation opens; a section's title folds or unfolds it.
@@ -539,7 +637,8 @@ fn mark_unread(state: &mut State) -> Vec<Cmd> {
     let Some(on) = state.slack.on() else {
         return vec![];
     };
-    let (channel, thread, ts) = match &state.slack_view.pane {
+    let (channel, thread, ts) = match state.slack_view.pane.base() {
+        SlackPane::Image { .. } => return vec![],
         SlackPane::List => {
             let Some(id) = state.slack_view.conversation() else {
                 state.notice = Some(Notice::info("Select a conversation to mark unread"));
@@ -847,8 +946,27 @@ fn start_writing(state: &mut State) {
     }
 }
 
+fn on_image(state: &State) -> bool {
+    state
+        .slack_view
+        .pane
+        .reading()
+        .and_then(|r| r.selected.as_ref())
+        .is_some_and(|spot| spot.image.is_some())
+}
+
 fn back(state: &mut State) {
+    let image = match &state.slack_view.pane {
+        SlackPane::Image { index, .. } => images(state).get(*index).map(|(spot, _)| spot.clone()),
+        _ => None,
+    };
     state.slack_view.pane = match std::mem::take(&mut state.slack_view.pane) {
+        SlackPane::Image { mut back, .. } => {
+            if let (Some(spot), Some(reading)) = (image, back.reading_mut()) {
+                reading.selected = Some(spot);
+            }
+            *back
+        }
         SlackPane::Thread { id, from, .. } => SlackPane::Conversation {
             id,
             reading: Reading {
@@ -1168,7 +1286,8 @@ pub fn event(state: &mut State, event: SlackEvent) -> Vec<Cmd> {
 pub fn task(state: &State) -> Result<Task, String> {
     let on = state.slack.on().ok_or("Slack is not set up")?;
     let directory = on.directory();
-    let (id, messages): (String, Vec<&Message>) = match &state.slack_view.pane {
+    let (id, messages): (String, Vec<&Message>) = match state.slack_view.pane.base() {
+        SlackPane::Image { .. } => return Err("No conversation open".to_owned()),
         SlackPane::List => {
             let id = state
                 .slack_view

@@ -485,6 +485,11 @@ impl Message {
         self.thread_ts.as_deref().unwrap_or(&self.ts)
     }
 
+    /// The images [`Message::markdown`] shows, in its order.
+    pub fn images(&self) -> impl Iterator<Item = &File> {
+        self.files.iter().filter(|f| f.image && f.url.is_some())
+    }
+
     /// The text as Markdown, its files after it: images inline, the rest
     /// as links.
     pub fn markdown(&self, name_of: &dyn Fn(&str) -> Option<String>) -> String {

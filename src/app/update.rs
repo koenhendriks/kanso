@@ -20,7 +20,7 @@ use super::slack_view;
 use super::state::{
     ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
     Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem,
-    Selection, SettingsFocus, SlackFocus, State, TextField, TicketPane, TicketRow, View,
+    Selection, SettingsFocus, SlackFocus, SlackPane, State, TextField, TicketPane, TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -721,7 +721,8 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if state.view == View::Slack {
         return match action {
-            Action::Quit => {
+            // On a full-size image `q` goes back, as in the merge request view.
+            Action::Quit if !matches!(state.slack_view.pane, SlackPane::Image { .. }) => {
                 state.quit = true;
                 vec![]
             }
@@ -5477,6 +5478,87 @@ mod tests {
             "{cmds:?}"
         );
         assert!(matches!(state.slack_view.pane, SlackPane::Thread { .. }));
+    }
+
+    #[test]
+    fn slack_images_are_stops_of_their_own_and_open_full_size() {
+        use crate::app::state::{SlackPane, Spot};
+        use crate::domain::slack::{Author, File, Message};
+
+        let mut state = kan_board();
+        state.slack = slack_on();
+        update(&mut state, alt('5'));
+        update(&mut state, press(KeyCode::Enter));
+        let message = |ts: &str, files: Vec<File>| Message {
+            ts: ts.into(),
+            author: Author::User("U1".into()),
+            text: "Look".into(),
+            thread_ts: None,
+            replies: 0,
+            latest_reply: None,
+            files,
+            edited: false,
+        };
+        let shot = File {
+            name: "shot.png".into(),
+            url: Some("https://files.slack.com/shot.png".into()),
+            image: true,
+            permalink: None,
+        };
+        update(
+            &mut state,
+            Msg::Slack(super::super::msg::SlackEvent::History {
+                channel: "C1".into(),
+                result: Ok(vec![
+                    message("1.000001", vec![shot]),
+                    message("2.000001", vec![]),
+                ]),
+            }),
+        );
+        let spot = |state: &State| {
+            state
+                .slack_view
+                .pane
+                .reading()
+                .and_then(|r| r.selected.clone())
+        };
+
+        update(&mut state, key('k'));
+        let image = Spot {
+            ts: "1.000001".into(),
+            image: Some(0),
+        };
+        assert_eq!(
+            spot(&state),
+            Some(image.clone()),
+            "the image before the newest message"
+        );
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(
+            state.slack_view.pane,
+            SlackPane::Image { index: 0, .. }
+        ));
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Image));
+        assert!(
+            cmds.is_empty() || matches!(cmds.as_slice(), [Cmd::FetchSlackImage(_)]),
+            "{cmds:?}"
+        );
+
+        update(&mut state, key('q'));
+        assert!(!state.quit, "q goes back from an image");
+        assert!(matches!(
+            state.slack_view.pane,
+            SlackPane::Conversation { .. }
+        ));
+        assert_eq!(spot(&state), Some(image), "back on the image");
+
+        update(&mut state, key('k'));
+        assert_eq!(spot(&state), Some(Spot::message("1.000001")));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackReplies { .. }]),
+            "a message opens its thread"
+        );
     }
 
     #[test]

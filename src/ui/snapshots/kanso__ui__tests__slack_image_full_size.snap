@@ -1,0 +1,14 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 100, 10)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings              Me "
+"────────────────────────────────────────────────────────────────────────────────────────────────────"
+"╭ shot.png ────────────────────────────────────────────────────────────────────────────────────────╮"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"│                              Could not load the image: 404 Not Found                             │"
+"│                                                                                                  │"
+"│                                                                                                  │"
+"╰──────────────────────────────────────────────────────────────────────────────────────── esc back ╯"
+" j/k next/previous  c/C claude  o browser  y copy link  esc back  ? help        synced 14 Nov 22:13 "

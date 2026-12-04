@@ -389,6 +389,18 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
                 result: Ok(ts),
             }))
         }
+        // A made-up picture: a gradient in the demo's own colors.
+        Cmd::FetchSlackImage(url) => {
+            let picture = image::RgbImage::from_fn(480, 270, |x, y| {
+                image::Rgb([(40 + x / 4) as u8, (60 + y / 3) as u8, 160])
+            });
+            Some(Msg::Slack(crate::app::msg::SlackEvent::Image {
+                url,
+                result: Ok(crate::app::state::ImageData(std::sync::Arc::new(
+                    image::DynamicImage::ImageRgb8(picture),
+                ))),
+            }))
+        }
         Cmd::SlackCounts { .. } => {
             let activity = state
                 .slack
@@ -1003,6 +1015,16 @@ fn slack_history(channel: &str, now: Timestamp) -> Vec<crate::domain::slack::Mes
             thread.latest_reply = Some(slack_ts(now - 60.minutes()));
             vec![
                 m(130, 4, "Who owns the storefront deploy this week?"),
+                {
+                    let mut shot = m(128, 4, "The new checkout, before it goes out:");
+                    shot.files = vec![crate::domain::slack::File {
+                        name: "checkout.png".into(),
+                        url: Some("https://files.slack.com/demo/checkout.png".into()),
+                        image: true,
+                        permalink: None,
+                    }];
+                    shot
+                },
                 m(125, 0, "I do, ping me"),
                 thread,
                 m(
