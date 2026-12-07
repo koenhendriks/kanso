@@ -13,7 +13,7 @@ use crate::app::state::{
     GroupPicker, ImageData, Loadable, Slack, SlackFocus, SlackKey, SlackPane, SlackSection, Spot,
     State,
 };
-use crate::domain::slack::{Message, time_of};
+use crate::domain::slack::{Message, time_of, ts_after};
 
 /// The most rows the message box grows to.
 const WRITING_ROWS: u16 = 8;
@@ -281,7 +281,10 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
                 state,
                 messages,
                 (selected, focused || writing.is_some()),
-                thread.is_none(),
+                (
+                    thread.is_none(),
+                    pane.reading().and_then(|r| r.new_from.as_deref()),
+                ),
                 (&on.images, state.spinner),
             );
         }
@@ -332,7 +335,7 @@ fn render_messages(
     state: &State,
     messages: &[Message],
     (selected, focused): (Option<&Spot>, bool),
-    threads: bool,
+    (threads, new_from): (bool, Option<&str>),
     images: (&HashMap<String, Loadable<ImageData>>, usize),
 ) {
     if messages.is_empty() {
@@ -350,7 +353,21 @@ fn render_messages(
     let mut placed = Vec::new();
     let mut range = 0..0;
     let mut image_rows = None;
+    let today = thread::day_of(jiff::Timestamp::now());
+    let first_new = new_from.and_then(|read| messages.iter().position(|m| ts_after(&m.ts, read)));
+    let mut last_day = None;
     for (index, message) in messages.iter().enumerate() {
+        let day = time_of(&message.ts).map(thread::day_of);
+        let new_day = (day.is_some() && day != last_day).then_some(day).flatten();
+        last_day = day.or(last_day);
+        let new = first_new == Some(index);
+        if new_day.is_some() || new {
+            lines.push(separator(
+                area.width,
+                new_day.map(|day| thread::format_day(day, today)),
+                new,
+            ));
+        }
         let start = lines.len();
         let mut image = 0;
         let is_picked = focused && index == picked && picked_image.is_none();
@@ -370,7 +387,7 @@ fn render_messages(
         ];
         if let Some(at) = time_of(&message.ts) {
             head.push(Span::styled(
-                format!("  {}", thread::format_time(at)),
+                format!("  {}", thread::format_clock(at)),
                 theme::muted(),
             ));
         }
@@ -435,6 +452,36 @@ fn render_messages(
         area,
     );
     thread::draw_images(frame, area, &placed, &rows_above, scroll);
+}
+
+/// A rule across the messages with the day centered on it, `New` at its
+/// end where the unread messages start, or both, as Slack draws them.
+fn separator(width: u16, day: Option<String>, new: bool) -> Line<'static> {
+    let width = usize::from(width);
+    let new_label = if new { " New" } else { "" };
+    let rule = |n: usize| "─".repeat(n);
+    let line_style = if new && day.is_none() {
+        Style::new().fg(theme::error())
+    } else {
+        theme::muted()
+    };
+    let mut spans = Vec::new();
+    let room = width.saturating_sub(new_label.len());
+    match day {
+        Some(day) => {
+            let label = format!(" {day} ");
+            let left = room.saturating_sub(label.chars().count()) / 2;
+            let right = room.saturating_sub(left + label.chars().count());
+            spans.push(Span::styled(rule(left), line_style));
+            spans.push(Span::styled(label, theme::bold()));
+            spans.push(Span::styled(rule(right), line_style));
+        }
+        None => spans.push(Span::styled(rule(room), line_style)),
+    }
+    if new {
+        spans.push(Span::styled(new_label, theme::bold().fg(theme::error())));
+    }
+    Line::from(spans)
 }
 
 /// `a`: the groups to put the conversation in, a new one by what is typed.

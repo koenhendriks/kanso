@@ -409,6 +409,7 @@ mod tests {
             reading: Reading {
                 selected: Some(crate::app::state::Spot::message("1700000000.000100")),
                 writing: None,
+                new_from: Some("1700000000.000100".into()),
             },
         };
         assert_snapshot!("slack_conversation", render(&state, 100, 14));
@@ -418,6 +419,7 @@ mod tests {
             reading: Reading {
                 selected: None,
                 writing: Some(TextArea::new("On it")),
+                new_from: None,
             },
         };
         assert_snapshot!("slack_writing", render(&state, 100, 14));
@@ -443,6 +445,7 @@ mod tests {
                     image: Some(0),
                 }),
                 writing: None,
+                new_from: None,
             },
         };
         state.slack_view.pane = conversation.clone();

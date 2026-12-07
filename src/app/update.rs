@@ -5505,6 +5505,21 @@ mod tests {
         let cmds = update(&mut state, slack_history("C1"));
         assert!(matches!(cmds.as_slice(), [Cmd::SlackMark { .. }]));
         assert_eq!(first(&state), SlackSection::Recent, "read: under Recent");
+        let new_from = |state: &State| {
+            state
+                .slack_view
+                .pane
+                .reading()
+                .and_then(|r| r.new_from.clone())
+        };
+        assert_eq!(
+            new_from(&state).as_deref(),
+            Some("1600000000.000000"),
+            "the New line stays where it was before reading"
+        );
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(new_from(&state).as_deref(), Some("1600000000.000000"));
 
         let cmds = update(&mut state, key('u'));
         assert!(

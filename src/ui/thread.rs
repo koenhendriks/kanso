@@ -1,8 +1,8 @@
 //! Review threads shown as conversations, with Markdown bodies. Shared by
 //! the Merge requests view and the ticket detail.
 
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use ratatui::Frame;
 use std::collections::HashMap;
 
@@ -684,13 +684,50 @@ pub fn scroll_to(lines: &[Line], picked: std::ops::Range<usize>, area: Rect) -> 
     bottom.saturating_sub(area.height).min(above)
 }
 
-pub fn format_time(at: Timestamp) -> String {
+fn local(at: Timestamp) -> ZonedDateTime {
     let tz = if cfg!(test) {
         TimeZone::UTC
     } else {
         TimeZone::system()
     };
-    at.to_zoned_datetime(tz).strftime("%d %b %H:%M").to_string()
+    at.to_zoned_datetime(tz)
+}
+
+pub fn format_time(at: Timestamp) -> String {
+    local(at).strftime("%d %b %H:%M").to_string()
+}
+
+pub fn format_clock(at: Timestamp) -> String {
+    local(at).strftime("%H:%M").to_string()
+}
+
+pub fn day_of(at: Timestamp) -> jiff::civil::Date {
+    local(at).date()
+}
+
+/// `Today`, `Yesterday`, or `Saturday, December 5th`, with the year when
+/// it is not this one.
+pub fn format_day(day: jiff::civil::Date, today: jiff::civil::Date) -> String {
+    if day == today {
+        return "Today".to_owned();
+    }
+    if today.yesterday().is_ok_and(|y| y == day) {
+        return "Yesterday".to_owned();
+    }
+    let n = day.day();
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    let date = day.strftime("%A, %B ").to_string();
+    if day.year() == today.year() {
+        format!("{date}{n}{suffix}")
+    } else {
+        format!("{date}{n}{suffix}, {}", day.year())
+    }
 }
 
 #[cfg(test)]
@@ -702,6 +739,31 @@ mod tests {
             .iter()
             .map(|l| line_text(l).trim_end().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn days_read_as_today_yesterday_or_the_date() {
+        use jiff::civil::date;
+        let today = date(2026, 12, 7);
+        assert_eq!(format_day(today, today), "Today");
+        assert_eq!(format_day(date(2026, 12, 6), today), "Yesterday");
+        assert_eq!(
+            format_day(date(2026, 12, 5), today),
+            "Saturday, December 5th"
+        );
+        assert_eq!(format_day(date(2026, 11, 1), today), "Sunday, November 1st");
+        assert_eq!(
+            format_day(date(2026, 11, 22), today),
+            "Sunday, November 22nd"
+        );
+        assert_eq!(
+            format_day(date(2026, 11, 13), today),
+            "Friday, November 13th"
+        );
+        assert_eq!(
+            format_day(date(2025, 12, 23), today),
+            "Tuesday, December 23rd, 2025"
+        );
     }
 
     #[test]

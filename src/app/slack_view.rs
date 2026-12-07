@@ -934,9 +934,17 @@ fn fold(state: &mut State, section: SlackSection) -> Vec<Cmd> {
 pub fn open_conversation(state: &mut State, id: String) -> Vec<Cmd> {
     state.view = View::Slack;
     state.slack_view.selected = Some(SlackKey::Conversation(id.clone()));
+    let new_from = state
+        .slack
+        .on()
+        .and_then(|on| on.activity.get(&id))
+        .and_then(|a| a.last_read.clone());
     state.slack_view.pane = SlackPane::Conversation {
         id,
-        reading: Reading::default(),
+        reading: Reading {
+            new_from,
+            ..Reading::default()
+        },
     };
     let mut cmds = refresh_open(state);
     cmds.extend(mark_read(state));
@@ -955,7 +963,10 @@ fn open_thread(state: &mut State, write: bool) -> Vec<Cmd> {
         id: id.clone(),
         thread: message.thread().to_owned(),
         reading: Reading::default(),
-        from: reading.selected.clone(),
+        from: Reading {
+            writing: None,
+            ..reading.clone()
+        },
     };
     if write {
         start_writing(state);
@@ -994,13 +1005,7 @@ fn back(state: &mut State) {
             }
             *back
         }
-        SlackPane::Thread { id, from, .. } => SlackPane::Conversation {
-            id,
-            reading: Reading {
-                selected: from,
-                writing: None,
-            },
-        },
+        SlackPane::Thread { id, from, .. } => SlackPane::Conversation { id, reading: from },
         SlackPane::Conversation { .. } | SlackPane::List => SlackPane::List,
     };
 }

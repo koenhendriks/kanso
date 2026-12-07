@@ -625,8 +625,8 @@ pub enum SlackPane {
         /// The `ts` of the thread's first message.
         thread: String,
         reading: Reading,
-        /// Where the cursor was in the conversation, to return to.
-        from: Option<Spot>,
+        /// The conversation's cursor and New line, to return to.
+        from: Reading,
     },
     /// One of the images of the conversation or thread `back`, full size.
     Image {
@@ -643,6 +643,9 @@ pub struct Reading {
     pub selected: Option<Spot>,
     /// A message being written under it.
     pub writing: Option<TextArea>,
+    /// What was read up to when the conversation was opened, for the New
+    /// line: opening it marks everything read straight away.
+    pub new_from: Option<String>,
 }
 
 /// A message, or one of its images, as the cursor stops on both.
