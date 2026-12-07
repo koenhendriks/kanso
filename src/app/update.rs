@@ -6491,6 +6491,30 @@ mod tests {
                     task.prompt.as_deref(),
                     Some("Pick up the feedbackc\nRun the tests.")
                 );
+                assert_eq!(task.cwd, None, "the directory as Kanso picks it");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // Ctrl-D empties the prompt; Tab goes to the directory, where a
+        // directory typed makes Claude start there.
+        update(
+            &mut state,
+            Msg::PromptLoaded {
+                task: task.clone(),
+                text: "Pick up the feedback".into(),
+            },
+        );
+        update(&mut state, ctrl('d'));
+        update(&mut state, Msg::Paste("Plan only".into()));
+        update(&mut state, press(KeyCode::Tab));
+        update(&mut state, ctrl('d'));
+        update(&mut state, Msg::Paste("/srv/scratch/".into()));
+        let cmds = update(&mut state, ctrl('s'));
+        match cmds.as_slice() {
+            [Cmd::Launch { task, .. }] => {
+                assert_eq!(task.prompt.as_deref(), Some("Plan only"));
+                assert_eq!(task.cwd, Some("/srv/scratch".into()));
             }
             other => panic!("unexpected {other:?}"),
         }

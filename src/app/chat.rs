@@ -202,6 +202,7 @@ fn continue_in_claude(state: &mut State, key: &IssueKey) -> Vec<Cmd> {
     hide(state);
     let task = Task {
         prompt: None,
+        cwd: None,
         ..*chat.task
     };
     let resume = state.sessions.resumable(key, task.kind).is_some();

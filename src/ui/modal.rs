@@ -6,7 +6,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
 use crate::app::state::{
-    ActionMenu, LaunchProgress, Loadable, MessageMenu, Modal, MrAction, State, Submenu, TextField,
+    ActionMenu, LaunchProgress, Loadable, MessageMenu, Modal, MrAction, PromptField, State,
+    Submenu, TextField,
 };
 use crate::app::textarea::TextArea;
 use crate::claude::task::Task;
@@ -83,7 +84,13 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             popup(frame, "Claude Code", lines, "", false);
         }
         Modal::Launch(progress) => render_progress(frame, progress, state.spinner),
-        Modal::Prompt { task, editor } => render_prompt(frame, task, editor),
+        Modal::Prompt {
+            task,
+            editor,
+            dir,
+            field,
+            ..
+        } => render_prompt(frame, task, editor, (dir, *field)),
         Modal::Reply { target, editor } => {
             let screen = frame.area();
             let width = (screen.width * 3 / 5).clamp(40.min(screen.width), screen.width);
@@ -441,20 +448,62 @@ fn clamp(rect: Rect, screen: Rect) -> Rect {
 
 /// The prompt editor: most of the screen, wrapped by character so the
 /// cursor position is simple to place.
-fn render_prompt(frame: &mut Frame, task: &Task, editor: &TextArea) {
+/// The directory field on top, the prompt under it.
+fn render_prompt(
+    frame: &mut Frame,
+    task: &Task,
+    editor: &TextArea,
+    (dir, field): (&TextField, PromptField),
+) {
     let screen = frame.area();
     let width = (screen.width * 4 / 5).clamp(40.min(screen.width), screen.width);
-    let height = (screen.height * 7 / 10).clamp(10.min(screen.height), screen.height);
+    let height = (screen.height * 7 / 10).clamp(13.min(screen.height), screen.height);
     let rect = centered(screen, width, height);
+    let [dir_rect, prompt_rect] =
+        Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(rect);
     render_editor(
         frame,
-        rect,
+        prompt_rect,
         &format!("Claude prompt for {}", task.label),
         &format!(
-            "from prompts/{} · ctrl-s start · esc cancel",
+            "from prompts/{} · ctrl-d clear · tab directory · ctrl-s start · esc cancel",
             task.kind.file_name()
         ),
         editor,
+    );
+    // Drawn after the prompt, so its cursor wins while it has the keys.
+    let in_dir = field == PromptField::Directory;
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(if in_dir {
+            Style::new().fg(theme::accent())
+        } else {
+            theme::border()
+        })
+        .title(Line::styled(" Directory ", theme::bold()))
+        .title_bottom(
+            Line::styled(
+                if in_dir {
+                    " tab completes · ctrl-d clear · ⏎ back to the prompt "
+                } else {
+                    ""
+                },
+                theme::muted(),
+            )
+            .right_aligned(),
+        );
+    let inner = block
+        .inner(dir_rect)
+        .inner(ratatui::layout::Margin::new(1, 0));
+    frame.render_widget(Clear, dir_rect);
+    frame.render_widget(block, dir_rect);
+    super::input::render(
+        frame,
+        inner,
+        &dir.0,
+        in_dir,
+        false,
+        "Where c starts it: the worktree, or the repository",
     );
 }
 

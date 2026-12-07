@@ -1692,6 +1692,7 @@ pub fn task(state: &State) -> Result<Task, String> {
         kind: PromptKind::SlackThread,
         vars,
         prompt: None,
+        cwd: None,
         ..base
     })
 }

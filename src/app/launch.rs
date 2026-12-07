@@ -8,7 +8,9 @@ use super::claude_task;
 use super::cmd::Cmd;
 use super::keymap::ModalAction;
 use super::msg::LaunchEvent;
-use super::state::{ClaudePane, LaunchProgress, Modal, Notice, Side, State, TextField, View};
+use super::state::{
+    ClaudePane, LaunchProgress, Modal, Notice, PromptField, Side, State, TextField, View,
+};
 use super::textarea::TextArea;
 use crate::claude::Intent;
 use crate::claude::task::{Subject, Task};
@@ -40,52 +42,116 @@ pub fn start(state: &mut State, intent: Intent, edit: bool) -> Vec<Cmd> {
     begin(state, task, intent)
 }
 
+/// The prompt to edit, and the directory field filled with where the
+/// item's last session ran, which `c` would use again.
 pub fn prompt_loaded(state: &mut State, task: Box<Task>, text: String) -> Vec<Cmd> {
+    let suggested = state
+        .sessions
+        .for_item(&task.key)
+        .first()
+        .map(|s| s.cwd.display().to_string())
+        .unwrap_or_default();
     state.modal = Some(Modal::Prompt {
         task,
         editor: TextArea::new(&text),
+        dir: TextField(Input::new(suggested.clone())),
+        suggested,
+        field: PromptField::Prompt,
     });
     vec![]
 }
 
 /// Keys of the prompt editor: Ctrl-S starts Claude with the edited
-/// prompt, Esc drops it.
+/// prompt, Esc drops it, Ctrl-D empties the field with the keys. Tab goes
+/// to the directory field and back; in it, Tab completes a path first.
 pub fn prompt_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
-    let Some(Modal::Prompt { editor, .. }) = &mut state.modal else {
+    let Some(Modal::Prompt {
+        editor, dir, field, ..
+    }) = &mut state.modal
+    else {
         return vec![];
     };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Esc => state.modal = None,
-        KeyCode::Char('c') if ctrl => state.modal = None,
-        KeyCode::Char('s') if ctrl => {
-            let Some(Modal::Prompt { mut task, editor }) = state.modal.take() else {
-                return vec![];
+    match (key.code, *field) {
+        (KeyCode::Esc, _) => state.modal = None,
+        (KeyCode::Char('c'), _) if ctrl => state.modal = None,
+        (KeyCode::Char('s'), _) if ctrl => return start_edited(state),
+        (KeyCode::Char('d'), PromptField::Prompt) if ctrl => *editor = TextArea::new(""),
+        (KeyCode::Char('d'), PromptField::Directory) if ctrl => dir.0 = Input::default(),
+        (KeyCode::BackTab, _) | (KeyCode::Tab, PromptField::Prompt) => {
+            *field = match field {
+                PromptField::Prompt => PromptField::Directory,
+                PromptField::Directory => PromptField::Prompt,
             };
-            let prompt = editor.text().trim().to_owned();
-            if prompt.is_empty() {
-                state.notice = Some(Notice::info("The prompt is empty"));
-                state.modal = Some(Modal::Prompt { task, editor });
-                return vec![];
-            }
-            task.prompt = Some(prompt);
-            return begin(state, *task, Intent::Claude { resume: false });
         }
-        _ => {
+        (KeyCode::Tab, PromptField::Directory) => match complete_dir(dir.0.value()) {
+            Some(completed) if completed != dir.0.value() => dir.0 = Input::new(completed),
+            _ => *field = PromptField::Prompt,
+        },
+        (KeyCode::Enter, PromptField::Directory) => *field = PromptField::Prompt,
+        (_, PromptField::Directory) => {
+            if let Some(request) = ui::input::request(key) {
+                dir.0.handle(request);
+            }
+        }
+        (_, PromptField::Prompt) => {
             editor.handle(key);
         }
     }
     vec![]
 }
 
+fn start_edited(state: &mut State) -> Vec<Cmd> {
+    let Some(Modal::Prompt {
+        mut task,
+        editor,
+        dir,
+        suggested,
+        field,
+    }) = state.modal.take()
+    else {
+        return vec![];
+    };
+    let prompt = editor.text().trim().to_owned();
+    if prompt.is_empty() {
+        state.notice = Some(Notice::info("The prompt is empty"));
+        state.modal = Some(Modal::Prompt {
+            task,
+            editor,
+            dir,
+            suggested,
+            field,
+        });
+        return vec![];
+    }
+    task.prompt = Some(prompt);
+    let typed = dir.0.value().trim();
+    if !typed.is_empty() && typed != suggested.trim() {
+        let typed = match typed.trim_end_matches('/') {
+            "" => "/",
+            path => path,
+        };
+        task.cwd = Some(crate::config::expand_tilde(typed));
+    }
+    begin(state, *task, Intent::Claude { resume: false })
+}
+
 pub fn prompt_paste(state: &mut State, text: &str) {
-    if let Some(Modal::Prompt { editor, .. }) = &mut state.modal {
-        editor.insert_str(text);
+    match &mut state.modal {
+        Some(Modal::Prompt {
+            dir,
+            field: PromptField::Directory,
+            ..
+        }) => ui::input::paste(&mut dir.0, text),
+        Some(Modal::Prompt { editor, .. }) => editor.insert_str(text),
+        _ => {}
     }
 }
 
 pub(super) fn begin(state: &mut State, task: Task, intent: Intent) -> Vec<Cmd> {
+    // A session is tied to the directory it ran in: one picked anew is new.
     if matches!(intent, Intent::Claude { .. })
+        && task.cwd.is_none()
         && task.resumable()
         && state.sessions.resumable(&task.key, task.kind).is_some()
     {
@@ -106,6 +172,26 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
             intent,
         });
         return vec![];
+    }
+    // A directory picked with `C`: the repo it is in, else the default
+    // one, only to name the session by and give Claude its context.
+    if let Some(cwd) = &task.cwd {
+        let repo = state
+            .repos
+            .iter()
+            .find(|r| cwd.starts_with(r.path()))
+            .or_else(|| {
+                state
+                    .repos
+                    .iter()
+                    .find(|r| cwd.iter().any(|part| part == r.name.as_str()))
+            })
+            .or_else(|| state.repos.iter().find(|r| r.default))
+            .unwrap_or(&state.repos[0])
+            .name
+            .clone();
+        tracing::debug!(key = %task.key, cwd = %cwd.display(), %repo, "Claude in a directory picked with C");
+        return launch(state, task, repo, intent);
     }
     // Work that was started before keeps its repo. Chats about nothing
     // share a key, so each asks; the last one's repo comes first.

@@ -112,6 +112,7 @@ pub fn ticket(state: &State, key: &IssueKey) -> Result<Task, String> {
             },
         },
         prompt: None,
+        cwd: None,
     })
 }
 
@@ -190,6 +191,7 @@ pub(super) fn merge_request(state: &State, mr: &MergeRequest, item: Option<Revie
             job: job_log,
         },
         prompt: None,
+        cwd: None,
     }
 }
 
@@ -202,6 +204,7 @@ pub fn new_chat() -> Task {
         vars: chat_vars(vec![]),
         subject: Subject::Unlinked,
         prompt: None,
+        cwd: None,
     }
 }
 
@@ -220,6 +223,7 @@ pub fn linked_chat(task: Task) -> Task {
         kind: PromptKind::Chat,
         vars: chat_vars(task.vars),
         prompt: None,
+        cwd: None,
         ..task
     }
 }

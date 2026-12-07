@@ -91,8 +91,19 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         return Ok(Prepared::Focused);
     }
 
-    let workspace = match &req.task.subject {
-        Subject::Unlinked => Workspace {
+    let workspace = match (&req.task.cwd, &req.task.subject) {
+        (Some(cwd), _) => {
+            if !cwd.is_dir() {
+                return Err(format!("{} is not a directory", cwd.display()));
+            }
+            Workspace {
+                cwd: cwd.clone(),
+                branch: None,
+                created: false,
+                warnings: vec![],
+            }
+        }
+        (None, Subject::Unlinked) => Workspace {
             cwd: req.repo.path(),
             branch: None,
             created: false,

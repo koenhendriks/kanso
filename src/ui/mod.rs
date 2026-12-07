@@ -1103,10 +1103,16 @@ mod tests {
                     comments: None,
                 },
                 prompt: None,
+                cwd: None,
             }),
             editor: TextArea::new(
                 "We're working on KAN-1: Allow exporting invoices as CSV. Propose a plan first.\n\nAlso run the tests.",
             ),
+            dir: crate::app::state::TextField(tui_input::Input::new(
+                "/code/shop.worktrees/KAN-1".into(),
+            )),
+            suggested: "/code/shop.worktrees/KAN-1".into(),
+            field: crate::app::state::PromptField::Prompt,
         });
         assert_snapshot!(render(&state, 70, 14));
     }

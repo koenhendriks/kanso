@@ -262,10 +262,15 @@ pub enum Modal {
     ResumeOrNew {
         task: Box<Task>,
     },
-    /// `C`: the prompt, editable, before Claude starts.
+    /// `C`: the prompt, editable, before Claude starts, and where.
     Prompt {
         task: Box<Task>,
         editor: TextArea,
+        /// The directory Claude starts in; left as `suggested` (or empty),
+        /// Kanso picks it as `c` does.
+        dir: TextField,
+        suggested: String,
+        field: PromptField,
     },
     Launch(LaunchProgress),
     /// `?`: every key of the screen under it; any key closes it.
@@ -306,6 +311,13 @@ pub struct DeleteMessage {
     pub ts: String,
     /// The start of the message, to see which one goes.
     pub preview: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PromptField {
+    #[default]
+    Prompt,
+    Directory,
 }
 
 #[derive(Debug, Clone, PartialEq)]

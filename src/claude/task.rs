@@ -16,6 +16,9 @@ pub struct Task {
     pub subject: Subject,
     /// The prompt as edited with `C`; `None` renders the prompt file.
     pub prompt: Option<String>,
+    /// A directory typed in `C`'s field: Claude starts there, as a new
+    /// session, and no worktree is made.
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
