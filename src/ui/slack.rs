@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 
 use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
@@ -235,8 +235,8 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
         None => format!(" {title} "),
     };
     let writing = pane.reading().and_then(|reading| reading.writing.as_ref());
-    let writing_rows = writing.map_or(0, |editor| {
-        (editor.lines().len() as u16 + 2).min(WRITING_ROWS)
+    let writing_rows = writing.map_or(0, |writing| {
+        (writing.editor.lines().len() as u16 + 2).min(WRITING_ROWS)
     });
     let [messages_area, writing_area] =
         Layout::vertical([Constraint::Min(1), Constraint::Length(writing_rows)]).areas(area);
@@ -252,8 +252,8 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
     let footer = match pane {
         _ if on_image && focused => " ⏎ full size · esc back ",
         SlackPane::List => " ⏎ open · m write ",
-        SlackPane::Conversation { .. } => " ⏎ thread · r reply · m write · esc back ",
-        SlackPane::Thread { .. } => " r reply · esc back ",
+        SlackPane::Conversation { .. } => " ⏎ actions · l thread · r reply · m write · esc back ",
+        SlackPane::Thread { .. } => " ⏎ actions · r reply · esc back ",
         SlackPane::Image { .. } => "",
     };
     let block = Block::bordered()
@@ -280,10 +280,14 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
                 inner,
                 state,
                 messages,
-                (selected, focused || writing.is_some()),
+                (
+                    selected,
+                    focused || writing.is_some_and(|w| w.edits.is_some()),
+                ),
                 (
                     thread.is_none(),
                     pane.reading().and_then(|r| r.new_from.as_deref()),
+                    pane.reading().and_then(|r| r.scroll),
                 ),
                 (&on.images, state.spinner),
             );
@@ -309,39 +313,64 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
         None => frame.render_widget(Line::styled("⏎ opens it", theme::muted()), inner),
     }
 
-    if let Some(editor) = writing {
+    if let Some(writing) = writing {
         let posting = on.posting.is_some();
-        let title = match (thread, posting) {
-            (_, true) => format!("{} sending…", SPINNER[state.spinner % SPINNER.len()]),
-            (Some(_), false) => "Reply in the thread".to_owned(),
-            (None, false) => format!("Message {title}"),
+        let title = match (thread, posting, &writing.edits) {
+            (_, true, _) => format!("{} sending…", SPINNER[state.spinner % SPINNER.len()]),
+            (_, false, Some(_)) => "Edit your message".to_owned(),
+            (Some(_), false, None) => "Reply in the thread".to_owned(),
+            (None, false, None) => format!("Message {title}"),
         };
         super::modal::render_editor(
             frame,
             writing_area,
             &title,
-            "⏎ send · shift-⏎ new line · esc drop",
-            editor,
+            match writing.edits {
+                Some(_) => "⏎ save · shift-⏎ new line · esc keep it as it was",
+                None => "⏎ send · shift-⏎ new line · esc drop",
+            },
+            &writing.editor,
         );
     }
 }
 
+thread_local! {
+    /// What only the render knows, for `Msg::Drawn`: how far the open
+    /// conversation or thread is scrolled.
+    static SCROLL: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+    /// Where the selected message's box was drawn, for its menu to drop
+    /// down from.
+    static ANCHOR: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn take_scroll() -> Option<u16> {
+    SCROLL.take()
+}
+
+pub fn take_anchor() -> Option<Rect> {
+    ANCHOR.take()
+}
+
 /// Every message with its author and time, its body as Markdown with the
-/// images in it, and a line for a thread's replies. Scrolled so the
-/// selected message shows, or else the newest.
+/// images in it, and a line for a thread's replies. The selected one gets
+/// a box. The view moves only when the selection would leave it, from
+/// where it was last drawn (`scrolled`); without a selection it shows the
+/// newest.
 fn render_messages(
     frame: &mut Frame,
     area: Rect,
     state: &State,
     messages: &[Message],
     (selected, focused): (Option<&Spot>, bool),
-    (threads, new_from): (bool, Option<&str>),
+    (threads, new_from, scrolled): (bool, Option<&str>, Option<u16>),
     images: (&HashMap<String, Loadable<ImageData>>, usize),
 ) {
     if messages.is_empty() {
         frame.render_widget(Line::styled("No messages yet", theme::muted()), area);
         return;
     }
+    // A column each side for the selected message's box.
+    let content = area.inner(Margin::new(1, 0));
     let directory = state.slack.on().and_then(|on| on.directory());
     let names = slack_view::name_of(directory);
     let picked = selected
@@ -351,7 +380,10 @@ fn render_messages(
     let picked_image = selected.and_then(|spot| spot.image);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut placed = Vec::new();
-    let mut range = 0..0;
+    // Lines of the picked message's box, its border rows included, and
+    // where its day or New line starts, to show with it.
+    let mut boxed = 0..0;
+    let mut heading = 0;
     let mut image_rows = None;
     let today = thread::day_of(jiff::Timestamp::now());
     let first_new = new_from.and_then(|read| messages.iter().position(|m| ts_after(&m.ts, read)));
@@ -361,21 +393,24 @@ fn render_messages(
         let new_day = (day.is_some() && day != last_day).then_some(day).flatten();
         last_day = day.or(last_day);
         let new = first_new == Some(index);
+        let above = lines.len();
+        // The blank row above a message is where its box's top goes; the
+        // one under it is shared with the next message.
         if new_day.is_some() || new {
             lines.push(separator(
-                area.width,
+                content.width,
                 new_day.map(|day| thread::format_day(day, today)),
                 new,
             ));
+            lines.push(Line::default());
+        } else if lines.is_empty() {
+            lines.push(Line::default());
         }
         let start = lines.len();
         let mut image = 0;
-        let is_picked = focused && index == picked && picked_image.is_none();
+        let is_picked = focused && index == picked;
         let mut head = vec![
-            Span::styled(
-                if is_picked { "▸ " } else { "  " },
-                theme::bold().fg(theme::accent()),
-            ),
+            Span::raw("  "),
             Span::styled(
                 slack_view::author(directory, &message.author),
                 if is_picked {
@@ -398,7 +433,7 @@ fn render_messages(
         thread::markdown_body(
             &message.markdown(&names),
             BodyLayout {
-                inner_width: area.width,
+                inner_width: content.width,
                 max_rows: thread::IMAGE_ROWS,
                 indent: "  ",
             },
@@ -406,7 +441,7 @@ fn render_messages(
             |at, rows| {
                 let this = image;
                 image += 1;
-                let on_it = focused && index == picked && picked_image == Some(this);
+                let on_it = is_picked && picked_image == Some(this);
                 if on_it {
                     image_rows = Some(at..at + rows + 1);
                 }
@@ -433,25 +468,76 @@ fn render_messages(
             ));
         }
         if index == picked {
-            range = image_rows.take().unwrap_or(start..lines.len());
+            boxed = start - 1..lines.len() + 1;
+            heading = above.min(boxed.start);
         }
         lines.push(Line::default());
     }
-    // The newest message sits at the bottom, without the blank under it.
-    lines.pop();
-    let scroll = if selected.is_some() {
-        thread::scroll_to(&lines, range, area)
-    } else {
-        thread::wrapped_rows(&lines, area.width).saturating_sub(area.height)
+    let rows_of = |lines: &[Line]| thread::wrapped_rows(lines, content.width);
+    let total = rows_of(&lines);
+    let most = total.saturating_sub(content.height);
+    let top = rows_of(&lines[..boxed.start]);
+    let bottom = rows_of(&lines[..boxed.end.min(lines.len())]);
+    let scroll = match selected {
+        None => most,
+        Some(_) => {
+            // An image shows whole where it can; else the message's box.
+            let (want_top, want_bottom) = match &image_rows {
+                Some(rows) => (
+                    rows_of(&lines[..rows.start]),
+                    rows_of(&lines[..rows.end.min(lines.len())]),
+                ),
+                None => (rows_of(&lines[..heading]), bottom),
+            };
+            let was = scrolled.unwrap_or(most).min(most);
+            if want_top < was {
+                want_top
+            } else if want_bottom > was + content.height {
+                want_bottom.saturating_sub(content.height).min(want_top)
+            } else {
+                was
+            }
+        }
     };
-    let rows_above = thread::rows_above(&lines, &placed, area.width);
+    SCROLL.set(Some(scroll));
+    let rows_above = thread::rows_above(&lines, &placed, content.width);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0)),
-        area,
+        content,
     );
-    thread::draw_images(frame, area, &placed, &rows_above, scroll);
+    thread::draw_images(frame, content, &placed, &rows_above, scroll);
+
+    if !focused {
+        return;
+    }
+    let shown_top = top.max(scroll);
+    let shown_bottom = bottom.min(scroll + content.height);
+    if shown_bottom <= shown_top {
+        return;
+    }
+    let mut borders = Borders::LEFT | Borders::RIGHT;
+    if top >= scroll {
+        borders |= Borders::TOP;
+    }
+    if bottom <= scroll + content.height {
+        borders |= Borders::BOTTOM;
+    }
+    let rect = Rect {
+        x: area.x,
+        y: area.y + (shown_top - scroll),
+        width: area.width,
+        height: shown_bottom - shown_top,
+    };
+    frame.render_widget(
+        Block::new()
+            .borders(borders)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(theme::accent())),
+        rect,
+    );
+    ANCHOR.set(Some(rect));
 }
 
 /// A rule across the messages with the day centered on it, `New` at its

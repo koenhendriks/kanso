@@ -742,6 +742,84 @@ fn special(text: &str, name_of: &dyn Fn(&str) -> Option<String>) -> String {
     out
 }
 
+/// A message's text for editing: people as `@handle`, channels as
+/// `#name`, bare links as typed and `&amp;` as `&`. Links with a label stay
+/// as Slack writes them. [`sendable`] turns it back.
+pub fn editable(text: &str, directory: &Directory) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('>') else {
+            out.push('<');
+            rest = after;
+            continue;
+        };
+        let token = &after[..end];
+        let (target, label) = match token.split_once('|') {
+            Some((target, label)) => (target, Some(label)),
+            None => (token, None),
+        };
+        let readable = if let Some(id) = target.strip_prefix('@') {
+            directory
+                .users
+                .iter()
+                .find(|u| u.id == id && !u.name.is_empty())
+                .map(|u| format!("@{}", u.name))
+        } else if let Some(id) = target.strip_prefix('#') {
+            directory
+                .conversations
+                .iter()
+                .find(|c| c.id == id && matches!(c.kind, ConversationKind::Channel { .. }))
+                .map(|c| format!("#{}", c.name))
+        } else if let Some(command) = target.strip_prefix('!') {
+            matches!(command, "here" | "channel" | "everyone").then(|| format!("@{command}"))
+        } else if label.is_none() {
+            Some(target.to_owned())
+        } else {
+            None
+        };
+        out.push_str(&readable.unwrap_or_else(|| format!("<{token}>")));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    unescape(&out)
+}
+
+static MENTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(^|[\s(])([@#])([\w.-]*\w)").expect("valid regex")
+});
+
+/// What is typed, as Slack wants it sent: `@handle` and `#name` of people
+/// and channels it knows become mentions, `@here` notifies.
+pub fn sendable(text: &str, directory: &Directory) -> String {
+    MENTION
+        .replace_all(text, |c: &regex::Captures| {
+            let name = &c[3];
+            let found = match &c[2] {
+                "@" if matches!(name, "here" | "channel" | "everyone") => {
+                    Some(format!("<!{name}>"))
+                }
+                "@" => directory
+                    .users
+                    .iter()
+                    .find(|u| u.name == name)
+                    .map(|u| format!("<@{}>", u.id)),
+                _ => directory
+                    .conversations
+                    .iter()
+                    .find(|c| c.name == name && matches!(c.kind, ConversationKind::Channel { .. }))
+                    .map(|c| format!("<#{}>", c.id)),
+            };
+            match found {
+                Some(mention) => format!("{}{mention}", &c[1]),
+                None => c[0].to_owned(),
+            }
+        })
+        .into_owned()
+}
+
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -797,6 +875,43 @@ fn emoji(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_are_edited_with_readable_mentions_and_sent_back_as_mentions() {
+        let directory = Directory {
+            users: vec![SlackUser {
+                id: "U1".into(),
+                name: "mila".into(),
+                real_name: "Mila Peters".into(),
+                display_name: String::new(),
+                email: None,
+            }],
+            conversations: vec![Conversation {
+                id: "C1".into(),
+                kind: ConversationKind::Channel { private: false },
+                name: "otter-dev".into(),
+                members: None,
+            }],
+            ..Directory::default()
+        };
+        let slack = "<@U1> see <#C1|otter-dev>, <https://x.nl/a?b=1&amp;c=2> and \
+                     <https://x.nl|the MR> &lt;soon&gt; <!here> <@U9>";
+        let typed = editable(slack, &directory);
+        assert_eq!(
+            typed,
+            "@mila see #otter-dev, https://x.nl/a?b=1&c=2 and <https://x.nl|the MR> \
+             <soon> @here <@U9>"
+        );
+        assert_eq!(
+            sendable(&typed, &directory),
+            "<@U1> see <#C1>, https://x.nl/a?b=1&c=2 and <https://x.nl|the MR> \
+             <soon> <!here> <@U9>"
+        );
+        assert_eq!(
+            sendable("mail me@mila.nl, ask @mila. or @nobody", &directory),
+            "mail me@mila.nl, ask <@U1>. or @nobody"
+        );
+    }
 
     fn user(id: &str, name: &str, real: &str, email: Option<&str>) -> SlackUser {
         SlackUser {

@@ -120,10 +120,17 @@ pub enum Cmd {
         channel: String,
         thread: String,
     },
+    /// A new message, or my message `edit` changed to `text`.
     SlackPost {
         channel: String,
         thread: Option<String>,
         text: String,
+        edit: Option<String>,
+    },
+    SlackDelete {
+        channel: String,
+        thread: Option<String>,
+        ts: String,
     },
     SlackMark {
         channel: String,
@@ -1144,29 +1151,66 @@ impl Executor {
                 channel,
                 thread,
                 text,
+                edit,
             } => {
                 let Some(client) = self.slack.clone() else {
                     tracing::debug!(%channel, "Slack post without a Slack client");
                     let _ = self.tx.send(Msg::Slack(SlackEvent::Posted {
                         channel,
                         thread,
+                        edit,
                         result: Err("Slack is not set up".into()),
                     }));
                     return;
                 };
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
-                    let what = match &thread {
-                        Some(thread) => format!("reply in Slack thread {channel} {thread}"),
-                        None => format!("post to Slack conversation {channel}"),
+                    let what = match (&edit, &thread) {
+                        (Some(ts), _) => format!("edit Slack message {channel} {ts}"),
+                        (None, Some(thread)) => {
+                            format!("reply in Slack thread {channel} {thread}")
+                        }
+                        (None, None) => format!("post to Slack conversation {channel}"),
                     };
                     let request = Request::write(what);
-                    let result = request.finish(
-                        crate::slack::post(&client, &channel, thread.as_deref(), &text).await,
-                    );
+                    let result = match &edit {
+                        Some(ts) => crate::slack::update(&client, &channel, ts, &text).await,
+                        None => {
+                            crate::slack::post(&client, &channel, thread.as_deref(), &text).await
+                        }
+                    };
+                    let result = request.finish(result);
                     let _ = tx.send(Msg::Slack(SlackEvent::Posted {
                         channel,
                         thread,
+                        edit,
+                        result,
+                    }));
+                });
+            }
+            Cmd::SlackDelete {
+                channel,
+                thread,
+                ts,
+            } => {
+                let Some(client) = self.slack.clone() else {
+                    tracing::debug!(%channel, "Slack delete without a Slack client");
+                    let _ = self.tx.send(Msg::Slack(SlackEvent::Deleted {
+                        channel,
+                        thread,
+                        ts,
+                        result: Err("Slack is not set up".into()),
+                    }));
+                    return;
+                };
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let request = Request::write(format!("delete Slack message {channel} {ts}"));
+                    let result = request.finish(crate::slack::delete(&client, &channel, &ts).await);
+                    let _ = tx.send(Msg::Slack(SlackEvent::Deleted {
+                        channel,
+                        thread,
+                        ts,
                         result,
                     }));
                 });

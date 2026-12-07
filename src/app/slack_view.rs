@@ -9,16 +9,16 @@ use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SlackEvent;
 use super::state::{
-    Focus, GroupPicker, Loadable, Modal, Notice, Reading, SlackFocus, SlackKey, SlackOn, SlackPane,
-    SlackSection, Spot, State, TextField, View,
+    DeleteMessage, Focus, GroupPicker, Loadable, MessageMenu, Modal, Notice, Reading, SlackFocus,
+    SlackKey, SlackOn, SlackPane, SlackSection, Spot, State, TextField, View, Writing,
 };
 use super::textarea::TextArea;
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{Subject, Task};
 use crate::domain::filter::TextFilter;
 use crate::domain::slack::{
-    Author, ConversationKind, Directory, Message, Reference, app_link, permalink, references,
-    ts_after, ts_before,
+    Author, ConversationKind, Directory, Message, Reference, app_link, editable, permalink, plain,
+    references, sendable, ts_after, ts_before,
 };
 use crate::domain::{IssueKey, MergeRequest};
 
@@ -506,7 +506,10 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             move_in_messages(state, action);
             fetch_images(state)
         }
-        (SlackPane::Conversation { .. }, Action::Open | Action::Right) => open_thread(state, false),
+        (_, Action::Open) => open_menu(state),
+        (_, Action::Edit) => edit_message(state),
+        (_, Action::Delete) => ask_delete(state),
+        (SlackPane::Conversation { .. }, Action::Right) => open_thread(state, false),
         (SlackPane::Conversation { .. }, Action::Reply) => open_thread(state, true),
         (SlackPane::Thread { .. }, Action::Reply) => {
             start_writing(state);
@@ -931,6 +934,216 @@ fn fold(state: &mut State, section: SlackSection) -> Vec<Cmd> {
     vec![Cmd::SaveSlackFolds(on.folded.iter().cloned().collect())]
 }
 
+/// Mine, as only those can be changed or deleted.
+fn mine(state: &State, message: &Message) -> bool {
+    let me = state
+        .slack
+        .on()
+        .and_then(|on| on.directory())
+        .map(|d| d.me.as_str());
+    matches!(&message.author, Author::User(id) if Some(id.as_str()) == me)
+}
+
+/// `e`: the selected message of mine in the message box, to change.
+fn edit_message(state: &mut State) -> Vec<Cmd> {
+    let Some(message) = selected(state) else {
+        return vec![];
+    };
+    if !mine(state, message) {
+        state.notice = Some(Notice::info("Only your own messages can be edited"));
+        return vec![];
+    }
+    let text = match state.slack.on().and_then(|on| on.directory()) {
+        Some(directory) => editable(&message.text, directory),
+        None => message.text.clone(),
+    };
+    let ts = message.ts.clone();
+    if let Some(reading) = state.slack_view.pane.reading_mut() {
+        reading.selected = Some(Spot::message(&ts));
+        reading.writing = Some(Writing {
+            editor: TextArea::new(&text),
+            edits: Some(ts),
+        });
+    }
+    vec![]
+}
+
+/// `d`: asks before the selected message of mine is deleted.
+fn ask_delete(state: &mut State) -> Vec<Cmd> {
+    let Some((channel, thread)) = state
+        .slack_view
+        .pane
+        .open()
+        .map(|(id, thread)| (id.to_owned(), thread.map(str::to_owned)))
+    else {
+        return vec![];
+    };
+    let Some(message) = selected(state) else {
+        return vec![];
+    };
+    if !mine(state, message) {
+        state.notice = Some(Notice::info("Only your own messages can be deleted"));
+        return vec![];
+    }
+    let preview = plain(&message.text)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    state.modal = Some(Modal::SlackDelete(Box::new(DeleteMessage {
+        channel,
+        thread,
+        ts: message.ts.clone(),
+        preview,
+    })));
+    vec![]
+}
+
+/// Keys of the question before deleting: `⏎` or `d` deletes, anything
+/// else keeps the message.
+pub fn delete_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::SlackDelete(ask)) = state.modal.take() else {
+        return vec![];
+    };
+    if !matches!(key.code, KeyCode::Enter | KeyCode::Char('d')) {
+        return vec![];
+    }
+    let DeleteMessage {
+        channel,
+        thread,
+        ts,
+        ..
+    } = *ask;
+    vec![Cmd::SlackDelete {
+        channel,
+        thread,
+        ts,
+    }]
+}
+
+/// `⏎` on a message: everything that can be done with it, each with the
+/// key that does the same.
+fn open_menu(state: &mut State) -> Vec<Cmd> {
+    let Some(message) = selected(state) else {
+        return vec![];
+    };
+    let in_thread = matches!(state.slack_view.pane, SlackPane::Thread { .. });
+    let mut items: Vec<(&str, Action)> = Vec::new();
+    if in_thread {
+        items.push(("Reply in the thread", Action::Reply));
+    } else {
+        if message.is_thread() {
+            items.push(("Open the thread", Action::Right));
+        }
+        items.push(("Reply in the thread", Action::Reply));
+        items.push(("Write in the conversation", Action::Write));
+    }
+    if mine(state, message) {
+        items.push(("Edit", Action::Edit));
+        items.push(("Delete", Action::Delete));
+    }
+    items.push(("Mark unread from here", Action::MarkUnread));
+    items.push(("Start Claude", Action::Claude));
+    items.push(("Start Claude with the prompt to edit", Action::ClaudeEdit));
+    if ticket_in_view(state).is_some() {
+        items.push(("Its ticket", Action::GoToTicket));
+    }
+    if mr_in_view(state).is_some() {
+        items.push(("Its merge request", Action::OpenMr));
+    }
+    items.push(("Open in the Slack app", Action::OpenInBrowser));
+    items.push(("Copy link", Action::CopyLink));
+    let items = items
+        .into_iter()
+        .map(|(label, action)| (label.to_owned(), key_of(state, action), action))
+        .collect();
+    state.modal = Some(Modal::SlackMenu(Box::new(MessageMenu { items, cursor: 0 })));
+    vec![]
+}
+
+/// The key that does `action` in the Slack view, moved or not.
+fn key_of(state: &State, action: Action) -> String {
+    let ascii = crate::ui::glyphs::ascii();
+    if let Some(chord) = state.keymap.moved(action) {
+        return chord.label(ascii);
+    }
+    let key = match action {
+        Action::Right => "l",
+        Action::Reply => "r",
+        Action::Write => "m",
+        Action::Edit => "e",
+        Action::Delete => "d",
+        Action::MarkUnread => "u",
+        Action::Claude => "c",
+        Action::ClaudeEdit => "C",
+        Action::GoToTicket => "\\",
+        Action::OpenMr => "O",
+        Action::OpenInBrowser => "o",
+        Action::CopyLink => "y",
+        _ => "",
+    };
+    key.to_owned()
+}
+
+/// Keys of the message menu: `j`/`k` and `⏎` pick an item, its own key does
+/// it at once, `Esc` closes the menu.
+pub fn menu_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let pressed = state.keymap.action(View::Slack, state.mode(), key);
+    let Some(Modal::SlackMenu(menu)) = &mut state.modal else {
+        return vec![];
+    };
+    let count = menu.items.len();
+    let picked = match pressed {
+        Some(Action::Down) => {
+            menu.cursor = (menu.cursor + 1) % count.max(1);
+            None
+        }
+        Some(Action::Up) => {
+            menu.cursor = (menu.cursor + count.saturating_sub(1)) % count.max(1);
+            None
+        }
+        Some(Action::Open) => menu.items.get(menu.cursor).map(|(_, _, action)| *action),
+        Some(Action::Back | Action::Quit) => {
+            state.modal = None;
+            return vec![];
+        }
+        Some(action) => menu
+            .items
+            .iter()
+            .find(|(_, _, a)| *a == action)
+            .map(|(_, _, a)| *a),
+        None => None,
+    };
+    let Some(action) = picked else {
+        return vec![];
+    };
+    state.modal = None;
+    super::update::act(state, action)
+}
+
+/// A channel or person picked in the palette.
+pub fn from_palette(state: &mut State, id: &str, what: super::palette::Do) -> Vec<Cmd> {
+    use super::palette::Do;
+    if what == Do::Browser {
+        let team = state.slack.on().and_then(|on| on.directory());
+        return match team {
+            Some(directory) if !directory.team_id.is_empty() => {
+                vec![Cmd::OpenUrl(app_link(&directory.team_id, id, None))]
+            }
+            Some(directory) => vec![Cmd::OpenUrl(format!("{}archives/{id}", directory.team_url))],
+            None => vec![],
+        };
+    }
+    // Opening what the filter hides clears it.
+    state.slack_view.filter = super::state::ListFilter::Off;
+    let mut cmds = open_conversation(state, id.to_owned());
+    if what == Do::Write {
+        start_writing(state);
+    }
+    cmds.extend(counts(state));
+    cmds
+}
+
 pub fn open_conversation(state: &mut State, id: String) -> Vec<Cmd> {
     state.view = View::Slack;
     state.slack_view.selected = Some(SlackKey::Conversation(id.clone()));
@@ -980,7 +1193,7 @@ fn start_writing(state: &mut State) {
     if let Some(reading) = state.slack_view.pane.reading_mut()
         && reading.writing.is_none()
     {
-        reading.writing = Some(TextArea::new(""));
+        reading.writing = Some(Writing::new());
     }
 }
 
@@ -1028,17 +1241,19 @@ pub fn write_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let Some(reading) = state.slack_view.pane.reading_mut() else {
         return vec![];
     };
-    let Some(editor) = &mut reading.writing else {
+    let Some(writing) = &mut reading.writing else {
         return vec![];
     };
     match key.code {
         KeyCode::Esc => reading.writing = None,
         KeyCode::Char('c') if ctrl => reading.writing = None,
         KeyCode::Enter => {
-            editor.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            writing
+                .editor
+                .handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         }
         _ => {
-            editor.handle(key);
+            writing.editor.handle(key);
         }
     }
     vec![]
@@ -1046,11 +1261,11 @@ pub fn write_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
 
 pub fn write_paste(state: &mut State, text: &str) {
     if let Some(Reading {
-        writing: Some(editor),
+        writing: Some(writing),
         ..
     }) = state.slack_view.pane.reading_mut()
     {
-        editor.insert_str(text);
+        writing.editor.insert_str(text);
     }
 }
 
@@ -1063,14 +1278,22 @@ fn post(state: &mut State) -> Vec<Cmd> {
     else {
         return vec![];
     };
-    let text = state
+    let Some(writing) = state
         .slack_view
         .pane
         .reading()
         .and_then(|r| r.writing.as_ref())
-        .map(|editor| editor.text().trim().to_owned())
-        .unwrap_or_default();
+    else {
+        return vec![];
+    };
+    let text = writing.editor.text().trim().to_owned();
+    let edit = writing.edits.clone();
     if text.is_empty() {
+        if edit.is_some() {
+            state.notice = Some(Notice::info(
+                "An empty message is deleted with d, not saved",
+            ));
+        }
         return vec![];
     }
     let Some(on) = state.slack.on_mut() else {
@@ -1079,11 +1302,16 @@ fn post(state: &mut State) -> Vec<Cmd> {
     if on.posting.is_some() {
         return vec![];
     }
+    let text = match on.directory() {
+        Some(directory) => sendable(&text, directory),
+        None => text,
+    };
     on.posting = Some((id.clone(), thread.clone()));
     vec![Cmd::SlackPost {
         channel: id,
         thread,
         text,
+        edit,
     }]
 }
 
@@ -1271,6 +1499,7 @@ pub fn event(state: &mut State, event: SlackEvent) -> Vec<Cmd> {
         SlackEvent::Posted {
             channel,
             thread,
+            edit,
             result,
         } => {
             let Some(on) = state.slack.on_mut() else {
@@ -1286,17 +1515,60 @@ pub fn event(state: &mut State, event: SlackEvent) -> Vec<Cmd> {
                         .is_some_and(|(id, open)| id == channel && open == thread.as_deref());
                     if here && let Some(reading) = state.slack_view.pane.reading_mut() {
                         reading.writing = None;
-                        reading.selected = None;
+                        // An edited message keeps the cursor; a new one is
+                        // followed at the bottom.
+                        if edit.is_none() {
+                            reading.selected = None;
+                        }
+                    } else {
+                        tracing::debug!(%channel, "Slack message sent from a pane no longer shown");
                     }
                     refresh_open(state)
                 }
                 Err(error) => {
                     let to = title(state, &channel);
-                    state.notice = Some(Notice::error(format!("Not sent to {to}: {error}")));
+                    state.notice = Some(Notice::error(match edit {
+                        Some(_) => format!("Not changed in {to}: {error}"),
+                        None => format!("Not sent to {to}: {error}"),
+                    }));
                     vec![]
                 }
             }
         }
+        SlackEvent::Deleted {
+            channel,
+            thread,
+            ts,
+            result,
+        } => match result {
+            Ok(()) => {
+                if let Some(on) = state.slack.on_mut() {
+                    let gone = |list: &mut Loadable<Vec<Message>>| {
+                        if let Loadable::Ready(messages) = list {
+                            messages.retain(|m| m.ts != ts);
+                        }
+                    };
+                    on.history.get_mut(&channel).map(gone);
+                    if let Some(thread) = &thread {
+                        on.threads
+                            .get_mut(&(channel.clone(), thread.clone()))
+                            .map(gone);
+                    }
+                }
+                // The cursor was on it: the newest is followed again.
+                if let Some(reading) = state.slack_view.pane.reading_mut()
+                    && reading.selected.as_ref().is_some_and(|spot| spot.ts == ts)
+                {
+                    reading.selected = None;
+                }
+                refresh_open(state)
+            }
+            Err(error) => {
+                let from = title(state, &channel);
+                state.notice = Some(Notice::error(format!("Not deleted from {from}: {error}")));
+                vec![]
+            }
+        },
         SlackEvent::Image { url, result } => {
             if let Some(on) = state.slack.on_mut() {
                 on.images.insert(

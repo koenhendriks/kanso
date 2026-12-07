@@ -71,6 +71,10 @@ pub enum Target {
         type_id: String,
         name: String,
     },
+    /// A Slack channel or direct message, by conversation id.
+    Slack {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +180,7 @@ pub enum Kind {
     Session,
     Thread,
     Job,
+    Slack,
     Setting,
     Ignored,
 }
@@ -192,6 +197,7 @@ impl Kind {
             Self::Session => "Claude sessions",
             Self::Thread => "Review threads",
             Self::Job => "Failed jobs",
+            Self::Slack => "Slack",
             Self::Setting => "Settings",
             Self::Ignored => "Ignored",
         }
@@ -305,6 +311,8 @@ pub enum Do {
     Share,
     /// The same, with the message opened for editing first.
     ShareEdit,
+    /// A message in the Slack conversation.
+    Write,
 }
 
 /// Narrows the search to some kinds: `>` commands, `#` tickets, `!` merge
@@ -685,6 +693,7 @@ fn candidates(state: &State) -> Vec<Entry> {
             detail: format!("{}, {status}", session.doing()),
         });
     }
+    all.extend(slack_entries(state));
     for other in &state.other_sessions {
         all.push(Entry {
             kind: Kind::Session,
@@ -885,8 +894,54 @@ fn share_item(
     }
 }
 
+/// Channels and people to message, the latest activity first. Group
+/// messages are left out: a search for a person would list every group
+/// they are in.
+fn slack_entries(state: &State) -> Vec<Entry> {
+    use crate::domain::slack::ConversationKind;
+    let Some(on) = state.slack.on() else {
+        return vec![];
+    };
+    let Some(directory) = on.directory() else {
+        return vec![];
+    };
+    let latest = |id: &str| on.activity.get(id).and_then(|a| a.latest.clone());
+    let mut conversations: Vec<_> = directory
+        .conversations
+        .iter()
+        .filter(|c| !matches!(c.kind, ConversationKind::Group))
+        .collect();
+    // `ts` strings of one length compare as their times.
+    conversations.sort_by_key(|c| std::cmp::Reverse(latest(&c.id).map(|ts| (ts.len(), ts))));
+    conversations
+        .into_iter()
+        .map(|conversation| {
+            let (text, detail) = match conversation.kind {
+                ConversationKind::Direct { .. } => {
+                    (directory.reference(conversation), "Slack direct message")
+                }
+                _ => (String::new(), "Slack channel"),
+            };
+            Entry {
+                kind: Kind::Slack,
+                target: Target::Slack {
+                    id: conversation.id.clone(),
+                },
+                title: directory.label(conversation),
+                text,
+                detail: detail.to_owned(),
+            }
+        })
+        .collect()
+}
+
 fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
     match target {
+        Target::Slack { .. } => vec![
+            (Do::Open, "Open in the Slack view", "⏎"),
+            (Do::Write, "Write a message", "m"),
+            (Do::Browser, "Open in the Slack app", "o"),
+        ],
         Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
         Target::Ticket { key } => {
             let on_board = on_board(state, key);
@@ -1290,7 +1345,14 @@ fn in_view(state: &State) -> Vec<Target> {
                 }
             }
         }
-        Focus::Dashboard | Focus::Board | Focus::Filter(_) | Focus::Slack(_) => {}
+        Focus::Slack(_) => {
+            let id = match state.slack_view.pane.open() {
+                Some((id, _)) => Some(id),
+                None => state.slack_view.conversation(),
+            };
+            targets.extend(id.map(|id| Target::Slack { id: id.to_owned() }));
+        }
+        Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
     }
     // The merge request and the ticket of what is selected, in every view.
     let mr = state.mr_in_view().map(|mr| mr.id.clone());
@@ -1371,7 +1433,8 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
         Target::Command { .. }
         | Target::Setting { .. }
         | Target::Repo { .. }
-        | Target::Create { .. } => None,
+        | Target::Create { .. }
+        | Target::Slack { .. } => None,
     }
 }
 
@@ -1404,7 +1467,8 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
         Target::Command { .. }
         | Target::Setting { .. }
         | Target::Repo { .. }
-        | Target::Create { .. } => None,
+        | Target::Create { .. }
+        | Target::Slack { .. } => None,
     }
 }
 
@@ -1531,6 +1595,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
             cmds
         }
         Target::Ignored { target } => ignore::unignore(state, target.clone()),
+        Target::Slack { id } => super::slack_view::from_palette(state, id, what),
         // Opens its form above, without closing the palette.
         Target::Create { .. } => vec![],
     });

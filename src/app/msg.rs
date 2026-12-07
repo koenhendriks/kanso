@@ -266,7 +266,15 @@ pub enum SlackEvent {
     Posted {
         channel: String,
         thread: Option<String>,
+        /// The message changed, when it was an edit.
+        edit: Option<String>,
         result: Result<String, String>,
+    },
+    Deleted {
+        channel: String,
+        thread: Option<String>,
+        ts: String,
+        result: Result<(), String>,
     },
     Image {
         url: String,

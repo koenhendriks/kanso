@@ -178,6 +178,29 @@ pub async fn post(
     Ok(posted.ts)
 }
 
+/// Replaces the text of my message `ts`.
+pub async fn update(
+    client: &SlackClient,
+    channel: &str,
+    ts: &str,
+    text: &str,
+) -> Result<String, SlackError> {
+    let updated: dto::Posted = client
+        .call(
+            "chat.update",
+            &[("channel", channel), ("ts", ts), ("text", text)],
+        )
+        .await?;
+    Ok(updated.ts)
+}
+
+pub async fn delete(client: &SlackClient, channel: &str, ts: &str) -> Result<(), SlackError> {
+    client
+        .call::<serde_json::Value>("chat.delete", &[("channel", channel), ("ts", ts)])
+        .await
+        .map(|_| ())
+}
+
 /// Marks the conversation read up to `ts`, as opening it in Slack does.
 pub async fn mark(client: &SlackClient, channel: &str, ts: &str) -> Result<(), SlackError> {
     client

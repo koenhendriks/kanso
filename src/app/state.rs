@@ -286,6 +286,26 @@ pub enum Modal {
     Send(Box<SendModal>),
     /// `a` in the Slack list: which group the conversation goes in.
     SlackGroup(Box<GroupPicker>),
+    /// `⏎` on a Slack message: what can be done with it.
+    SlackMenu(Box<MessageMenu>),
+    /// `d` on a Slack message of mine: asked before it is deleted.
+    SlackDelete(Box<DeleteMessage>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MessageMenu {
+    /// What each item says, the key that does the same, and that action.
+    pub items: Vec<(String, String, super::keymap::Action)>,
+    pub cursor: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteMessage {
+    pub channel: String,
+    pub thread: Option<String>,
+    pub ts: String,
+    /// The start of the message, to see which one goes.
+    pub preview: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -642,10 +662,30 @@ pub struct Reading {
     /// `None` follows the newest message.
     pub selected: Option<Spot>,
     /// A message being written under it.
-    pub writing: Option<TextArea>,
+    pub writing: Option<Writing>,
     /// What was read up to when the conversation was opened, for the New
     /// line: opening it marks everything read straight away.
     pub new_from: Option<String>,
+    /// Rows scrolled when last drawn, so moving the cursor scrolls only
+    /// once it leaves the view.
+    pub scroll: Option<u16>,
+}
+
+/// A message being written, or one of mine being edited.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Writing {
+    pub editor: TextArea,
+    /// The `ts` of my message it replaces.
+    pub edits: Option<String>,
+}
+
+impl Writing {
+    pub fn new() -> Self {
+        Self {
+            editor: TextArea::new(""),
+            edits: None,
+        }
+    }
 }
 
 /// A message, or one of its images, as the cursor stops on both.

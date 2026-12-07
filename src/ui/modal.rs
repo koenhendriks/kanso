@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
 use crate::app::state::{
-    ActionMenu, LaunchProgress, Loadable, Modal, MrAction, State, Submenu, TextField,
+    ActionMenu, LaunchProgress, Loadable, MessageMenu, Modal, MrAction, State, Submenu, TextField,
 };
 use crate::app::textarea::TextArea;
 use crate::claude::task::Task;
@@ -101,7 +101,86 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
         Modal::Send(send) => super::share::render(frame, state, send),
         Modal::SlackGroup(picker) => super::slack::render_group_picker(frame, state, picker),
+        Modal::SlackMenu(menu) => render_message_menu(frame, menu, anchor),
+        Modal::SlackDelete(ask) => {
+            popup(
+                frame,
+                "Delete this message?",
+                vec![
+                    Line::default(),
+                    Line::styled(format!("  {}", ask.preview), theme::muted()),
+                    Line::default(),
+                    Line::raw("  It is deleted in Slack for everyone."),
+                ],
+                " ⏎/d delete · esc keep ",
+                true,
+            );
+        }
     }
+}
+
+/// The Slack message menu, dropping down from the message's box as the
+/// board's menu does from a card.
+fn render_message_menu(frame: &mut Frame, menu: &MessageMenu, anchor: Option<Rect>) {
+    let screen = frame.area();
+    let label_width = menu
+        .items
+        .iter()
+        .map(|(label, ..)| label.chars().count())
+        .max()
+        .unwrap_or(10);
+    let key_width = menu
+        .items
+        .iter()
+        .map(|(_, key, _)| key.chars().count())
+        .max()
+        .unwrap_or(1);
+    let width = label_width + key_width + 6;
+    let height = menu.items.len() + 2;
+    let (x, y) = match anchor {
+        Some(message) => (message.x + 4, message.y + 2),
+        None => (
+            screen.width.saturating_sub(width as u16) / 2,
+            screen.height.saturating_sub(height as u16) / 2,
+        ),
+    };
+    let rect = clamp(Rect::new(x, y, width as u16, height as u16), screen);
+    let lines: Vec<Line> = menu
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, key, _))| {
+            let style = if i == menu.cursor {
+                Style::new()
+                    .fg(theme::on_accent())
+                    .bg(theme::accent())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            Line::from(vec![
+                Span::styled(format!(" {label:<label_width$}  "), style),
+                Span::styled(
+                    format!("{key:>key_width$} "),
+                    if i == menu.cursor {
+                        style
+                    } else {
+                        theme::muted()
+                    },
+                ),
+            ])
+        })
+        .collect();
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(theme::accent()))
+                .title(Line::styled(" Message ", theme::bold())),
+        ),
+        rect,
+    );
 }
 
 fn render_verdict(frame: &mut Frame, state: &State, id: &MrId, cursor: usize) {

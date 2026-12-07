@@ -349,6 +349,45 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             channel,
             thread,
             text,
+            edit: Some(ts),
+        } => {
+            if let Some(on) = state.slack.on_mut() {
+                let lists = on.history.get_mut(&channel).into_iter().chain(
+                    thread
+                        .as_ref()
+                        .and_then(|t| on.threads.get_mut(&(channel.clone(), t.clone()))),
+                );
+                for list in lists {
+                    if let Loadable::Ready(messages) = list
+                        && let Some(message) = messages.iter_mut().find(|m| m.ts == ts)
+                    {
+                        message.text = text.clone();
+                        message.edited = true;
+                    }
+                }
+            }
+            Some(Msg::Slack(crate::app::msg::SlackEvent::Posted {
+                channel,
+                thread,
+                edit: Some(ts.clone()),
+                result: Ok(ts),
+            }))
+        }
+        Cmd::SlackDelete {
+            channel,
+            thread,
+            ts,
+        } => Some(Msg::Slack(crate::app::msg::SlackEvent::Deleted {
+            channel,
+            thread,
+            ts,
+            result: Ok(()),
+        })),
+        Cmd::SlackPost {
+            channel,
+            thread,
+            text,
+            edit: None,
         } => {
             let ts = slack_ts(Timestamp::now());
             let message = |thread_ts: Option<String>| crate::domain::slack::Message {
@@ -386,6 +425,7 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             Some(Msg::Slack(crate::app::msg::SlackEvent::Posted {
                 channel,
                 thread,
+                edit: None,
                 result: Ok(ts),
             }))
         }

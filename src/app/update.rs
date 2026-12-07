@@ -94,6 +94,12 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::SlackGroup(_))) {
                 return slack_view::group_key(state, key);
             }
+            if matches!(state.modal, Some(Modal::SlackMenu(_))) {
+                return slack_view::menu_key(state, key);
+            }
+            if matches!(state.modal, Some(Modal::SlackDelete(_))) {
+                return slack_view::delete_key(state, key);
+            }
             if state.modal == Some(Modal::Help) {
                 state.modal = None;
                 return vec![];
@@ -239,6 +245,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Drawn(drawn) => {
             state.gitlab.panel_rooms = drawn.panel_rooms;
             state.claude_view.session_rect = drawn.claude_session;
+            if let Some(scroll) = drawn.slack_scroll
+                && let Some(reading) = state.slack_view.pane.reading_mut()
+            {
+                reading.scroll = Some(scroll);
+            }
             vec![]
         }
         Msg::Mouse(mouse) => mouse_event(state, mouse),
@@ -5412,6 +5423,186 @@ mod tests {
     }
 
     #[test]
+    fn slack_messages_have_a_menu_and_mine_are_edited_and_deleted() {
+        use crate::app::msg::SlackEvent;
+        use crate::app::state::Spot;
+        use crate::domain::slack::{Author, Message};
+
+        let message = |ts: &str, author: &str, text: &str| Message {
+            ts: ts.into(),
+            author: Author::User(author.into()),
+            text: text.into(),
+            thread_ts: None,
+            replies: 0,
+            latest_reply: None,
+            files: vec![],
+            edited: false,
+        };
+        let mut state = kan_board();
+        state.slack = slack_on();
+        update(&mut state, alt('5'));
+        update(&mut state, press(KeyCode::Enter));
+        update(
+            &mut state,
+            Msg::Slack(SlackEvent::History {
+                channel: "C1".into(),
+                result: Ok(vec![
+                    message("1.000001", "U1", "Is KAN-1 done?"),
+                    message("1.000002", "U0", "<@U1> on it"),
+                ]),
+            }),
+        );
+        let menu = |state: &State| -> Vec<(String, String)> {
+            match &state.modal {
+                Some(Modal::SlackMenu(menu)) => menu
+                    .items
+                    .iter()
+                    .map(|(label, key, _)| (label.clone(), key.clone()))
+                    .collect(),
+                other => panic!("no menu: {other:?}"),
+            }
+        };
+
+        // My own message, the newest: its menu offers to change it.
+        update(&mut state, press(KeyCode::Enter));
+        let items = menu(&state);
+        assert!(items.contains(&("Edit".into(), "e".into())), "{items:?}");
+        assert!(items.contains(&("Delete".into(), "d".into())), "{items:?}");
+        assert!(items.contains(&("Reply in the thread".into(), "r".into())));
+
+        // Its key picks it, mentions edited as names and sent as mentions.
+        update(&mut state, key('e'));
+        assert_eq!(state.modal, None);
+        let writing = |state: &State| {
+            state
+                .slack_view
+                .pane
+                .reading()
+                .and_then(|r| r.writing.clone())
+        };
+        let editing = writing(&state).expect("editing");
+        assert_eq!(editing.editor.text(), "@mila on it");
+        assert_eq!(editing.edits.as_deref(), Some("1.000002"));
+        update(&mut state, Msg::Paste(" now".into()));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackPost { text, edit: Some(ts), thread: None, .. }]
+                if text == "<@U1> on it now" && ts == "1.000002"),
+            "{cmds:?}"
+        );
+        update(
+            &mut state,
+            Msg::Slack(SlackEvent::Posted {
+                channel: "C1".into(),
+                thread: None,
+                edit: Some("1.000002".into()),
+                result: Ok("1.000002".into()),
+            }),
+        );
+        assert!(writing(&state).is_none());
+        let selected = |state: &State| {
+            state
+                .slack_view
+                .pane
+                .reading()
+                .and_then(|r| r.selected.clone())
+        };
+        assert_eq!(selected(&state), Some(Spot::message("1.000002")), "kept");
+
+        // Deleting asks first; anything but ⏎ or d keeps it.
+        update(&mut state, key('d'));
+        assert!(matches!(state.modal, Some(Modal::SlackDelete(_))));
+        assert!(update(&mut state, press(KeyCode::Esc)).is_empty());
+        assert_eq!(state.modal, None);
+        update(&mut state, key('d'));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SlackDelete { ts, .. }] if ts == "1.000002"),
+            "{cmds:?}"
+        );
+        update(
+            &mut state,
+            Msg::Slack(SlackEvent::Deleted {
+                channel: "C1".into(),
+                thread: None,
+                ts: "1.000002".into(),
+                result: Ok(()),
+            }),
+        );
+        assert_eq!(selected(&state), None, "the newest is followed again");
+        let left: Vec<String> = match state.slack.on().unwrap().history.get("C1") {
+            Some(Loadable::Ready(messages)) => messages.iter().map(|m| m.ts.clone()).collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(left, ["1.000001"]);
+
+        // Someone else's message: not mine to change.
+        update(&mut state, press(KeyCode::Enter));
+        assert!(!menu(&state).iter().any(|(label, _)| label == "Edit"));
+        update(&mut state, press(KeyCode::Esc));
+        update(&mut state, key('e'));
+        assert!(writing(&state).is_none());
+        assert!(state.notice.is_some());
+    }
+
+    #[test]
+    fn ctrl_k_finds_slack_channels_and_people_but_not_group_messages() {
+        use crate::app::palette::{Kind, Target, results};
+        use crate::domain::slack::{Conversation, ConversationKind};
+
+        let mut state = kan_board();
+        state.slack = slack_on();
+        let Loadable::Ready(directory) = &mut state.slack.on_mut().unwrap().directory else {
+            unreachable!()
+        };
+        directory.conversations.extend([
+            Conversation {
+                id: "D1".into(),
+                kind: ConversationKind::Direct { user: "U1".into() },
+                name: String::new(),
+                members: None,
+            },
+            Conversation {
+                id: "G1".into(),
+                kind: ConversationKind::Group,
+                name: "mpdm-mila--me".into(),
+                members: Some(2),
+            },
+        ]);
+        let found = |query: &str| -> Vec<(String, Target)> {
+            results(&state, query)
+                .into_iter()
+                .filter(|e| e.kind == Kind::Slack)
+                .map(|e| (e.title, e.target))
+                .collect()
+        };
+        assert_eq!(
+            found("mila"),
+            [("Mila Peters".to_owned(), Target::Slack { id: "D1".into() })]
+        );
+        assert_eq!(
+            found("otter"),
+            [("#otter-dev".to_owned(), Target::Slack { id: "C1".into() })]
+        );
+
+        let cmds = crate::app::palette::run(
+            &mut state,
+            &Target::Slack { id: "D1".into() },
+            crate::app::palette::Do::Write,
+        );
+        assert_eq!(state.view, View::Slack);
+        assert!(matches!(
+            &state.slack_view.pane,
+            SlackPane::Conversation { id, reading } if id == "D1" && reading.writing.is_some()
+        ));
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::SlackHistory(id) if id == "D1")),
+            "{cmds:?}"
+        );
+    }
+
+    #[test]
     fn slack_recent_holds_the_latest_read_conversations_filtered_or_not() {
         use crate::app::slack_view::{ListRow, rows};
         use crate::domain::slack::{Activity, Conversation, ConversationKind};
@@ -5537,7 +5728,7 @@ mod tests {
         // In a thread, the thread from the selected reply.
         update(&mut state, press(KeyCode::Enter));
         update(&mut state, slack_history("C1"));
-        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, key('l'));
         let Msg::Slack(super::super::msg::SlackEvent::History {
             result: Ok(thread), ..
         }) = slack_history("C1")
@@ -5635,10 +5826,16 @@ mod tests {
 
         update(&mut state, key('k'));
         assert_eq!(spot(&state), Some(Spot::message("1.000001")));
-        let cmds = update(&mut state, press(KeyCode::Enter));
+        update(&mut state, press(KeyCode::Enter));
+        assert!(
+            matches!(state.modal, Some(Modal::SlackMenu(_))),
+            "⏎ on a message: its menu"
+        );
+        update(&mut state, press(KeyCode::Esc));
+        let cmds = update(&mut state, key('l'));
         assert!(
             matches!(cmds.as_slice(), [Cmd::SlackReplies { .. }]),
-            "a message opens its thread"
+            "l opens its thread"
         );
     }
 
@@ -5698,6 +5895,7 @@ mod tests {
                 channel,
                 thread,
                 text,
+                edit: None,
             },
         ] = cmds.as_slice()
         else {
@@ -5714,6 +5912,7 @@ mod tests {
             Msg::Slack(super::super::msg::SlackEvent::Posted {
                 channel: "C1".into(),
                 thread: Some("1700000000.000100".into()),
+                edit: None,
                 result: Ok("1700000100.000000".into()),
             }),
         );

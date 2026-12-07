@@ -48,15 +48,19 @@ pub struct Drawn {
     /// Where the open Claude session was drawn, for placing mouse events
     /// inside its grid: `(x, y, width, height)`.
     pub claude_session: Option<(u16, u16, u16, u16)>,
+    /// How far the open Slack conversation or thread is scrolled.
+    pub slack_scroll: Option<u16>,
 }
 
 pub fn view(frame: &mut Frame, state: &State) -> Drawn {
     merge_requests::take_panel_rooms();
     claude::take_session_rect();
+    slack::take_scroll();
     draw(frame, state);
     Drawn {
         panel_rooms: merge_requests::take_panel_rooms(),
         claude_session: claude::take_session_rect().map(|r| (r.x, r.y, r.width, r.height)),
+        slack_scroll: slack::take_scroll(),
     }
 }
 
@@ -84,8 +88,9 @@ fn draw(frame: &mut Frame, state: &State) {
             None
         }
         View::Slack => {
+            slack::take_anchor();
             slack::render(frame, main, state);
-            None
+            slack::take_anchor()
         }
         View::Settings => {
             settings::render(frame, main, state);
@@ -410,6 +415,7 @@ mod tests {
                 selected: Some(crate::app::state::Spot::message("1700000000.000100")),
                 writing: None,
                 new_from: Some("1700000000.000100".into()),
+                scroll: None,
             },
         };
         assert_snapshot!("slack_conversation", render(&state, 100, 14));
@@ -418,8 +424,12 @@ mod tests {
             id: "C1".into(),
             reading: Reading {
                 selected: None,
-                writing: Some(TextArea::new("On it")),
+                writing: Some(crate::app::state::Writing {
+                    editor: TextArea::new("On it"),
+                    edits: None,
+                }),
                 new_from: None,
+                scroll: None,
             },
         };
         assert_snapshot!("slack_writing", render(&state, 100, 14));
@@ -446,6 +456,7 @@ mod tests {
                 }),
                 writing: None,
                 new_from: None,
+                scroll: None,
             },
         };
         state.slack_view.pane = conversation.clone();
