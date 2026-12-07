@@ -9,8 +9,8 @@ use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SlackEvent;
 use super::state::{
-    DeleteMessage, Focus, GroupPicker, Loadable, MessageMenu, Modal, Notice, Reading, SlackFocus,
-    SlackKey, SlackOn, SlackPane, SlackSection, Spot, State, TextField, View, Writing,
+    DeleteMessage, Focus, GroupPicker, KeysIn, Loadable, MessageMenu, Modal, Notice, Reading,
+    SlackFocus, SlackKey, SlackOn, SlackPane, SlackSection, Spot, State, TextField, View, Writing,
 };
 use super::textarea::TextArea;
 use crate::claude::prompt::PromptKind;
@@ -552,7 +552,16 @@ fn move_in_list(state: &mut State, action: Action) {
 /// Steps through the messages and, like the rows of a merge request's
 /// description, the images in them.
 fn move_in_messages(state: &mut State, action: Action) {
-    let Some(Loadable::Ready(messages)) = messages(state) else {
+    let Some(Loadable::Ready(messages)) = messages(state).filter(|m| match m {
+        Loadable::Ready(messages) => !messages.is_empty(),
+        _ => false,
+    }) else {
+        // Nothing to move over yet: down still reaches the message box.
+        if action == Action::Down
+            && let Some(reading) = state.slack_view.pane.reading_mut()
+        {
+            reading.keys = KeysIn::Box;
+        }
         return;
     };
     let spots: Vec<Spot> = messages
@@ -575,6 +584,11 @@ fn move_in_messages(state: &mut State, action: Action) {
         .iter()
         .position(|spot| *spot == *reading.selected.as_ref().unwrap_or(&newest))
         .unwrap_or(last);
+    // Down from the newest message goes into the message box.
+    if action == Action::Down && at == last {
+        reading.keys = KeysIn::Box;
+        return;
+    }
     let to = match action {
         Action::Top => 0,
         Action::Bottom => last,
@@ -958,13 +972,21 @@ fn edit_message(state: &mut State) -> Vec<Cmd> {
         None => message.text.clone(),
     };
     let ts = message.ts.clone();
-    if let Some(reading) = state.slack_view.pane.reading_mut() {
-        reading.selected = Some(Spot::message(&ts));
-        reading.writing = Some(Writing {
-            editor: TextArea::new(&text),
-            edits: Some(ts),
-        });
+    let Some(reading) = state.slack_view.pane.reading_mut() else {
+        return vec![];
+    };
+    if reading.writing.edits.is_none() && !reading.writing.editor.text().trim().is_empty() {
+        state.notice = Some(Notice::info(
+            "Send or clear the message you are writing first",
+        ));
+        return vec![];
     }
+    reading.selected = Some(Spot::message(&ts));
+    reading.writing = Writing {
+        editor: TextArea::new(&text),
+        edits: Some(ts),
+    };
+    reading.keys = KeysIn::Box;
     vec![]
 }
 
@@ -1177,7 +1199,7 @@ fn open_thread(state: &mut State, write: bool) -> Vec<Cmd> {
         thread: message.thread().to_owned(),
         reading: Reading::default(),
         from: Reading {
-            writing: None,
+            keys: KeysIn::Messages,
             ..reading.clone()
         },
     };
@@ -1190,10 +1212,8 @@ fn open_thread(state: &mut State, write: bool) -> Vec<Cmd> {
 }
 
 fn start_writing(state: &mut State) {
-    if let Some(reading) = state.slack_view.pane.reading_mut()
-        && reading.writing.is_none()
-    {
-        reading.writing = Some(Writing::new());
+    if let Some(reading) = state.slack_view.pane.reading_mut() {
+        reading.keys = KeysIn::Box;
     }
 }
 
@@ -1224,7 +1244,8 @@ fn back(state: &mut State) {
 }
 
 /// Keys of the message box: `⏎` sends, Shift or Alt with it starts a new
-/// line, `Esc` drops what was written.
+/// line. `Esc`, or `↑` on its first line, goes back to the messages,
+/// keeping what was written; an edit is dropped. `Ctrl-c` clears it.
 pub fn write_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let newline = key
@@ -1241,12 +1262,11 @@ pub fn write_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let Some(reading) = state.slack_view.pane.reading_mut() else {
         return vec![];
     };
-    let Some(writing) = &mut reading.writing else {
-        return vec![];
-    };
+    let writing = &mut reading.writing;
     match key.code {
-        KeyCode::Esc => reading.writing = None,
-        KeyCode::Char('c') if ctrl => reading.writing = None,
+        KeyCode::Esc => leave_box(reading),
+        KeyCode::Up if writing.editor.cursor().0 == 0 => leave_box(reading),
+        KeyCode::Char('c') if ctrl => reading.writing = Writing::default(),
         KeyCode::Enter => {
             writing
                 .editor
@@ -1259,13 +1279,18 @@ pub fn write_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
+fn leave_box(reading: &mut Reading) {
+    reading.keys = KeysIn::Messages;
+    if reading.writing.edits.is_some() {
+        reading.writing = Writing::default();
+    }
+}
+
 pub fn write_paste(state: &mut State, text: &str) {
-    if let Some(Reading {
-        writing: Some(writing),
-        ..
-    }) = state.slack_view.pane.reading_mut()
+    if let Some(reading) = state.slack_view.pane.reading_mut()
+        && reading.keys == KeysIn::Box
     {
-        writing.editor.insert_str(text);
+        reading.writing.editor.insert_str(text);
     }
 }
 
@@ -1278,12 +1303,7 @@ fn post(state: &mut State) -> Vec<Cmd> {
     else {
         return vec![];
     };
-    let Some(writing) = state
-        .slack_view
-        .pane
-        .reading()
-        .and_then(|r| r.writing.as_ref())
-    else {
+    let Some(writing) = state.slack_view.pane.reading().map(|r| &r.writing) else {
         return vec![];
     };
     let text = writing.editor.text().trim().to_owned();
@@ -1514,10 +1534,12 @@ pub fn event(state: &mut State, event: SlackEvent) -> Vec<Cmd> {
                         .open()
                         .is_some_and(|(id, open)| id == channel && open == thread.as_deref());
                     if here && let Some(reading) = state.slack_view.pane.reading_mut() {
-                        reading.writing = None;
-                        // An edited message keeps the cursor; a new one is
-                        // followed at the bottom.
-                        if edit.is_none() {
+                        reading.writing = Writing::default();
+                        // An edited message keeps the cursor and the keys go
+                        // back to it; after a new one the box stays, to go on.
+                        if edit.is_some() {
+                            reading.keys = KeysIn::Messages;
+                        } else {
                             reading.selected = None;
                         }
                     } else {

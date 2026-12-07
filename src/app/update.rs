@@ -5478,7 +5478,8 @@ mod tests {
                 .slack_view
                 .pane
                 .reading()
-                .and_then(|r| r.writing.clone())
+                .filter(|r| r.keys == crate::app::state::KeysIn::Box)
+                .map(|r| r.writing.clone())
         };
         let editing = writing(&state).expect("editing");
         assert_eq!(editing.editor.text(), "@mila on it");
@@ -5593,7 +5594,7 @@ mod tests {
         assert_eq!(state.view, View::Slack);
         assert!(matches!(
             &state.slack_view.pane,
-            SlackPane::Conversation { id, reading } if id == "D1" && reading.writing.is_some()
+            SlackPane::Conversation { id, reading } if id == "D1" && reading.keys == crate::app::state::KeysIn::Box
         ));
         assert!(
             cmds.iter()
@@ -5916,10 +5917,37 @@ mod tests {
                 result: Ok("1700000100.000000".into()),
             }),
         );
-        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Thread));
+        assert_eq!(
+            state.focus(),
+            Focus::Slack(SlackFocus::Writing),
+            "the box stays, empty, to go on"
+        );
+        let draft = |state: &State| {
+            state
+                .slack_view
+                .pane
+                .reading()
+                .map(|r| r.writing.editor.text())
+        };
+        assert_eq!(draft(&state).as_deref(), Some(""));
         assert!(
             cmds.is_empty(),
             "the thread's first fetch is still under way"
+        );
+
+        // Esc leaves the box and keeps what was written; j past the newest
+        // message comes back to it.
+        update(&mut state, Msg::Paste("half a thought".into()));
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Thread));
+        update(&mut state, key('j'));
+        assert_eq!(state.focus(), Focus::Slack(SlackFocus::Writing));
+        assert_eq!(draft(&state).as_deref(), Some("half a thought"));
+        update(&mut state, press(KeyCode::Up));
+        assert_eq!(
+            state.focus(),
+            Focus::Slack(SlackFocus::Thread),
+            "↑ on its first line"
         );
 
         update(&mut state, press(KeyCode::Esc));

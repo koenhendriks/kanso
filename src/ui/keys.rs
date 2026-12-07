@@ -334,7 +334,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("", "type a message"),
             ("⏎", "send"),
             ("shift-⏎", "new line"),
-            ("esc", "drop it"),
+            ("esc/↑", "messages"),
+            ("ctrl-c", "clear"),
         ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),

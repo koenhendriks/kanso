@@ -413,7 +413,8 @@ mod tests {
             id: "C1".into(),
             reading: Reading {
                 selected: Some(crate::app::state::Spot::message("1700000000.000100")),
-                writing: None,
+                writing: Default::default(),
+                keys: Default::default(),
                 new_from: Some("1700000000.000100".into()),
                 scroll: None,
             },
@@ -424,10 +425,11 @@ mod tests {
             id: "C1".into(),
             reading: Reading {
                 selected: None,
-                writing: Some(crate::app::state::Writing {
+                writing: crate::app::state::Writing {
                     editor: TextArea::new("On it"),
                     edits: None,
-                }),
+                },
+                keys: crate::app::state::KeysIn::Box,
                 new_from: None,
                 scroll: None,
             },
@@ -454,7 +456,8 @@ mod tests {
                     ts: "1700000300.000000".into(),
                     image: Some(0),
                 }),
-                writing: None,
+                writing: Default::default(),
+                keys: Default::default(),
                 new_from: None,
                 scroll: None,
             },

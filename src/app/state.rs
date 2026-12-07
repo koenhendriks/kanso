@@ -661,14 +661,24 @@ pub enum SlackPane {
 pub struct Reading {
     /// `None` follows the newest message.
     pub selected: Option<Spot>,
-    /// A message being written under it.
-    pub writing: Option<Writing>,
+    /// The message box under it, kept while the keys are elsewhere.
+    pub writing: Writing,
+    pub keys: KeysIn,
     /// What was read up to when the conversation was opened, for the New
     /// line: opening it marks everything read straight away.
     pub new_from: Option<String>,
     /// Rows scrolled when last drawn, so moving the cursor scrolls only
     /// once it leaves the view.
     pub scroll: Option<u16>,
+}
+
+/// Where the keys go while a conversation or thread is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeysIn {
+    #[default]
+    Messages,
+    /// The message box: what is typed goes in it.
+    Box,
 }
 
 /// A message being written, or one of mine being edited.
@@ -679,8 +689,8 @@ pub struct Writing {
     pub edits: Option<String>,
 }
 
-impl Writing {
-    pub fn new() -> Self {
+impl Default for Writing {
+    fn default() -> Self {
         Self {
             editor: TextArea::new(""),
             edits: None,
@@ -2035,7 +2045,9 @@ impl State {
             (View::Slack, _) => Focus::Slack(match &self.slack_view.pane {
                 SlackPane::List => SlackFocus::List,
                 SlackPane::Image { .. } => SlackFocus::Image,
-                pane if pane.reading().is_some_and(|r| r.writing.is_some()) => SlackFocus::Writing,
+                pane if pane.reading().is_some_and(|r| r.keys == KeysIn::Box) => {
+                    SlackFocus::Writing
+                }
                 SlackPane::Conversation { .. } => SlackFocus::Conversation,
                 SlackPane::Thread { .. } => SlackFocus::Thread,
             }),

@@ -10,8 +10,8 @@ use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
 use crate::app::slack_view::{self, GroupChoice, ListRow};
 use crate::app::state::{
-    GroupPicker, ImageData, Loadable, Slack, SlackFocus, SlackKey, SlackPane, SlackSection, Spot,
-    State,
+    GroupPicker, ImageData, KeysIn, Loadable, Slack, SlackFocus, SlackKey, SlackPane, SlackSection,
+    Spot, State,
 };
 use crate::domain::slack::{Message, time_of, ts_after};
 
@@ -234,7 +234,10 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
         Some(_) => format!(" Thread in {title} "),
         None => format!(" {title} "),
     };
-    let writing = pane.reading().and_then(|reading| reading.writing.as_ref());
+    // Under an open conversation or thread, not under the list's preview.
+    let reading = pane.reading();
+    let typing = reading.is_some_and(|r| r.keys == KeysIn::Box);
+    let writing = reading.map(|reading| &reading.writing);
     let writing_rows = writing.map_or(0, |writing| {
         (writing.editor.lines().len() as u16 + 2).min(WRITING_ROWS)
     });
@@ -282,7 +285,7 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
                 messages,
                 (
                     selected,
-                    focused || writing.is_some_and(|w| w.edits.is_some()),
+                    focused || writing.is_some_and(|w| w.edits.is_some()) && typing,
                 ),
                 (
                     thread.is_none(),
@@ -313,25 +316,47 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
         None => frame.render_widget(Line::styled("⏎ opens it", theme::muted()), inner),
     }
 
-    if let Some(writing) = writing {
-        let posting = on.posting.is_some();
-        let title = match (thread, posting, &writing.edits) {
-            (_, true, _) => format!("{} sending…", SPINNER[state.spinner % SPINNER.len()]),
-            (_, false, Some(_)) => "Edit your message".to_owned(),
-            (Some(_), false, None) => "Reply in the thread".to_owned(),
-            (None, false, None) => format!("Message {title}"),
-        };
+    let Some(writing) = writing else {
+        return;
+    };
+    let posting = on.posting.is_some();
+    let what = match (thread, posting, &writing.edits) {
+        (_, true, _) => format!("{} sending…", SPINNER[state.spinner % SPINNER.len()]),
+        (_, false, Some(_)) => "Edit your message".to_owned(),
+        (Some(_), false, None) => "Reply in the thread".to_owned(),
+        (None, false, None) => format!("Message {title}"),
+    };
+    if typing {
         super::modal::render_editor(
             frame,
             writing_area,
-            &title,
+            &what,
             match writing.edits {
                 Some(_) => "⏎ save · shift-⏎ new line · esc keep it as it was",
-                None => "⏎ send · shift-⏎ new line · esc drop",
+                None => "⏎ send · shift-⏎ new line · esc leave",
             },
             &writing.editor,
         );
+        return;
     }
+    // Waiting for the keys: what was written so far, or what it is for.
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::border());
+    let inner = block.inner(writing_area).inner(Margin::new(1, 0));
+    frame.render_widget(block, writing_area);
+    let text = writing.editor.text();
+    let lines: Vec<Line> = if text.trim().is_empty() {
+        vec![Line::styled(what, theme::muted())]
+    } else {
+        writing
+            .editor
+            .lines()
+            .iter()
+            .map(|l| Line::raw(l.clone()))
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 thread_local! {
