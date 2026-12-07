@@ -27,7 +27,7 @@ pub struct ClaudeSession {
     /// kept it.
     #[serde(default)]
     pub kind: Option<PromptKind>,
-    /// `KAN-1`, `review api!482`, `job phpunit api!476`, ...
+    /// `KAN-1`, `Round VAT per invoice !482`, `job phpunit api!476`, ...
     #[serde(default)]
     pub label: String,
     /// Marked finished in the Claude view (`x`): listed apart, and `c`

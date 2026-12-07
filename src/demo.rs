@@ -541,7 +541,7 @@ pub fn state(now: Timestamp) -> State {
             &mr(488),
             "9e1f2a3b-demo-review",
             PromptKind::Review,
-            "review storefront!488",
+            "Brand and price filters on search !488",
             26.hours(),
             false,
         ),

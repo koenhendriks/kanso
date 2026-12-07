@@ -5193,7 +5193,8 @@ mod tests {
         update(&mut state, key('j'));
         assert_eq!(
             claude_for(&state),
-            (PromptKind::Review, "review api!9".to_owned())
+            (PromptKind::Review, "Fix !9".to_owned()),
+            "a review is named as the merge request reads in GitLab"
         );
 
         let id = MrId::new("group/api", 9);

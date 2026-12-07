@@ -8,7 +8,7 @@ pub struct Task {
     /// Sessions are kept per key: the ticket's key, or the merge request's
     /// id (`group/api!482`) for merge request tasks.
     pub key: IssueKey,
-    /// Session name and modal title, e.g. `KAN-1` or `review api!482`.
+    /// Session name and modal title, e.g. `KAN-1` or `Round VAT per invoice !482`.
     pub label: String,
     pub kind: PromptKind,
     /// Values for the prompt file's `{name}` variables.

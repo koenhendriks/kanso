@@ -141,7 +141,11 @@ pub(super) fn merge_request(state: &State, mr: &MergeRequest, item: Option<Revie
     let mut job_log = None;
     let (kind, label) = match item {
         None if mine => (PromptKind::Feedback, format!("feedback {short}")),
-        None => (PromptKind::Review, format!("review {short}")),
+        // Named as the merge request reads in GitLab, to find it by.
+        None => (
+            PromptKind::Review,
+            format!("{} {}", mr.title.trim(), mr.reference()),
+        ),
         Some(ReviewItem::Thread(_, thread)) => {
             vars.extend(pairs([
                 ("thread_author", thread.author.clone()),
