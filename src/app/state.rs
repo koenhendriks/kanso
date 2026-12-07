@@ -599,6 +599,9 @@ pub enum SlackKey {
 pub enum SlackSection {
     /// What has news, from every other section, on top.
     Unread,
+    /// The few read conversations with the latest activity, from every other
+    /// section, under Unread.
+    Recent,
     /// One of `[[slack.groups]]`, by name.
     Group(String),
     /// Direct messages with one person.

@@ -217,6 +217,7 @@ fn render_pane(frame: &mut Frame, area: Rect, state: &State) {
                         "⏎ folds this group, x removes it. a on a conversation puts it in a group."
                     }
                     SlackSection::Unread
+                    | SlackSection::Recent
                     | SlackSection::Direct
                     | SlackSection::Groups
                     | SlackSection::Channels => {

@@ -65,8 +65,9 @@ pub struct Row {
     pub mentions: u32,
 }
 
-/// What has news on top, then the user's groups, direct messages, group
-/// messages and channels, each with the
+/// What has news on top, then the few read conversations with the latest
+/// activity, the user's groups, direct messages, group messages and
+/// channels, each with the
 /// latest activity first (what Slack gave no activity for after, by name)
 /// and its conversations left out when folded. While filtering, folds are
 /// ignored and sections without a match left out.
@@ -76,6 +77,9 @@ pub fn rows(state: &State) -> Vec<ListRow> {
 
 /// A row with its latest activity, to sort by.
 type Ranked = (Option<String>, Row);
+
+/// How many read conversations the Recent section holds.
+const RECENT: usize = 5;
 
 fn list(state: &State, unfold: bool) -> Vec<ListRow> {
     let Some(on) = state.slack.on() else {
@@ -88,15 +92,17 @@ fn list(state: &State, unfold: bool) -> Vec<ListRow> {
     let filtering = filter.is_some();
     // A conversation named in two groups shows in the first.
     let mut grouped: HashMap<&str, usize> = HashMap::new();
-    for (index, group) in (1..).zip(&on.groups) {
+    for (index, group) in (2..).zip(&on.groups) {
         for reference in &group.conversations {
             if let Some(conversation) = directory.find(reference) {
                 grouped.entry(conversation.id.as_str()).or_insert(index);
             }
         }
     }
-    let mut sections: Vec<(SlackSection, String, Vec<Ranked>)> =
-        vec![(SlackSection::Unread, "Unread".to_owned(), vec![])];
+    let mut sections: Vec<(SlackSection, String, Vec<Ranked>)> = vec![
+        (SlackSection::Unread, "Unread".to_owned(), vec![]),
+        (SlackSection::Recent, "Recent".to_owned(), vec![]),
+    ];
     sections.extend(
         on.groups
             .iter()
@@ -106,6 +112,32 @@ fn list(state: &State, unfold: bool) -> Vec<ListRow> {
     sections.push((SlackSection::Direct, "Direct messages".to_owned(), vec![]));
     sections.push((SlackSection::Groups, "Group messages".to_owned(), vec![]));
     sections.push((SlackSection::Channels, "Channels".to_owned(), vec![]));
+    let unread_in = |id: &str| {
+        on.activity.get(id).is_some_and(|a| {
+            a.unread
+                && match (&a.latest, &a.last_read) {
+                    (Some(latest), Some(read)) => ts_after(latest, read),
+                    _ => true,
+                }
+        })
+    };
+    // Picked before filtering, so a search does not move a conversation
+    // into Recent that is not there without one.
+    let mut recent: Vec<(&str, &str)> = directory
+        .conversations
+        .iter()
+        .filter(|c| !unread_in(&c.id))
+        .filter_map(|c| {
+            let latest = on.activity.get(&c.id)?.latest.as_deref()?;
+            Some((c.id.as_str(), latest))
+        })
+        .collect();
+    recent.sort_by(|(_, a), (_, b)| match (ts_after(a, b), ts_after(b, a)) {
+        (true, _) => std::cmp::Ordering::Less,
+        (_, true) => std::cmp::Ordering::Greater,
+        _ => std::cmp::Ordering::Equal,
+    });
+    let recent: HashSet<&str> = recent.into_iter().take(RECENT).map(|(id, _)| id).collect();
     for conversation in &directory.conversations {
         let label = directory.label(conversation);
         if let Some(filter) = &mut filter
@@ -115,13 +147,7 @@ fn list(state: &State, unfold: bool) -> Vec<ListRow> {
         }
         let activity = on.activity.get(&conversation.id);
         let latest = activity.and_then(|a| a.latest.clone());
-        let unread = activity.is_some_and(|a| {
-            a.unread
-                && match (&a.latest, &a.last_read) {
-                    (Some(latest), Some(read)) => ts_after(latest, read),
-                    _ => true,
-                }
-        });
+        let unread = unread_in(&conversation.id);
         let row = Row {
             id: conversation.id.clone(),
             label,
@@ -130,6 +156,7 @@ fn list(state: &State, unfold: bool) -> Vec<ListRow> {
         };
         let section = match (grouped.get(conversation.id.as_str()), &conversation.kind) {
             _ if unread => 0,
+            _ if recent.contains(conversation.id.as_str()) => 1,
             (Some(group), _) => *group,
             (None, ConversationKind::Direct { .. }) => direct,
             (None, ConversationKind::Group) => direct + 1,

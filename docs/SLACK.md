@@ -109,6 +109,8 @@ Conversation list with what is new, history and threads, posting and replying, r
 
 **After S2: unread.** Done. An Unread section on top gathers every conversation with news, out of its own section until read. `u` marks unread as Slack's "Mark unread" does: `conversations.mark` to just before the selected message (`ts_before`), or its latest from the list; the view goes back to the list, since the poll would otherwise read it again. In a thread `u` calls `subscriptions.thread.mark` with `read=0`, which the Slack web client uses and the public API does not document; a failure shows as an error. Kanso does not track thread read state itself, nor mark threads read when opening them.
 
+**After S2: recent.** Done. A Recent section under Unread holds the five read conversations with the latest activity (`latest` from the counts), moved out of their own sections as Unread does, so each conversation is listed once and the selection stays by id. They are picked before the `/` filter applies, so a search does not pull matches into Recent.
+
 **S3: aware.** Slack comes to you.
 Notifications for DMs and mentions, Dashboard entries for "asked on Slack" (a DM or mention naming one of your tickets or merge requests), "Discussed on Slack" via `search.messages` in the ticket detail and merge request panel.
 

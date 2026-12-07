@@ -5412,6 +5412,72 @@ mod tests {
     }
 
     #[test]
+    fn slack_recent_holds_the_latest_read_conversations_filtered_or_not() {
+        use crate::app::slack_view::{ListRow, rows};
+        use crate::domain::slack::{Activity, Conversation, ConversationKind};
+
+        let mut state = kan_board();
+        state.slack = slack_on();
+        let on = state.slack.on_mut().unwrap();
+        let Loadable::Ready(directory) = &mut on.directory else {
+            unreachable!()
+        };
+        directory.conversations.clear();
+        for n in 1..=7 {
+            directory.conversations.push(Conversation {
+                id: format!("C{n}"),
+                kind: ConversationKind::Channel { private: false },
+                name: format!("team-{n}"),
+                members: Some(3),
+            });
+            on.activity.insert(
+                format!("C{n}"),
+                Activity {
+                    last_read: Some("1600000000.000000".into()),
+                    latest: Some(format!("17000000{n:02}.000000")),
+                    mentions: 0,
+                    unread: n == 7,
+                },
+            );
+        }
+        let listed = |state: &State| -> Vec<String> {
+            rows(state)
+                .iter()
+                .map(|row| match row {
+                    ListRow::Section(s) => format!("{}:", s.title),
+                    ListRow::Conversation(c) => c.label.clone(),
+                })
+                .collect()
+        };
+        update(&mut state, alt('5'));
+        assert_eq!(
+            listed(&state),
+            [
+                "Unread:",
+                "#team-7",
+                "Recent:",
+                "#team-6",
+                "#team-5",
+                "#team-4",
+                "#team-3",
+                "#team-2",
+                "Channels:",
+                "#team-1"
+            ]
+        );
+
+        update(&mut state, key('/'));
+        for c in "team-1".chars() {
+            update(&mut state, key(c));
+        }
+        assert_eq!(
+            listed(&state),
+            ["Channels:", "#team-1"],
+            "not moved up by the search"
+        );
+    }
+
+    #[test]
     fn slack_unread_goes_on_top_and_u_marks_it_unread_again() {
         use crate::app::slack_view::{ListRow, rows};
         use crate::app::state::{SlackPane, SlackSection};
@@ -5438,7 +5504,7 @@ mod tests {
         update(&mut state, press(KeyCode::Enter));
         let cmds = update(&mut state, slack_history("C1"));
         assert!(matches!(cmds.as_slice(), [Cmd::SlackMark { .. }]));
-        assert_eq!(first(&state), SlackSection::Channels, "read: back in place");
+        assert_eq!(first(&state), SlackSection::Recent, "read: under Recent");
 
         let cmds = update(&mut state, key('u'));
         assert!(
