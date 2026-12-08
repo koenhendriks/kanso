@@ -24,6 +24,6 @@ It does **not** carry attendees, the organizer, or your per-event response statu
 ## Milestones
 
 - **O0 ICS backend** (done): fetch + parse + recurrence expansion, `[outlook]` config, keyring, `kanso outlook login`, `kanso outlook events`, `check_outlook`. Verified against the real feed: this week's events parse, recurrence expands, the doctor is green.
-- **O1 Read-only week view**: state, `outlook_view` + `ui/outlook`, all shell wiring (Alt+7, `Focus::Outlook`), a dedicated slow poll loop, cache, demo data, snapshot. "This week" agenda grouped by day, previous/next week navigation. Claude (`c`) opts out.
+- **O1 Read-only week view** (done): `app/outlook_view.rs` (rows, `act`, `shown`, `event`, selection by event id), `ui/outlook.rs`, all shell wiring (Alt+7, `Focus::Outlook`, `Cmd::OutlookFetch`, `OutlookEvent`), a slow poll tick (`sync.outlook_interval_secs`, default 120s), demo data and a snapshot. "This week" agenda grouped by day, with `H`/`L` for the previous/next week and `t` for this week; `o` opens the selected meeting (Teams link, else Outlook web); `/` filters by subject and location. The week is fetched on entry and on each tick, kept only in memory (no disk cache yet). Claude (`c`) opts out.
 - **O2 Event detail**: subject, time, location, busy/free, description via the shared `markdown_body`, Teams join link; `o` opens in Outlook web, `J` joins the online meeting. No attendee list (not in the feed).
 - **Later**: RSVP (needs Graph + admin consent); Outlook email; a dashboard "next meeting" and notifications.

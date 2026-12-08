@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 80, 30)"
 ---
-" kanso   1 2 3 4 5 6 Settings                                                Me "
+" kanso   1 2 3 4 5 6 Settings   7                                            Me "
 "────────────────────────────────────────────────────────────────────────────────"
 " ╭ Jira ──────────────────────────────────────────────────────────────────────╮ "
 " │   Site                   https://example.atlassian.net                     │ "

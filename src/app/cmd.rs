@@ -9,7 +9,8 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::msg::{
-    CreateFailure, Created, LaunchEvent, Msg, Saved, SettingsEvent, SlackEvent, TermEvent,
+    CreateFailure, Created, LaunchEvent, Msg, OutlookEvent, Saved, SettingsEvent, SlackEvent,
+    TermEvent,
 };
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::LaunchSpec;
@@ -146,6 +147,11 @@ pub enum Cmd {
     /// The Slack list's groups, into `[[slack.groups]]` in the config.
     SaveSlackGroups(Vec<crate::config::SlackGroup>),
     SaveSlackFolds(Vec<crate::app::state::SlackSection>),
+    /// This week's calendar events from the Outlook feed, for the week
+    /// starting on `week_start`.
+    OutlookFetch {
+        week_start: jiff::civil::Date,
+    },
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     PaletteSearch(String),
@@ -284,6 +290,7 @@ pub struct Executor {
     pub launch_task: Option<JoinHandle<()>>,
     pub gitlab: Option<GitlabClient>,
     pub slack: Option<crate::slack::SlackClient>,
+    pub outlook: Option<crate::outlook::OutlookClient>,
     pub jira: JiraClient,
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
     /// Running chat processes, by the key of their session.
@@ -1311,6 +1318,37 @@ impl Executor {
                     if let Err(err) = store.save_value(SLACK_FOLDS_KEY, folded).await {
                         tracing::warn!(%err, "could not save which Slack sections are folded");
                     }
+                });
+            }
+            Cmd::OutlookFetch { week_start } => {
+                let tx = self.tx.clone();
+                let Some(client) = self.outlook.clone() else {
+                    tracing::debug!("Outlook fetch without a feed");
+                    let _ = tx.send(Msg::Outlook(OutlookEvent::Failed {
+                        week_start,
+                        error: "Outlook is not set up".into(),
+                    }));
+                    return;
+                };
+                let _ = tx.send(Msg::Outlook(OutlookEvent::Started));
+                tokio::spawn(async move {
+                    let tz = jiff::tz::TimeZone::system();
+                    let window = crate::outlook::Window::week_of(week_start);
+                    let request =
+                        Request::start(format!("Outlook events for the week of {week_start}"));
+                    let result = request.finish(client.fetch_events(window, &tz).await);
+                    let msg = match result {
+                        Ok(events) => OutlookEvent::Finished {
+                            week_start,
+                            events,
+                            at: jiff::Timestamp::now(),
+                        },
+                        Err(err) => OutlookEvent::Failed {
+                            week_start,
+                            error: err.to_string(),
+                        },
+                    };
+                    let _ = tx.send(Msg::Outlook(msg));
                 });
             }
             Cmd::SaveSlack { recents, shares } => {

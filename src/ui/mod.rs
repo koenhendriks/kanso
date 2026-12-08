@@ -11,6 +11,7 @@ pub mod links;
 mod merge_requests;
 mod modal;
 mod mr;
+mod outlook;
 mod palette;
 mod sections;
 mod settings;
@@ -94,6 +95,10 @@ fn draw(frame: &mut Frame, state: &State) {
         }
         View::Settings => {
             settings::render(frame, main, state);
+            None
+        }
+        View::Outlook => {
+            outlook::render(frame, main, state);
             None
         }
     };
@@ -469,6 +474,85 @@ mod tests {
             index: 0,
         };
         assert_snapshot!("slack_image_full_size", render(&state, 100, 10));
+    }
+
+    #[test]
+    fn outlook_shows_the_week_grouped_by_day() {
+        use crate::app::state::{Loadable, Outlook, OutlookOn};
+        use crate::domain::outlook::{CalendarEvent, ShowAs};
+        use jiff::civil::{Date, date};
+        use jiff::tz::TimeZone;
+
+        // A fixed past week in a named zone, so the snapshot is the same on
+        // any machine and never lands on the real "this week" or "today".
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        let monday = date(2024, 6, 3);
+        let at = |d: Date, h: i8, m: i8| d.at(h, m, 0, 0).to_zoned_datetime(tz.clone()).unwrap();
+        let shift = |offset: i64| crate::outlook::shift_days(monday, offset);
+        let event = |id: &str, subject: &str, start, end, status, online: bool, all_day: bool| {
+            CalendarEvent {
+                id: id.into(),
+                subject: subject.into(),
+                start,
+                end,
+                all_day,
+                location: (!online).then(|| "Koffiecorner".to_owned()),
+                status,
+                cancelled: false,
+                online_join_url: online
+                    .then(|| "https://teams.microsoft.com/l/meetup-join/x".to_owned()),
+                body: String::new(),
+                web_link: Some("https://outlook.office365.com/calendar/x".into()),
+            }
+        };
+        let events = vec![
+            event(
+                "e1",
+                "Sprint planning",
+                at(monday, 10, 0),
+                at(monday, 11, 0),
+                ShowAs::Busy,
+                true,
+                false,
+            ),
+            event(
+                "e2",
+                "Daily standup",
+                at(shift(1), 9, 15),
+                at(shift(1), 9, 45),
+                ShowAs::Busy,
+                true,
+                false,
+            ),
+            event(
+                "e3",
+                "Papa dag",
+                at(shift(2), 0, 0),
+                at(shift(3), 0, 0),
+                ShowAs::OutOfOffice,
+                false,
+                true,
+            ),
+            event(
+                "e4",
+                "Design review",
+                at(shift(3), 13, 0),
+                at(shift(3), 14, 0),
+                ShowAs::Tentative,
+                true,
+                false,
+            ),
+        ];
+        let mut state = state();
+        state.view = View::Outlook;
+        state.outlook = Outlook::On(Box::new(OutlookOn {
+            events: Loadable::Ready(events),
+            week_start: monday,
+            fetching: false,
+            at: None,
+        }));
+        state.outlook_view.selected = Some("e2".into());
+        assert_snapshot!("outlook_week", render(&state, 100, 20));
     }
 
     #[test]

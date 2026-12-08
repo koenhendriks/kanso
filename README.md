@@ -153,6 +153,12 @@ A conversation and a thread have a message box at the bottom. `j` past the newes
 
 A message that names a ticket (`SHOP-142`) or merge request (`storefront!476`, or its link) works like it in the rest of Kanso: `\` opens the ticket, `O` the merge request, `Y` copies the ticket's link, `f` sends it on. `y` copies the message's own link, `o` opens it in the Slack desktop app, at the message, `/` filters the list by name and `c` starts Claude on the conversation or thread (see [Claude Code sessions](#claude-code-sessions)).
 
+## Outlook
+
+Alt+7 shows your Microsoft 365 calendar: this week's meetings as an agenda, grouped by day, with the time, the subject, the location, an `(online)` mark for a Teams meeting and a `[free]`, `[tentative]` or `[out of office]` tag where it is not a plain busy block. `j`/`k` move between meetings, `H`/`L` step to the previous or next week, `t` jumps back to this week, `o` opens the selected meeting (its Teams link, else the event in Outlook on the web) and `/` filters by subject or location. The calendar is read-only: there is no RSVP, and `c` does nothing here. The week in view is refreshed on a timer.
+
+No app registration or admin consent is needed: Kanso reads a published iCalendar (`.ics`) feed, the "Publish a calendar" link Outlook gives you. `kanso outlook login <url>` (or the setup) checks the feed and keeps its URL in the system keyring; the URL grants read access to the calendar, so it is only ever sent to the feed's host and never logged. A published feed carries no attendees or response status, which is why the view shows the busy status in their place. `docs/OUTLOOK.md` has the design and why a feed rather than Graph.
+
 ## Colors
 
 On [Omarchy](https://omarchy.org) Kanso uses the active theme's palette and follows theme switches while it runs. Elsewhere it uses your terminal's colors, so it matches whatever terminal theme you have. Set `theme = "terminal"` under `[ui]` to always use the terminal's colors.
@@ -163,7 +169,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 | Key | Action |
 |---|---|
-| `Alt+1` to `Alt+6` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Settings (shown as tabs in the title bar) |
+| `Alt+1` to `Alt+7` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Settings / Outlook (shown as tabs in the title bar) |
 | `[` / `]` | the previous / next view, wrapping around |
 | `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
@@ -240,7 +246,7 @@ Alt+4 lists every Claude session Kanso started: the running ones, then the ones 
 
 The Claude tab in the title bar carries a live count, visible from every view: a braille spinner (animated while any session runs) with how many sessions are working, and a green dot with how many have finished a turn and wait for you. A session busy with a background agent or a permission prompt counts as working.
 
-`Enter` (or `c`) opens the session in the view itself, between Kanso's title bar and status bar, with the list of sessions kept beside it as a sidebar and the open one highlighted there. It is the real `claude`, and every key goes to it (including `Shift+Enter` and `Shift+Tab`, carried through with the kitty keyboard protocol) and the mouse wheel scrolls its history, except `Ctrl-]`, which moves to the sidebar, and `Alt+1` to `Alt+6`, which still switch views (the session stays open, and Alt+4 brings it back). In the sidebar, `Enter` opens another session in its place, `Ctrl-]` or `l` goes back to Claude and `Esc` closes the session, leaving the list over the whole view; the session keeps running. An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and opens it here.
+`Enter` (or `c`) opens the session in the view itself, between Kanso's title bar and status bar, with the list of sessions kept beside it as a sidebar and the open one highlighted there. It is the real `claude`, and every key goes to it (including `Shift+Enter` and `Shift+Tab`, carried through with the kitty keyboard protocol) and the mouse wheel scrolls its history, except `Ctrl-]`, which moves to the sidebar, and `Alt+1` to `Alt+7`, which still switch views (the session stays open, and Alt+4 brings it back). In the sidebar, `Enter` opens another session in its place, `Ctrl-]` or `l` goes back to Claude and `Esc` closes the session, leaving the list over the whole view; the session keeps running. An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and opens it here.
 
 The sessions run on Kanso's own tmux server (`tmux -L kanso`), so they keep running when you switch views or quit Kanso, and are there again when it starts; tmux is needed for this, and `kanso doctor` checks it. Sessions started before the Claude view, in a window of your own tmux, are listed too: `Enter` switches your tmux to that window, and once such a session ends it continues in the Claude view.
 

@@ -39,9 +39,12 @@ pub enum Action {
     ReviewMr,
     Menu,
     MoveMenu,
-    /// `H` / `L`: the ticket to the previous / next board column.
+    /// `H` / `L`: the ticket to the previous / next board column, or the
+    /// Outlook view to the previous / next week.
     StepLeft,
     StepRight,
+    /// `t` in the Outlook view: jump back to this week.
+    Today,
     /// `/`: start typing the board filter.
     Filter,
     /// `a`: chat with Claude about the ticket or merge request.
@@ -138,6 +141,7 @@ impl Action {
         ("move_menu", Action::MoveMenu),
         ("step_left", Action::StepLeft),
         ("step_right", Action::StepRight),
+        ("today", Action::Today),
         ("filter", Action::Filter),
         ("chat", Action::Chat),
         ("help", Action::Help),
@@ -511,6 +515,27 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('u') => Some(Discard),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('/') => Some(Filter),
+            KeyCode::Esc => Some(Back),
+            KeyCode::Char('?') => Some(Help),
+            _ => None,
+        };
+    }
+
+    if view == View::Outlook {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('r') => Some(Refresh),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Char('H') | KeyCode::Left => Some(StepLeft),
+            KeyCode::Char('L') | KeyCode::Right => Some(StepRight),
+            KeyCode::Char('t') => Some(Today),
+            KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('/') => Some(Filter),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),

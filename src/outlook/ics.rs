@@ -26,6 +26,12 @@ pub struct Window {
     pub end: Date,
 }
 
+/// `date` moved by `days` (negative moves back), over the same day-number math
+/// the expander uses, so it needs no calendar-crate arithmetic API.
+pub fn shift_days(date: Date, days: i64) -> Date {
+    date_from_day_number(day_number(date) + days)
+}
+
 impl Window {
     /// The Monday-to-Sunday week containing `day`.
     pub fn week_of(day: Date) -> Window {

@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use reqwest::StatusCode;
 use secrecy::{ExposeSecret, SecretString};
 
-pub use ics::Window;
+pub use ics::{Window, shift_days};
 
 use crate::config::OutlookConfig;
 use crate::domain::outlook::CalendarEvent;

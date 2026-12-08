@@ -23,6 +23,7 @@ pub enum Msg {
     Sync(SyncEvent),
     Gitlab(GitlabEvent),
     Slack(SlackEvent),
+    Outlook(OutlookEvent),
     /// `updated_at`, `updated` and `status` below say which version a
     /// request was made for; an answer for an older one is dropped, so a
     /// slow reply never overwrites a newer one.
@@ -280,6 +281,24 @@ pub enum SlackEvent {
         url: String,
         result: Result<super::state::ImageData, String>,
     },
+}
+
+#[derive(Debug)]
+pub enum OutlookEvent {
+    Started,
+    /// This week's events, for the week that was asked for (so a late answer
+    /// for another week is dropped).
+    Finished {
+        week_start: jiff::civil::Date,
+        events: Vec<crate::domain::outlook::CalendarEvent>,
+        at: Timestamp,
+    },
+    Failed {
+        week_start: jiff::civil::Date,
+        error: String,
+    },
+    /// The poll: refetch the shown week if the view is up.
+    Tick,
 }
 
 #[derive(Debug)]

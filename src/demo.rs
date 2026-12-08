@@ -315,6 +315,13 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             key,
             result: Ok(()),
         }),
+        Cmd::OutlookFetch { week_start } => {
+            Some(Msg::Outlook(crate::app::msg::OutlookEvent::Finished {
+                events: outlook_week(Timestamp::now(), week_start),
+                week_start,
+                at: Timestamp::now(),
+            }))
+        }
         Cmd::SlackHistory(channel) => {
             // What the demo already shows, posts included, stays.
             let kept = match state.slack.on().and_then(|on| on.history.get(&channel)) {
@@ -502,6 +509,7 @@ pub fn state(now: Timestamp) -> State {
     state.gitlab.enabled = true;
     state.gitlab.sync.last_ok = Some(now - 12.seconds());
     state.slack = slack(now);
+    state.outlook = outlook(now);
 
     let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
@@ -997,6 +1005,116 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
         at: now - 2.hours(),
     }];
     crate::app::state::Slack::On(Box::new(on))
+}
+
+/// A made-up week of meetings, so Alt+7 has something to show without M365.
+/// Built around `now`, so the demo always opens on the current week.
+fn outlook(now: Timestamp) -> crate::app::state::Outlook {
+    use crate::app::state::{Loadable, Outlook, OutlookOn};
+    use jiff::tz::TimeZone;
+
+    let monday =
+        crate::outlook::Window::week_of(now.to_zoned_datetime(TimeZone::system()).date()).start;
+    Outlook::On(Box::new(OutlookOn {
+        events: Loadable::Ready(outlook_week(now, monday)),
+        week_start: monday,
+        fetching: false,
+        at: Some(now),
+    }))
+}
+
+/// The demo's events for the week starting on `monday`, so navigating to any
+/// week shows the same made-up agenda rather than an empty one.
+fn outlook_week(
+    now: Timestamp,
+    monday: jiff::civil::Date,
+) -> Vec<crate::domain::outlook::CalendarEvent> {
+    use crate::domain::outlook::{CalendarEvent, ShowAs};
+    use jiff::civil::Date;
+    use jiff::tz::TimeZone;
+
+    let tz = TimeZone::system();
+    let day = |offset: i64| crate::outlook::shift_days(monday, offset);
+    let at = |date: Date, h: i8, m: i8| {
+        date.at(h, m, 0, 0)
+            .to_zoned_datetime(tz.clone())
+            // A DST gap would reject the wall time; these demo times miss it.
+            .unwrap_or_else(|_| now.to_zoned_datetime(tz.clone()))
+    };
+    let meeting = |id: &str, subject: &str, start, end, status, online: bool| CalendarEvent {
+        id: id.into(),
+        subject: subject.into(),
+        start,
+        end,
+        all_day: false,
+        location: online.then(|| "Microsoft Teams Meeting".to_owned()),
+        status,
+        cancelled: false,
+        online_join_url: online
+            .then(|| "https://teams.microsoft.com/l/meetup-join/demo".to_owned()),
+        body: String::new(),
+        web_link: Some("https://outlook.office365.com/calendar/demo".into()),
+    };
+
+    vec![
+        meeting(
+            "e1",
+            "Sprint planning",
+            at(day(0), 10, 0),
+            at(day(0), 11, 0),
+            ShowAs::Busy,
+            true,
+        ),
+        CalendarEvent {
+            location: Some("Koffiecorner".into()),
+            ..meeting(
+                "e2",
+                "1:1 with Mila",
+                at(day(0), 15, 0),
+                at(day(0), 15, 30),
+                ShowAs::Busy,
+                false,
+            )
+        },
+        meeting(
+            "e3",
+            "Daily standup",
+            at(day(1), 9, 15),
+            at(day(1), 9, 45),
+            ShowAs::Busy,
+            true,
+        ),
+        CalendarEvent {
+            all_day: true,
+            ..meeting(
+                "e4",
+                "Papa dag",
+                at(day(2), 0, 0),
+                at(day(3), 0, 0),
+                ShowAs::OutOfOffice,
+                false,
+            )
+        },
+        meeting(
+            "e5",
+            "Design review: search filters",
+            at(day(3), 13, 0),
+            at(day(3), 14, 0),
+            ShowAs::Tentative,
+            true,
+        ),
+        CalendarEvent {
+            location: Some("Server room".into()),
+            ..meeting(
+                "e6",
+                "Release storefront",
+                at(day(4), 16, 0),
+                at(day(4), 16, 30),
+                ShowAs::Free,
+                false,
+            )
+        },
+    ]
 }
 
 fn slack_ts(at: Timestamp) -> String {

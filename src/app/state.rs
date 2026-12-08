@@ -465,6 +465,55 @@ impl Slack {
     }
 }
 
+/// The Outlook calendar as the app knows it. Read-only, from a published ICS
+/// feed (see `docs/OUTLOOK.md`).
+#[derive(Debug, Default)]
+pub enum Outlook {
+    /// Not set up, or turned off.
+    #[default]
+    Off,
+    /// Set up, but the feed URL could not be read.
+    Broken(String),
+    On(Box<OutlookOn>),
+}
+
+#[derive(Debug)]
+pub struct OutlookOn {
+    /// The events of `week_start`'s week; `Loading` until the feed answers.
+    pub events: Loadable<Vec<crate::domain::outlook::CalendarEvent>>,
+    /// The Monday of the week shown, which `H`/`L` move and the fetch window
+    /// follows.
+    pub week_start: jiff::civil::Date,
+    /// A fetch is under way, so a tick does not pile another on.
+    pub fetching: bool,
+    /// When the shown events were last loaded.
+    pub at: Option<Timestamp>,
+}
+
+impl Outlook {
+    pub fn on(&self) -> Option<&OutlookOn> {
+        match self {
+            Self::On(on) => Some(&**on),
+            _ => None,
+        }
+    }
+
+    pub fn on_mut(&mut self) -> Option<&mut OutlookOn> {
+        match self {
+            Self::On(on) => Some(&mut **on),
+            _ => None,
+        }
+    }
+}
+
+/// The Outlook view's own cursor and filter, kept by event id so it survives
+/// a refetch.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OutlookView {
+    pub filter: ListFilter,
+    pub selected: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchProgress {
     pub title: String,
@@ -512,6 +561,7 @@ pub enum View {
     Claude,
     Slack,
     Settings,
+    Outlook,
 }
 
 impl View {
@@ -525,18 +575,20 @@ impl View {
             Self::Claude => Focus::Claude(ClaudeFocus::List),
             Self::Slack => Focus::Slack(SlackFocus::List),
             Self::Settings => Focus::Settings(SettingsFocus::List),
+            Self::Outlook => Focus::Outlook(OutlookFocus::List),
         }
     }
 
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
         Self::Claude,
         Self::Slack,
         Self::Settings,
+        Self::Outlook,
     ];
 
     pub fn title(self) -> &'static str {
@@ -547,6 +599,7 @@ impl View {
             Self::Claude => "Claude",
             Self::Slack => "Slack",
             Self::Settings => "Settings",
+            Self::Outlook => "Outlook",
         }
     }
 
@@ -586,6 +639,12 @@ pub enum Focus {
     Claude(ClaudeFocus),
     Slack(SlackFocus),
     Settings(SettingsFocus),
+    Outlook(OutlookFocus),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlookFocus {
+    List,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1954,6 +2013,8 @@ pub struct State {
     pub palette_recents: Vec<super::palette::Target>,
     pub slack: Slack,
     pub slack_view: SlackView,
+    pub outlook: Outlook,
+    pub outlook_view: OutlookView,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
     pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
@@ -2009,6 +2070,8 @@ impl State {
             palette_recents: Vec::new(),
             slack: Slack::Off,
             slack_view: SlackView::default(),
+            outlook: Outlook::Off,
+            outlook_view: OutlookView::default(),
             create_types: None,
             spinner: 0,
             dirty: true,
@@ -2063,6 +2126,7 @@ impl State {
                 SlackPane::Conversation { .. } => SlackFocus::Conversation,
                 SlackPane::Thread { .. } => SlackFocus::Thread,
             }),
+            (View::Outlook, _) => Focus::Outlook(OutlookFocus::List),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) => Focus::Board,
         }
@@ -2100,7 +2164,7 @@ impl State {
                     Row::NewChat | Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
                 }
             }
-            Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) => None,
+            Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) | Focus::Outlook(_) => None,
         }
     }
 
@@ -2167,7 +2231,7 @@ impl State {
                     Row::NewChat | Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
                 }
             }
-            Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) => None,
+            Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) | Focus::Outlook(_) => None,
         }
     }
 
@@ -2186,6 +2250,7 @@ impl State {
             View::Slack => {
                 (self.slack_view.pane == SlackPane::List).then_some(&self.slack_view.filter)
             }
+            View::Outlook => Some(&self.outlook_view.filter),
             View::Settings => match &self.settings {
                 Loadable::Ready(settings) if settings.pane == SettingsPane::List => {
                     Some(&settings.filter)
@@ -2203,6 +2268,7 @@ impl State {
             View::MergeRequests => &mut self.gitlab.filter,
             View::Claude => &mut self.claude_view.filter,
             View::Slack => &mut self.slack_view.filter,
+            View::Outlook => &mut self.outlook_view.filter,
             View::Settings => match &mut self.settings {
                 Loadable::Ready(settings) => &mut settings.filter,
                 _ => return None,

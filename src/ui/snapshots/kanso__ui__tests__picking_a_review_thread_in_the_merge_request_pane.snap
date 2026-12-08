@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 130, 22)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings                                            Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings   7 Outlook                                Me "
 "──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 "╭ My merge requests 1 ─────────────────────────────────────────╮ ╭ group/api !482 ───────────────────────────────────────────────╮"
 "│ ▸ !482 ✓ 1/2 ✎2  Export invoices as CSV  group/api  KAN-1    │ │Branch     KAN-1-export                                        │"

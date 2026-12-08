@@ -55,6 +55,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                     View::Claude => "ticket, label, title, repo",
                     View::Slack => "person, channel",
                     View::Settings => "setting, section, prompt",
+                    View::Outlook => "subject, location",
                 },
             );
             rest

@@ -12,6 +12,7 @@ use super::keymap::{self, Action};
 use super::launch;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
+use super::outlook_view;
 use super::palette;
 use super::review;
 use super::settings;
@@ -275,6 +276,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Slack(event) => {
             state.dirty = true;
             slack_view::event(state, event)
+        }
+        Msg::Outlook(event) => {
+            state.dirty = true;
+            outlook_view::event(state, event)
         }
         Msg::MrDetail {
             id,
@@ -745,6 +750,15 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 }
             },
             _ => slack_view::act(state, action),
+        };
+    }
+    if state.view == View::Outlook {
+        return match action {
+            Action::Quit => {
+                state.quit = true;
+                vec![]
+            }
+            _ => outlook_view::act(state, action),
         };
     }
     if state.view == View::Dashboard && state.dashboard_panel_open() {
@@ -1623,6 +1637,7 @@ fn shown(state: &mut State) -> Vec<Cmd> {
         View::Settings => settings::shown(state),
         View::Dashboard => dashboard::shown(state),
         View::Slack => slack_view::shown(state),
+        View::Outlook => outlook_view::shown(state),
         View::Board | View::Claude => vec![],
     }
 }
@@ -1846,6 +1861,7 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
             }
         }
         View::Slack => slack_view::reselect(state),
+        View::Outlook => outlook_view::reselect(state),
         View::Dashboard | View::Claude => {}
     }
 }
@@ -2943,7 +2959,7 @@ mod tests {
         update(&mut state, key('['));
         assert_eq!(state.view, View::Dashboard);
         update(&mut state, key('['));
-        assert_eq!(state.view, View::Settings, "from the first to the last");
+        assert_eq!(state.view, View::Outlook, "from the first to the last");
         update(&mut state, key(']'));
         assert_eq!(state.view, View::Dashboard);
     }
@@ -5264,6 +5280,14 @@ mod tests {
         assert_eq!(task.label, "slack KAN-1");
         assert_eq!(var(&task, "channel"), "#otter-dev");
         assert!(var(&task, "thread").contains("Is KAN-1 done?"));
+
+        // The calendar is read-only: `c` opts out there, like the settings.
+        update(&mut state, alt('7'));
+        assert_eq!(state.view, View::Outlook);
+        assert!(
+            super::super::claude_task::current(&state).is_err(),
+            "Claude does not work on calendar events"
+        );
     }
 
     fn slack_on() -> crate::app::state::Slack {

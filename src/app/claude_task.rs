@@ -79,8 +79,9 @@ fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
                 _ => Err("Claude works on tickets and merge requests".to_owned()),
             }
         }
-        // The settings are Kanso's own, nothing Claude works on.
-        Focus::Settings(_) | Focus::Claude(ClaudeFocus::Session) => {
+        // The settings are Kanso's own, and the calendar is read-only;
+        // nothing Claude works on.
+        Focus::Settings(_) | Focus::Claude(ClaudeFocus::Session) | Focus::Outlook(_) => {
             Err("Claude works on tickets and merge requests".to_owned())
         }
         Focus::Board => {

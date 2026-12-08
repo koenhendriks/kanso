@@ -5,7 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::keymap::{self, Action, Keymap};
 use crate::app::state::{
-    ClaudeFocus, Focus, ItemView, Mode, MrPane, SettingsFocus, SlackFocus, TicketPane, View,
+    ClaudeFocus, Focus, ItemView, Mode, MrPane, OutlookFocus, SettingsFocus, SlackFocus,
+    TicketPane, View,
 };
 
 /// A key, or keys, and what it does there. An empty key is a hint without
@@ -224,7 +225,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Claude(ClaudeFocus::Session) => &[
             ("ctrl-]", "sessions"),
-            ("alt+1..6", "views"),
+            ("alt+1..7", "views"),
             ("", "other keys go to Claude"),
         ],
         Focus::Claude(ClaudeFocus::Sidebar) => &[
@@ -337,6 +338,17 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("esc/↑", "messages"),
             ("ctrl-c", "clear"),
         ],
+        Focus::Outlook(OutlookFocus::List) => &[
+            ("j/k", "move"),
+            ("H/L", "week"),
+            ("t", "this week"),
+            ("o", "open"),
+            ("/", "filter"),
+            ("r", "refresh"),
+            ("[/]", "views"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),
             ("c/C", "claude"),
@@ -350,8 +362,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
     (
-        "alt+1..6",
-        "dashboard / board / merge requests / claude / slack / settings",
+        "alt+1..7",
+        "dashboard / board / merge requests / claude / slack / settings / outlook",
     ),
     ("[/]", "previous / next view"),
     ("g/G", "first / last"),
@@ -406,6 +418,7 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
         Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),
         Focus::Settings(SettingsFocus::List) => Some((View::Settings, Mode::Board)),
+        Focus::Outlook(_) => Some((View::Outlook, Mode::Board)),
     };
     let ascii = super::glyphs::ascii();
     list.iter()

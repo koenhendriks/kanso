@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 100, 10)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude ⠋ 1 ● 1   5 Slack   6 Settings      Me "
+" kanso   1 2 3 4 Claude ⠋ 1 ● 1   5 6 7                                                          Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────"
 "                         │Welcome to Claude Code                                                    "
 " Running                 │                                                                          "
@@ -11,4 +11,4 @@ expression: "render(&state, 100, 10)"
 "   ● KAN-1               │                                                                          "
 "     working on the tick │                                                                          "
 "                         │                                                                          "
-" ctrl-] sessions  alt+1..6 views  other keys go to Claude                       synced 14 Nov 22:13 "
+" ctrl-] sessions  alt+1..7 views  other keys go to Claude                       synced 14 Nov 22:13 "

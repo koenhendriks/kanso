@@ -9,6 +9,7 @@ pub mod keymap;
 mod launch;
 mod menu;
 pub mod msg;
+pub mod outlook_view;
 pub mod palette;
 mod review;
 pub mod settings;
@@ -188,6 +189,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     if slack.is_some() {
         spawn_slack_tick(tx.clone());
     }
+    let outlook = start_outlook(&config, &mut state);
+    if outlook.is_some() {
+        spawn_outlook_tick(tx.clone(), config.sync.outlook_interval_secs);
+    }
     spawn_signal_handler(tx.clone())?;
     // Kanso's own tmux server runs the Claude sessions, in tmux or not.
     spawn_tmux_poll(
@@ -212,6 +217,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         launch_task: None,
         gitlab,
         slack,
+        outlook,
         jira: client,
         referenced_mrs,
         chats: HashMap::new(),
@@ -360,6 +366,28 @@ async fn start_slack(
     };
     state.slack = state::Slack::On(Box::new(on));
     (Some(client), stale)
+}
+
+/// Builds the Outlook client and seeds the view at this week; `None` when
+/// Outlook is off, with `state.outlook` left `Off` or set `Broken`. The first
+/// fetch happens on entry (`outlook_view::shown`), not here.
+fn start_outlook(config: &Config, state: &mut State) -> Option<crate::outlook::OutlookClient> {
+    let client = match crate::outlook::client(&config.outlook) {
+        Ok(Some(client)) => client,
+        Ok(None) => return None,
+        Err(err) => {
+            tracing::warn!(%err, "Outlook is set up, but its feed could not be read");
+            state.outlook = state::Outlook::Broken(err);
+            return None;
+        }
+    };
+    state.outlook = state::Outlook::On(Box::new(state::OutlookOn {
+        events: state::Loadable::Loading,
+        week_start: outlook_view::this_week(),
+        fetching: false,
+        at: None,
+    }));
+    Some(client)
 }
 
 /// `Ok(None)` when GitLab is not configured; `Err` when it is but the token
@@ -553,6 +581,22 @@ fn spawn_slack_tick(tx: UnboundedSender<Msg>) {
         loop {
             every.tick().await;
             if tx.send(Msg::Slack(msg::SlackEvent::Tick)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// The Outlook view refetches the shown week on these ticks; a calendar
+/// changes slowly, so the interval is in minutes, not seconds.
+fn spawn_outlook_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(interval_secs.max(30)));
+        // The first tick fires at once; the entry fetch already covers it.
+        every.tick().await;
+        loop {
+            every.tick().await;
+            if tx.send(Msg::Outlook(msg::OutlookEvent::Tick)).is_err() {
                 return;
             }
         }

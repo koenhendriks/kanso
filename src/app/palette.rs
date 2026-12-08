@@ -1352,7 +1352,8 @@ fn in_view(state: &State) -> Vec<Target> {
             };
             targets.extend(id.map(|id| Target::Slack { id: id.to_owned() }));
         }
-        Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
+        // The calendar is read-only and holds nothing the palette acts on.
+        Focus::Outlook(_) | Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
     }
     // The merge request and the ticket of what is selected, in every view.
     let mr = state.mr_in_view().map(|mr| mr.id.clone());
