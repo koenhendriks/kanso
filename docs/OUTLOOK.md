@@ -4,7 +4,7 @@ Your Microsoft 365 Outlook calendar as a view of its own (Alt+7), so meetings si
 
 ## Auth: device code flow
 
-`kanso outlook login` runs the OAuth 2.0 device code flow (RFC 8628): it prints a URL and a short code, you sign in to Microsoft in a browser, and Kanso polls until you authorize. No app registration is needed: it reuses Microsoft's public client id for the Azure CLI (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`, a FOCI client usable for delegated Graph access), both overridable in `[outlook]`.
+`kanso outlook login` runs the OAuth 2.0 device code flow (RFC 8628): it prints a URL and a short code, you sign in to Microsoft in a browser, and Kanso polls until you authorize. No app registration is needed: it reuses the "Microsoft Graph Command Line Tools" public client (`14d82eec-204b-4c2f-b7e8-296a70dab67e`), a Microsoft first-party app preauthorized for delegated Graph scopes over device code. (The Azure CLI client id `04b07795-...` is not preauthorized for Graph and fails with `AADSTS65002`.) Both client id and tenant are overridable in `[outlook]`.
 
 - Scope: `https://graph.microsoft.com/Calendars.ReadWrite offline_access openid profile` (read plus RSVP, a refresh token, and the id claims the doctor check reads).
 - Tenant: configurable, default `organizations` (work and school accounts). Device code is not supported under `common`.

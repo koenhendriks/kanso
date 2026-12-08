@@ -192,7 +192,7 @@ mod tests {
     /// seeded so calls do not try to refresh against the real sign-in host.
     async fn signed_in(base: &str) -> OutlookClient {
         let c = OutlookClient::new(
-            auth::AZURE_CLI_CLIENT_ID.to_owned(),
+            auth::DEFAULT_CLIENT_ID.to_owned(),
             "organizations".to_owned(),
             SecretString::from("refresh-token".to_owned()),
             false,

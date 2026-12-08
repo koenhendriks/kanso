@@ -121,7 +121,7 @@ async fn outlook_login(paths: &Paths) -> Result<()> {
         .str("outlook", "client_id")
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .unwrap_or(outlook::auth::AZURE_CLI_CLIENT_ID)
+        .unwrap_or(outlook::auth::DEFAULT_CLIENT_ID)
         .to_owned();
     let tenant = doc
         .str("outlook", "tenant")
@@ -174,7 +174,7 @@ async fn outlook_login(paths: &Paths) -> Result<()> {
     if tenant != outlook::auth::DEFAULT_TENANT {
         doc.set_str("outlook", "tenant", &tenant);
     }
-    if client_id != outlook::auth::AZURE_CLI_CLIENT_ID {
+    if client_id != outlook::auth::DEFAULT_CLIENT_ID {
         doc.set_str("outlook", "client_id", &client_id);
     }
     doc.save().wrap_err("saving the config")?;

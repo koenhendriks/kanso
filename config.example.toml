@@ -61,12 +61,13 @@ conversations = ["@mila"]
 
 # Microsoft 365 Outlook calendar, over Microsoft Graph. `kanso outlook login`
 # runs the device code sign-in and stores the refresh token in the keyring.
-# client_id defaults to the Azure CLI's public id (no app registration needed);
-# tenant defaults to "organizations" (work and school accounts).
+# client_id defaults to the Microsoft Graph Command Line Tools app (no app
+# registration needed); tenant defaults to "organizations" (work and school
+# accounts).
 [outlook]
 enabled = false
 refresh = { keyring = "outlook-refresh" }
-# client_id = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
+# client_id = "14d82eec-204b-4c2f-b7e8-296a70dab67e"
 # tenant = "organizations"
 
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.

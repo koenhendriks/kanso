@@ -13,9 +13,11 @@ use secrecy::{ExposeSecret, SecretString};
 use super::client::OutlookError;
 use super::dto::{DeviceCodeResponse, OauthError, TokenResponse};
 
-/// Microsoft's public client id for the Azure CLI, a FOCI client usable for
-/// delegated Graph access without registering an app.
-pub const AZURE_CLI_CLIENT_ID: &str = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
+/// The "Microsoft Graph Command Line Tools" public client, a Microsoft
+/// first-party app preauthorized for delegated Graph scopes over device code
+/// (the Azure CLI client is not: it fails with AADSTS65002 for Graph). Lets
+/// Kanso sign in without registering an app of its own.
+pub const DEFAULT_CLIENT_ID: &str = "14d82eec-204b-4c2f-b7e8-296a70dab67e";
 
 /// Device code needs a real tenant; `organizations` covers work and school
 /// accounts without naming the tenant.

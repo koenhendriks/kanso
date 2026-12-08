@@ -122,7 +122,7 @@ pub struct OutlookConfig {
     /// False when Outlook was skipped in the setup or turned off.
     pub enabled: bool,
     /// The public client id used for the device code flow. Absent reuses the
-    /// Azure CLI's, which needs no app registration.
+    /// Microsoft Graph Command Line Tools app, which needs no app registration.
     pub client_id: Option<String>,
     /// The tenant the sign-in goes through. Absent uses `organizations`, which
     /// covers work and school accounts without naming the tenant.
@@ -141,7 +141,7 @@ impl OutlookConfig {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .unwrap_or(crate::outlook::auth::AZURE_CLI_CLIENT_ID)
+            .unwrap_or(crate::outlook::auth::DEFAULT_CLIENT_ID)
     }
 
     pub fn tenant(&self) -> &str {
