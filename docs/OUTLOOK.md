@@ -1,30 +1,29 @@
 # Outlook in Kanso: plan
 
-Your Microsoft 365 Outlook calendar as a view of its own (Alt+7), so meetings sit beside your tickets and merge requests. This first effort is the calendar (read plus RSVP); Outlook email is a later, separate one. Built the way the rest of Kanso is: an `outlook/` client over Microsoft Graph, `domain` types, `Cmd`s for every call, a view with its own pane enum, and the keys through the keymap (see `AGENTS.md`). The one real divergence is auth: Graph needs OAuth with refreshable tokens, where Jira, GitLab and Slack each use a single static credential.
+Your Microsoft 365 Outlook calendar as a view of its own (Alt+7), so meetings sit beside your tickets and merge requests. This first effort is a read-only "this week" calendar; RSVP and email are later, separate efforts. Built the way the rest of Kanso is: an `outlook/` module, `domain` types, a `Cmd` per fetch, a view with its own pane enum, and the keys through the keymap (see `AGENTS.md`).
 
-## Auth: device code flow
+## Backend: a published iCalendar feed
 
-`kanso outlook login` runs the OAuth 2.0 device code flow (RFC 8628): it prints a URL and a short code, you sign in to Microsoft in a browser, and Kanso polls until you authorize. No app registration is needed: it reuses the "Microsoft Graph Command Line Tools" public client (`14d82eec-204b-4c2f-b7e8-296a70dab67e`), a Microsoft first-party app preauthorized for delegated Graph scopes over device code. (The Azure CLI client id `04b07795-...` is not preauthorized for Graph and fails with `AADSTS65002`.) Both client id and tenant are overridable in `[outlook]`.
+Kanso reads the calendar from a published `.ics` feed URL, not over Microsoft Graph. This was a deliberate choice after Graph's OAuth path was blocked: the company's tenant requires admin consent for any app to read calendars (device code with the Azure CLI client failed with `AADSTS65002`; the Graph CLI client hit an "admin approval required" screen). A published feed needs no app, no OAuth and no admin consent, just the secret feed URL.
 
-- Scope: `https://graph.microsoft.com/Calendars.ReadWrite offline_access openid profile` (read plus RSVP, a refresh token, and the id claims the doctor check reads).
-- Tenant: configurable, default `organizations` (work and school accounts). Device code is not supported under `common`.
-- The refresh token is the only persisted credential, stored in the system keyring as `outlook-refresh`. The access token lives only in memory; the client refreshes it when it is within 60s of expiry. Microsoft rotates refresh tokens, so a rotated one is written back to the keyring.
-- A dead refresh token (`invalid_grant`) surfaces as `OutlookError::SignedOut` ("run `kanso outlook login`"), mirroring Slack's `SignedOut`. Re-running `kanso outlook login` re-authorizes.
+The Graph OAuth plumbing that was built first (device code flow, token client, `kanso outlook login`) lives in git history (commits `39969d5`, `95de65a`) in case an admin ever consents Graph and RSVP becomes worth adding.
 
-If the tenant blocks device code flow or third-party use of the CLI client id via Conditional Access, the fallback is a registered Entra app: same code, a different `client_id` in `[outlook]`.
+### What the feed gives, and does not
+
+A published Outlook feed is your own calendar as `VEVENT`s. It carries: subject, start/end (with a Windows `TZID` and a `VTIMEZONE`), location, description (the Teams join link is embedded in it), `STATUS`, all-day flag, `X-MICROSOFT-CDO-BUSYSTATUS` (busy/free/tentative/oof), and recurrence (`RRULE` + `EXDATE`, with single occurrences overridden by separate `RECURRENCE-ID` events).
+
+It does **not** carry attendees, the organizer, or your per-event response status, and it cannot be written to. So the view is read-only (no RSVP), the detail pane has no attendee response marks, and `X-MICROSOFT-CDO-BUSYSTATUS` stands in for the response (tentative, out of office). Published feeds also lag: a change can take a while to appear.
 
 ## The code
 
-- `outlook/auth.rs`: the device code flow and token refresh, hand-rolled over `reqwest` (the token endpoints are two form POSTs, so no OAuth SDK). `device_start`, `device_poll` (treats `authorization_pending`/`slow_down` as keep-waiting), `refresh`.
-- `outlook/client.rs`: `OutlookClient` holds the refresh token in an `Arc<Mutex<TokenCache>>` plus the client id, tenant and base URL. `access_token()` refreshes on demand; every Graph call does `.bearer_auth(...)`. Central `check()` maps 401/403 to `SignedOut`, 429 to `RateLimited`, else `Http`.
-- `outlook/dto.rs`: the OAuth and Graph wire types.
-- `outlook/mod.rs`: the `client(&OutlookConfig)` factory, `me()`, and `device_login()`.
-- `[outlook]` config in `config/model.rs`; keyring entry in `config/secret.rs`; `check_outlook` in `doctor.rs`; `kanso outlook login` in `cli.rs`/`main.rs`.
+- `outlook/ics.rs`: pure parsing and recurrence expansion. Unfolds the folded lines, parses `VEVENT`s, and expands recurrence **bounded to the week being shown** (so it stays cheap): for each date in the window it tests the `RRULE` (`FREQ` WEEKLY/MONTHLY/DAILY with `INTERVAL`, `BYDAY`, `UNTIL`, `WKST`), applies `EXDATE`s, and lets `RECURRENCE-ID` overrides replace the generated occurrence. Date math is over a day-number (days since 1970-01-01, Howard Hinnant's algorithm) so it does not lean on one calendar-crate API; only the final local-to-instant resolution goes through `jiff`, so DST is correct. A small Windows-to-IANA time-zone map covers the common zones, with the system zone as fallback.
+- `outlook/mod.rs`: `OutlookClient` (a `reqwest` client plus the secret feed URL), `fetch_text`, `fetch_events(window, tz)`, `event_count` (for the doctor), and the `client(&OutlookConfig)` factory.
+- `domain/outlook.rs`: `CalendarEvent`, `ShowAs`, and grouping/formatting (`group_by_day`, `time_range`).
+- `[outlook]` config `{ enabled, ics_url }` in `config/model.rs`; the `outlook-ics` keyring entry in `config/secret.rs`; `check_outlook` in `doctor.rs`; `kanso outlook login [url]` (stores the feed URL after checking it fetches) and `kanso outlook events` (prints this week, to check parsing) in `cli.rs`/`main.rs`.
 
 ## Milestones
 
-- **O0 Auth plumbing** (done): auth + client token layer, `[outlook]` config, keyring, `kanso outlook login`, `check_outlook`. Proves the device-code risk before any UI.
-- **O1 Read-only week view**: `fetch_events` (`/me/calendarView`), domain types, state, `outlook_view` + `ui/outlook`, shell wiring, a dedicated slow poll loop, cache, demo data, snapshot. "This week" agenda grouped by day, previous/next week navigation. Claude (`c`) opts out.
-- **O2 Event detail**: attendees, location, body and join link pane; `o` opens in Outlook web, `J` joins the online meeting.
-- **O3 RSVP**: `respond` write path (accept/decline/tentative), the Respond pane, optimistic UI confirmed or reverted by the result.
-- **Later**: Outlook email view; a dashboard "next meeting" and notifications.
+- **O0 ICS backend** (done): fetch + parse + recurrence expansion, `[outlook]` config, keyring, `kanso outlook login`, `kanso outlook events`, `check_outlook`. Verified against the real feed: this week's events parse, recurrence expands, the doctor is green.
+- **O1 Read-only week view**: state, `outlook_view` + `ui/outlook`, all shell wiring (Alt+7, `Focus::Outlook`), a dedicated slow poll loop, cache, demo data, snapshot. "This week" agenda grouped by day, previous/next week navigation. Claude (`c`) opts out.
+- **O2 Event detail**: subject, time, location, busy/free, description via the shared `markdown_body`, Teams join link; `o` opens in Outlook web, `J` joins the online meeting. No attendee list (not in the feed).
+- **Later**: RSVP (needs Graph + admin consent); Outlook email; a dashboard "next meeting" and notifications.

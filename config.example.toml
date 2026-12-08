@@ -59,16 +59,14 @@ conversations = ["#team-birch", "#team-otter"]
 name = "Favorites"
 conversations = ["@mila"]
 
-# Microsoft 365 Outlook calendar, over Microsoft Graph. `kanso outlook login`
-# runs the device code sign-in and stores the refresh token in the keyring.
-# client_id defaults to the Microsoft Graph Command Line Tools app (no app
-# registration needed); tenant defaults to "organizations" (work and school
-# accounts).
+# Microsoft 365 Outlook calendar, from a published iCalendar feed (read-only;
+# no OAuth or admin consent needed). In Outlook on the web: Settings, Calendar,
+# Shared calendars, Publish a calendar, then `kanso outlook login <url>` checks
+# the feed and stores it in the keyring. The URL is a secret: it grants read
+# access to the calendar.
 [outlook]
 enabled = false
-refresh = { keyring = "outlook-refresh" }
-# client_id = "14d82eec-204b-4c2f-b7e8-296a70dab67e"
-# tenant = "organizations"
+ics_url = { keyring = "outlook-ics" }
 
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a

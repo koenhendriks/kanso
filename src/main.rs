@@ -73,12 +73,16 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Command::Outlook(OutlookCommand::Login)) => {
+        Some(Command::Outlook(OutlookCommand::Login { url })) => {
             paths
                 .create_dirs()
                 .wrap_err("creating cache/state directories")?;
             let _log_guard = init_logging(&paths, cli.debug)?;
-            outlook_login(&paths).await
+            outlook_login(&paths, url).await
+        }
+        Some(Command::Outlook(OutlookCommand::Events)) => {
+            init_stderr_logging(cli.debug);
+            print_outlook_week(&paths).await
         }
         Some(Command::ServeLink { title, url }) => {
             clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))
@@ -111,76 +115,93 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Signs in to Microsoft 365 with the device code flow and stores the refresh
-/// token, straight in the terminal rather than through the TUI wizard.
-async fn outlook_login(paths: &Paths) -> Result<()> {
-    use secrecy::ExposeSecret;
+/// Stores the published calendar feed URL in the keyring, after checking it
+/// fetches as an iCalendar document.
+async fn outlook_login(paths: &Paths, url: Option<String>) -> Result<()> {
+    use secrecy::SecretString;
 
-    let mut doc = config::ConfigDoc::open(&paths.config)?;
-    let client_id = doc
-        .str("outlook", "client_id")
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .unwrap_or(outlook::auth::DEFAULT_CLIENT_ID)
-        .to_owned();
-    let tenant = doc
-        .str("outlook", "tenant")
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .unwrap_or(outlook::auth::DEFAULT_TENANT)
-        .to_owned();
-
-    let tokens = outlook::device_login(&client_id, &tenant, |prompt| {
-        match &prompt.message {
-            // Microsoft's own message spells out the URL and code.
-            Some(message) => println!("{message}"),
-            None => {
-                println!("To sign in to Outlook:");
-                println!("  1. open {}", prompt.verification_uri);
-                println!("  2. enter the code {}", prompt.user_code);
-            }
+    let url = match url {
+        Some(url) => url,
+        None => {
+            print!("Published calendar feed URL: ");
+            std::io::Write::flush(&mut std::io::stdout())?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line.trim().to_owned()
         }
-        println!("\nWaiting for you to authorize in the browser...");
-        let _ = open::that_detached(&prompt.verification_uri);
-    })
-    .await
-    .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
+    };
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(color_eyre::eyre::eyre!(
+            "that does not look like a feed URL; it should start with https://"
+        ));
+    }
 
-    config::store_in_keyring(
-        config::OUTLOOK_REFRESH_KEYRING_ENTRY,
-        tokens.refresh.expose_secret(),
-    )?;
-
-    // Confirm the token works before writing the config on.
-    let client = outlook::OutlookClient::new(
-        client_id.clone(),
-        tenant.clone(),
-        tokens.refresh.clone(),
-        true,
-    )
-    .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
-    let me = outlook::me(&client)
+    // Fetch before saving, so a wrong URL is caught now rather than silently
+    // showing an empty calendar later.
+    let client = outlook::OutlookClient::new(SecretString::from(url.to_owned()))
+        .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
+    let count = client
+        .event_count()
         .await
         .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
 
+    config::store_in_keyring(config::OUTLOOK_ICS_KEYRING_ENTRY, url)?;
+    let mut doc = config::ConfigDoc::open(&paths.config)?;
     doc.set_bool("outlook", "enabled", true);
     doc.set_secret(
         "outlook",
-        "refresh",
+        "ics_url",
         &config::SecretSource::Keyring {
-            keyring: config::OUTLOOK_REFRESH_KEYRING_ENTRY.to_owned(),
+            keyring: config::OUTLOOK_ICS_KEYRING_ENTRY.to_owned(),
         },
     );
-    if tenant != outlook::auth::DEFAULT_TENANT {
-        doc.set_str("outlook", "tenant", &tenant);
-    }
-    if client_id != outlook::auth::DEFAULT_CLIENT_ID {
-        doc.set_str("outlook", "client_id", &client_id);
-    }
     doc.save().wrap_err("saving the config")?;
 
-    println!("\nOutlook: signed in as {}.", me.label());
+    println!("Outlook: feed stored, {count} events in it.");
     println!("A running Kanso picks it up when restarted.");
+    Ok(())
+}
+
+/// Prints this week's events from the feed: a check that fetching, parsing and
+/// recurrence expansion all work against the real calendar.
+async fn print_outlook_week(paths: &Paths) -> Result<()> {
+    use jiff::Timestamp;
+    use jiff::tz::TimeZone;
+
+    use crate::domain::outlook::group_by_day;
+    use crate::outlook::Window;
+
+    let config = config::load(&paths.config)?;
+    let client = match outlook::client(&config.outlook) {
+        Ok(Some(client)) => client,
+        Ok(None) => return Err(color_eyre::eyre::eyre!("Outlook is off or has no feed URL")),
+        Err(err) => return Err(color_eyre::eyre::eyre!(err)),
+    };
+    let tz = TimeZone::system();
+    let today = Timestamp::now().to_zoned_datetime(tz.clone()).date();
+    let window = Window::week_of(today);
+    let events = client
+        .fetch_events(window, &tz)
+        .await
+        .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
+
+    println!("Week of {} ({} events):", window.start, events.len());
+    for (day, items) in group_by_day(&events) {
+        println!("\n{}", day.strftime("%a %b %d"));
+        for e in items {
+            let status = match e.status {
+                crate::domain::outlook::ShowAs::Busy => String::new(),
+                other => format!(" [{}]", other.label()),
+            };
+            let online = if e.online_join_url.is_some() {
+                " (online)"
+            } else {
+                ""
+            };
+            println!("  {:>13}  {}{status}{online}", e.time_range(), e.subject);
+        }
+    }
     Ok(())
 }
 

@@ -170,12 +170,15 @@ pub(crate) async fn check_outlook(config: &Config) -> Check {
     let client = match crate::outlook::client(&config.outlook) {
         Ok(Some(client)) => client,
         Ok(None) => {
-            return Check::warn("outlook", "not signed in; kanso outlook login sets it up");
+            return Check::warn("outlook", "no feed URL; kanso outlook login sets it up");
         }
         Err(err) => return Check::fail("outlook", err),
     };
-    match crate::outlook::me(&client).await {
-        Ok(me) => Check::ok("outlook", format!("signed in as {}", me.label())),
+    match client.event_count().await {
+        Ok(count) => Check::ok(
+            "outlook",
+            format!("calendar feed reachable, {count} events"),
+        ),
         Err(err) => Check::fail("outlook", err.to_string()),
     }
 }

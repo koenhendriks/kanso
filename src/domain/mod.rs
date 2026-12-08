@@ -6,6 +6,7 @@ pub mod link;
 pub mod markdown;
 pub mod mr;
 pub mod notify;
+pub mod outlook;
 pub mod repo;
 pub mod session;
 pub mod slack;

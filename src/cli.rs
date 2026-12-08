@@ -40,7 +40,7 @@ pub enum Command {
     /// Slack: log in with the session of your browser
     #[command(subcommand)]
     Slack(SlackCommand),
-    /// Outlook: sign in to Microsoft 365 for the calendar view
+    /// Outlook: store the published calendar feed URL for the calendar view
     #[command(subcommand)]
     Outlook(OutlookCommand),
     /// Holds a link on the clipboard, as rich text, until something else is
@@ -71,7 +71,13 @@ pub enum SlackCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum OutlookCommand {
-    /// Sign in with the device code flow and store the refresh token. Run it
-    /// again to re-authorize when the token expires.
-    Login,
+    /// Store the published calendar feed URL (from Outlook on the web:
+    /// Settings, Calendar, Shared calendars, Publish a calendar), after
+    /// checking it fetches. Pass the URL, or omit it to be prompted.
+    Login {
+        /// The `.ics` feed URL. Omit to be prompted (keeps it out of shell history).
+        url: Option<String>,
+    },
+    /// Print this week's events from the feed, to check parsing
+    Events,
 }

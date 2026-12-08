@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub use edit::{ConfigDoc, Missing};
 pub use model::*;
 pub use secret::{
-    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, OUTLOOK_REFRESH_KEYRING_ENTRY,
+    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, OUTLOOK_ICS_KEYRING_ENTRY,
     SLACK_COOKIE_KEYRING_ENTRY, SLACK_TOKEN_KEYRING_ENTRY, SecretSource, store_in_keyring,
 };
 
