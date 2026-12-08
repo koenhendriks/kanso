@@ -24,6 +24,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     #[serde(default)]
     pub slack: SlackConfig,
+    #[serde(default)]
+    pub outlook: OutlookConfig,
     /// Action name to key, replacing the action's own keys.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, String>,
@@ -108,6 +110,46 @@ impl Default for SlackConfig {
 impl SlackConfig {
     pub fn active(&self) -> bool {
         self.enabled && self.token.is_some() && self.cookie.is_some()
+    }
+}
+
+/// Microsoft 365 Outlook calendar, reached over Microsoft Graph with an OAuth
+/// refresh token from the device code flow (see `docs/OUTLOOK.md`). Only the
+/// refresh token persists; the access token is kept in memory.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OutlookConfig {
+    /// False when Outlook was skipped in the setup or turned off.
+    pub enabled: bool,
+    /// The public client id used for the device code flow. Absent reuses the
+    /// Azure CLI's, which needs no app registration.
+    pub client_id: Option<String>,
+    /// The tenant the sign-in goes through. Absent uses `organizations`, which
+    /// covers work and school accounts without naming the tenant.
+    pub tenant: Option<String>,
+    /// The OAuth refresh token, normally `{ keyring = "outlook-refresh" }`.
+    pub refresh: Option<SecretSource>,
+}
+
+impl OutlookConfig {
+    pub fn active(&self) -> bool {
+        self.enabled && self.refresh.is_some()
+    }
+
+    pub fn client_id(&self) -> &str {
+        self.client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(crate::outlook::auth::AZURE_CLI_CLIENT_ID)
+    }
+
+    pub fn tenant(&self) -> &str {
+        self.tenant
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(crate::outlook::auth::DEFAULT_TENANT)
     }
 }
 
@@ -275,6 +317,8 @@ pub struct SyncConfig {
     pub gitlab_interval_secs: u64,
     /// Used instead while a watched pipeline is running, so results show up fast.
     pub gitlab_active_interval_secs: u64,
+    /// Calendars change slowly, so this polls far less often than the rest.
+    pub outlook_interval_secs: u64,
 }
 
 impl Default for SyncConfig {
@@ -283,6 +327,7 @@ impl Default for SyncConfig {
             jira_interval_secs: 60,
             gitlab_interval_secs: 30,
             gitlab_active_interval_secs: 10,
+            outlook_interval_secs: 120,
         }
     }
 }

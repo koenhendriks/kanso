@@ -9,6 +9,7 @@ mod domain;
 mod git;
 mod gitlab;
 mod jira;
+mod outlook;
 mod paths;
 mod setup;
 mod singleton;
@@ -22,7 +23,7 @@ use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
 use tracing_subscriber::EnvFilter;
 
-use cli::{Cli, Command, ConfigCommand, SlackCommand};
+use cli::{Cli, Command, ConfigCommand, OutlookCommand, SlackCommand};
 use paths::Paths;
 
 #[tokio::main]
@@ -72,6 +73,13 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Command::Outlook(OutlookCommand::Login)) => {
+            paths
+                .create_dirs()
+                .wrap_err("creating cache/state directories")?;
+            let _log_guard = init_logging(&paths, cli.debug)?;
+            outlook_login(&paths).await
+        }
         Some(Command::ServeLink { title, url }) => {
             clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))
         }
@@ -101,6 +109,79 @@ async fn main() -> Result<()> {
             app::run(config, &paths).await
         }
     }
+}
+
+/// Signs in to Microsoft 365 with the device code flow and stores the refresh
+/// token, straight in the terminal rather than through the TUI wizard.
+async fn outlook_login(paths: &Paths) -> Result<()> {
+    use secrecy::ExposeSecret;
+
+    let mut doc = config::ConfigDoc::open(&paths.config)?;
+    let client_id = doc
+        .str("outlook", "client_id")
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(outlook::auth::AZURE_CLI_CLIENT_ID)
+        .to_owned();
+    let tenant = doc
+        .str("outlook", "tenant")
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(outlook::auth::DEFAULT_TENANT)
+        .to_owned();
+
+    let tokens = outlook::device_login(&client_id, &tenant, |prompt| {
+        match &prompt.message {
+            // Microsoft's own message spells out the URL and code.
+            Some(message) => println!("{message}"),
+            None => {
+                println!("To sign in to Outlook:");
+                println!("  1. open {}", prompt.verification_uri);
+                println!("  2. enter the code {}", prompt.user_code);
+            }
+        }
+        println!("\nWaiting for you to authorize in the browser...");
+        let _ = open::that_detached(&prompt.verification_uri);
+    })
+    .await
+    .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
+
+    config::store_in_keyring(
+        config::OUTLOOK_REFRESH_KEYRING_ENTRY,
+        tokens.refresh.expose_secret(),
+    )?;
+
+    // Confirm the token works before writing the config on.
+    let client = outlook::OutlookClient::new(
+        client_id.clone(),
+        tenant.clone(),
+        tokens.refresh.clone(),
+        true,
+    )
+    .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
+    let me = outlook::me(&client)
+        .await
+        .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
+
+    doc.set_bool("outlook", "enabled", true);
+    doc.set_secret(
+        "outlook",
+        "refresh",
+        &config::SecretSource::Keyring {
+            keyring: config::OUTLOOK_REFRESH_KEYRING_ENTRY.to_owned(),
+        },
+    );
+    if tenant != outlook::auth::DEFAULT_TENANT {
+        doc.set_str("outlook", "tenant", &tenant);
+    }
+    if client_id != outlook::auth::AZURE_CLI_CLIENT_ID {
+        doc.set_str("outlook", "client_id", &client_id);
+    }
+    doc.save().wrap_err("saving the config")?;
+
+    println!("\nOutlook: signed in as {}.", me.label());
+    println!("A running Kanso picks it up when restarted.");
+    Ok(())
 }
 
 async fn check_config(paths: &Paths) -> Result<()> {

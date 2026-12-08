@@ -40,6 +40,9 @@ pub enum Command {
     /// Slack: log in with the session of your browser
     #[command(subcommand)]
     Slack(SlackCommand),
+    /// Outlook: sign in to Microsoft 365 for the calendar view
+    #[command(subcommand)]
+    Outlook(OutlookCommand),
     /// Holds a link on the clipboard, as rich text, until something else is
     /// copied; Kanso starts it when it copies a link
     #[command(hide = true)]
@@ -63,5 +66,12 @@ pub enum ConfigCommand {
 pub enum SlackCommand {
     /// Store the token and cookie of your Slack login in the browser, after
     /// checking them
+    Login,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum OutlookCommand {
+    /// Sign in with the device code flow and store the refresh token. Run it
+    /// again to re-authorize when the token expires.
     Login,
 }

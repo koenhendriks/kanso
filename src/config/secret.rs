@@ -30,6 +30,9 @@ pub const JIRA_KEYRING_ENTRY: &str = "jira-token";
 pub const GITLAB_KEYRING_ENTRY: &str = "gitlab-token";
 pub const SLACK_TOKEN_KEYRING_ENTRY: &str = "slack-token";
 pub const SLACK_COOKIE_KEYRING_ENTRY: &str = "slack-cookie";
+/// The OAuth refresh token for Microsoft Graph. The access token is kept only
+/// in memory; this is the one credential that persists between runs.
+pub const OUTLOOK_REFRESH_KEYRING_ENTRY: &str = "outlook-refresh";
 
 impl std::fmt::Debug for SecretSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

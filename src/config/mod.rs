@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 pub use edit::{ConfigDoc, Missing};
 pub use model::*;
 pub use secret::{
-    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, SLACK_COOKIE_KEYRING_ENTRY,
-    SLACK_TOKEN_KEYRING_ENTRY, SecretSource, store_in_keyring,
+    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, OUTLOOK_REFRESH_KEYRING_ENTRY,
+    SLACK_COOKIE_KEYRING_ENTRY, SLACK_TOKEN_KEYRING_ENTRY, SecretSource, store_in_keyring,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +76,11 @@ pub(crate) fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.sync.jira_interval_secs < 10 {
         return Err(ConfigError::Invalid(
             "sync.jira_interval_secs must be at least 10".into(),
+        ));
+    }
+    if config.sync.outlook_interval_secs < 30 {
+        return Err(ConfigError::Invalid(
+            "sync.outlook_interval_secs must be at least 30".into(),
         ));
     }
     let mut names = std::collections::HashSet::new();

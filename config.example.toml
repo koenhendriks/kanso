@@ -59,6 +59,16 @@ conversations = ["#team-birch", "#team-otter"]
 name = "Favorites"
 conversations = ["@mila"]
 
+# Microsoft 365 Outlook calendar, over Microsoft Graph. `kanso outlook login`
+# runs the device code sign-in and stores the refresh token in the keyring.
+# client_id defaults to the Azure CLI's public id (no app registration needed);
+# tenant defaults to "organizations" (work and school accounts).
+[outlook]
+enabled = false
+refresh = { keyring = "outlook-refresh" }
+# client_id = "04b07795-8ddb-461a-bbee-02f9e1bf7b46"
+# tenant = "organizations"
+
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
 # component or label named like the repo or an alias, or named in its summary
@@ -94,6 +104,8 @@ jira_interval_secs = 60
 gitlab_interval_secs = 30
 # Faster polling while a pipeline you are watching runs.
 gitlab_active_interval_secs = 10
+# Calendars change slowly, so Outlook polls far less often.
+outlook_interval_secs = 120
 
 [ui]
 # mine-unassigned: your tickets, with unassigned tickets in a lane below them
