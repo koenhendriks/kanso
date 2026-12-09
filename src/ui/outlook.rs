@@ -138,9 +138,19 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
         return note(frame, area, "No meetings this week.", theme::muted());
     }
     let selected = state.outlook_view.selected.as_deref();
+    let width = area.width.saturating_sub(2);
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut selected_line = 0;
+    // Meetings under way share a box, its top border carrying the time.
+    let mut boxed = false;
     for row in &rows {
+        let on = matches!(row, ListRow::Event(event) if event.is_on_at(now));
+        if boxed && !on {
+            lines.push(box_bottom(width));
+        } else if on && !boxed {
+            lines.push(box_top(now, width));
+        }
+        boxed = on;
         match row {
             ListRow::Day(day) => {
                 if !lines.is_empty() {
@@ -150,15 +160,18 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
             }
             ListRow::Event(event) => {
                 let is_selected = selected == Some(event.id.as_str());
+                let line = event_line(event, is_selected, now);
                 if is_selected {
-                    selected_line = lines.len();
+                    // Its box's bottom border in sight too.
+                    selected_line = lines.len() + usize::from(on);
                 }
-                lines.push(event_line(event, is_selected, now));
+                lines.push(if on { in_box(line, width) } else { line });
             }
-            ListRow::Now(at) => {
-                lines.push(now_marker(*at, area.width.saturating_sub(2)));
-            }
+            ListRow::Now(at) => lines.push(now_marker(*at, width)),
         }
+    }
+    if boxed {
+        lines.push(box_bottom(width));
     }
     let area = area.inner(Margin::new(1, 0));
     let height = usize::from(area.height);
@@ -253,9 +266,61 @@ fn subject(event: &CalendarEvent) -> String {
     }
 }
 
-/// `   11:17 ─────────`: where the present falls among today's events.
+fn now_style() -> Style {
+    Style::new().fg(theme::current().red)
+}
+
+/// `╭─ 11:17 ───╮` over the meetings under way.
+fn box_top(at: jiff::Timestamp, width: u16) -> Line<'static> {
+    let label = format!("─ {} ", thread::format_clock(at));
+    let rule = usize::from(width).saturating_sub(2 + label.chars().count());
+    Line::from(vec![
+        Span::styled("╭", now_style()),
+        Span::styled(
+            label,
+            now_style().add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::styled(format!("{}╮", "─".repeat(rule)), now_style()),
+    ])
+}
+
+fn box_bottom(width: u16) -> Line<'static> {
+    let rule = usize::from(width).saturating_sub(2);
+    Line::styled(format!("╰{}╯", "─".repeat(rule)), now_style())
+}
+
+/// An event row between the box's sides: its marker's leading space gives
+/// way to the left side, so the columns stay where the other rows have them,
+/// and the text is cut to fit before the right side.
+fn in_box(line: Line<'static>, width: u16) -> Line<'static> {
+    let room = usize::from(width).saturating_sub(2);
+    let mut spans = vec![Span::styled("│", now_style())];
+    let mut used = 0;
+    let mut first = true;
+    for span in line.spans {
+        let mut text = String::new();
+        for c in span.content.chars() {
+            if std::mem::take(&mut first) && c == ' ' {
+                continue;
+            }
+            let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+            if used + w > room {
+                break;
+            }
+            used += w;
+            text.push(c);
+        }
+        spans.push(Span::styled(text, span.style));
+    }
+    spans.push(Span::raw(" ".repeat(room - used)));
+    spans.push(Span::styled("│", now_style()));
+    Line::from(spans)
+}
+
+/// `   11:17 ─────────`: where the present falls among today's events, when
+/// no meeting is under way.
 fn now_marker(at: jiff::Timestamp, width: u16) -> Line<'static> {
-    let red = Style::new().fg(theme::current().red);
+    let red = now_style();
     let clock = thread::format_clock(at);
     let rule = usize::from(width).saturating_sub(3 + TIME);
     Line::from(vec![

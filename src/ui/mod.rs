@@ -606,6 +606,8 @@ mod tests {
         // Wednesday late morning: after its all-day event, before Thursday.
         // Tests show clocks in UTC (`thread::local`), so it reads 09:17.
         assert_snapshot!("outlook_now_after_todays_events", draw(at(5, 11, 17)));
+        // During a meeting: a box around it, and no line.
+        assert_snapshot!("outlook_now_inside_a_meeting", draw(at(6, 13, 31)));
         // Friday has no meetings: its own header, with the line under it.
         assert_snapshot!("outlook_now_on_a_free_day", draw(at(7, 9, 30)));
     }

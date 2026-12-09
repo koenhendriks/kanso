@@ -52,10 +52,10 @@ pub fn rows(state: &State) -> Vec<ListRow<'_>> {
     rows_at(state, jiff::Timestamp::now())
 }
 
-/// [`rows`] as of `now`: when the week shown holds today and no filter is
-/// typed, a [`ListRow::Now`] sits after the events that have started and
-/// before the first that has not, under today's header (added when today has
-/// no events).
+/// [`rows`] as of `now`: when the week shown holds today, no filter is typed
+/// and no meeting is under way, a [`ListRow::Now`] sits after the events that
+/// have started and before the first that has not, under today's header
+/// (added when today has no events).
 pub fn rows_at(state: &State, now: jiff::Timestamp) -> Vec<ListRow<'_>> {
     let Some(on) = state.outlook.on() else {
         return vec![];
@@ -66,8 +66,10 @@ pub fn rows_at(state: &State, now: jiff::Timestamp) -> Vec<ListRow<'_>> {
     let mut filter = TextFilter::words(state.outlook_view.filter.query());
     let today = now.to_zoned_datetime(TimeZone::system()).date();
     // A filtered list is a search, not a timeline.
-    let mut now_pending =
-        filter.is_none() && (on.week_start..=week_end(on.week_start)).contains(&today);
+    // During a meeting the renderer boxes it instead, so no line then.
+    let mut now_pending = filter.is_none()
+        && (on.week_start..=week_end(on.week_start)).contains(&today)
+        && !events.iter().any(|e| e.is_on_at(now));
     let mut matching: Vec<&CalendarEvent> = events
         .iter()
         .filter(|e| match &mut filter {
