@@ -285,8 +285,8 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Outlook(event) => {
             // A new minute changes nothing off screen.
-            state.dirty |=
-                !matches!(event, super::msg::OutlookEvent::Minute) || state.view == View::Outlook;
+            state.dirty |= !matches!(event, super::msg::OutlookEvent::Minute)
+                || matches!(state.view, View::Outlook | View::Dashboard);
             outlook_view::event(state, event)
         }
         Msg::MrDetail {
@@ -759,6 +759,10 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             },
             _ => slack_view::act(state, action),
         };
+    }
+    // Elsewhere `J` joins the meeting under way or next (Dashboard, palette).
+    if action == Action::JoinMeeting && state.view != View::Outlook {
+        return outlook_view::join_upcoming(state);
     }
     if state.view == View::Outlook {
         return match action {
@@ -5399,9 +5403,78 @@ mod tests {
         update(&mut state, key('j'));
         assert_eq!(state.outlook_view.selected.as_deref(), Some("b"));
         let cmds = update(&mut state, key('J'));
-        assert!(matches!(&cmds[..], [Cmd::OpenUrl(url)] if url.contains("teams")));
+        assert!(matches!(&cmds[..], [Cmd::JoinMeeting(url)] if url.contains("teams")));
         update(&mut state, press(KeyCode::Esc));
         assert_eq!(state.outlook_view.pane, OutlookPane::List);
+    }
+
+    #[test]
+    fn outlook_fetches_this_week_in_the_background_and_reminds_of_meetings() {
+        use super::super::msg::OutlookEvent;
+        use super::super::outlook_view::this_week;
+        use crate::app::state::{Outlook, OutlookOn};
+        use crate::domain::outlook::{CalendarEvent, ShowAs};
+
+        let week = this_week();
+        let now = Timestamp::now();
+        let at = |mins: i64| {
+            Timestamp::from_second(now.as_second() + mins * 60)
+                .unwrap()
+                .to_zoned_datetime(jiff::tz::TimeZone::system())
+        };
+        let meeting = |id: &str, start: i64, end: i64, online: bool| CalendarEvent {
+            id: id.into(),
+            subject: id.into(),
+            start: at(start),
+            end: at(end),
+            all_day: false,
+            location: None,
+            status: ShowAs::Busy,
+            cancelled: false,
+            online_join_url: online.then(|| "https://teams.microsoft.com/l/meetup-join/1".into()),
+            body: String::new(),
+            web_link: None,
+        };
+        let mut state = board_state();
+        let mut on = OutlookOn::new(week);
+        on.remind = jiff::SignedDuration::from_mins(5);
+        state.outlook = Outlook::On(Box::new(on));
+
+        let cmds = update(&mut state, Msg::Outlook(OutlookEvent::Tick));
+        assert!(
+            matches!(&cmds[..], [Cmd::OutlookFetch { week_start }] if *week_start == week),
+            "this week is fetched without the view open: {cmds:?}"
+        );
+
+        let cmds = update(
+            &mut state,
+            Msg::Outlook(OutlookEvent::Finished {
+                week_start: week,
+                events: vec![
+                    meeting("Standup", -1, 30, true),
+                    meeting("Review", 3, 60, false),
+                ],
+                at: now,
+            }),
+        );
+        let reminded = |cmds: &[Cmd]| -> Vec<String> {
+            cmds.iter()
+                .flat_map(|cmd| match cmd {
+                    Cmd::Notify(list) => list.iter().map(|n| n.title.clone()).collect(),
+                    _ => vec![],
+                })
+                .collect()
+        };
+        assert_eq!(reminded(&cmds), ["Review"], "starts within five minutes");
+        assert!(
+            reminded(&update(&mut state, Msg::Outlook(OutlookEvent::Minute))).is_empty(),
+            "asked for once"
+        );
+
+        // On the Dashboard `J` joins the meeting under way.
+        update(&mut state, alt('1'));
+        let cmds = update(&mut state, key('J'));
+        assert!(matches!(&cmds[..], [Cmd::JoinMeeting(url)] if url.contains("teams")));
     }
 
     fn slack_on() -> crate::app::state::Slack {

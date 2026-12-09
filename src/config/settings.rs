@@ -363,6 +363,11 @@ pub const FIELDS: &[Field] = &[
         "No merge request",
         "A ticket of yours is in progress without a merge request",
     ),
+    event(
+        EventKind::Meeting,
+        "Meeting soon",
+        "A meeting in your Outlook calendar starts soon",
+    ),
     field(
         "Interface",
         ("ui", "default_scope"),
@@ -715,6 +720,7 @@ fn event_name(kind: EventKind) -> &'static str {
         EventKind::DraftReady => "draft_ready",
         EventKind::TeamReview => "team_review",
         EventKind::NoMergeRequest => "no_merge_request",
+        EventKind::Meeting => "meeting",
     }
 }
 

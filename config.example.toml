@@ -67,6 +67,9 @@ conversations = ["@mila"]
 [outlook]
 enabled = false
 ics_url = { keyring = "outlook-ics" }
+# Minutes before a meeting its reminder shows ("meeting" under
+# [notifications]); 0 for none.
+remind_minutes = 5
 
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
@@ -153,5 +156,6 @@ events = [
   "ready_to_merge",         # your merge request is approved and green
   "draft_ready",            # your draft merge request has a green pipeline
   "team_review",            # a teammate's merge request needs approval
-  "no_merge_request"        # a ticket of yours is in progress without a merge request
+  "no_merge_request",       # a ticket of yours is in progress without a merge request
+  "meeting"                 # a meeting in your Outlook calendar starts soon
 ]

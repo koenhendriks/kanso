@@ -44,6 +44,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("R", "review"),
             ("p", "by project"),
             ("i", "ignore"),
+            ("J", "join meeting"),
             ("[/]", "views"),
             ("r", "refresh"),
             ("q", "quit"),

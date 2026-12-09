@@ -152,6 +152,9 @@ pub enum Cmd {
     OutlookFetch {
         week_start: jiff::civil::Date,
     },
+    /// Opens an online meeting: a Teams link in the Teams app when one is set
+    /// up to open `msteams:` links, else in the browser.
+    JoinMeeting(String),
     /// The current week's events, for the view to open on next time.
     SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
     /// All of Jira and GitLab, for what the palette's query finds, after a
@@ -390,6 +393,29 @@ impl Executor {
                     },
                 });
             }
+        }
+    }
+}
+
+/// The desktop entry that opens `msteams:` links (Teams for Linux registers
+/// one), or `None` when nothing does and a Teams link should go to the
+/// browser. Only Linux is asked; elsewhere Teams' web page offers its app.
+fn teams_handler() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let output = std::process::Command::new("xdg-mime")
+        .args(["query", "default", "x-scheme-handler/msteams"])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            let handler = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            (!handler.is_empty()).then_some(handler)
+        }
+        Ok(_) => None,
+        Err(err) => {
+            tracing::debug!(%err, "xdg-mime not run; joining in the browser");
+            None
         }
     }
 }
@@ -1351,6 +1377,25 @@ impl Executor {
                         },
                     };
                     let _ = tx.send(Msg::Outlook(msg));
+                });
+            }
+            Cmd::JoinMeeting(url) => {
+                tokio::task::spawn_blocking(move || {
+                    let app = crate::domain::outlook::teams_app_link(&url)
+                        .and_then(|link| teams_handler().map(|handler| (link, handler)));
+                    let target = match app {
+                        Some((link, handler)) => {
+                            tracing::info!(%handler, "joining the meeting in the Teams app");
+                            link
+                        }
+                        None => {
+                            tracing::info!("joining the meeting in the browser");
+                            url
+                        }
+                    };
+                    if let Err(err) = open::that_detached(&target) {
+                        tracing::warn!(%err, "could not open the meeting");
+                    }
                 });
             }
             Cmd::SaveOutlookWeek(week) => {

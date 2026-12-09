@@ -86,6 +86,8 @@ pub enum Command {
     Claude,
     Slack,
     Settings,
+    Outlook,
+    JoinMeeting,
     Refresh,
     Scope,
     Team,
@@ -100,13 +102,15 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
         Self::Claude,
         Self::Slack,
         Self::Settings,
+        Self::Outlook,
+        Self::JoinMeeting,
         Self::Refresh,
         Self::Scope,
         Self::Team,
@@ -128,6 +132,8 @@ impl Command {
             Self::Claude => "Go to Claude sessions",
             Self::Slack => "Go to Slack",
             Self::Settings => "Go to Settings",
+            Self::Outlook => "Go to Outlook",
+            Self::JoinMeeting => "Join the meeting under way or next",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
             Self::Team => "Board: the team's sprint or all sprints",
@@ -151,6 +157,8 @@ impl Command {
             Self::Claude => "alt+4",
             Self::Slack => "alt+5",
             Self::Settings => "alt+6",
+            Self::Outlook => "alt+7",
+            Self::JoinMeeting => "J",
             Self::Refresh => "r",
             Self::Scope => "m",
             Self::Team => "S",
@@ -1616,6 +1624,8 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
         Command::Claude => update::act(state, Action::SwitchView(4)),
         Command::Slack => update::act(state, Action::SwitchView(5)),
         Command::Settings => update::act(state, Action::SwitchView(6)),
+        Command::Outlook => update::act(state, Action::SwitchView(7)),
+        Command::JoinMeeting => super::outlook_view::join_upcoming(state),
         Command::Refresh => vec![Cmd::Refresh],
         Command::Scope => board(state, Action::ToggleScope),
         Command::Team => board(state, Action::ToggleTeam),

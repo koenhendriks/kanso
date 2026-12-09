@@ -488,6 +488,10 @@ pub struct OutlookOn {
     /// Weeks with a fetch under way, so a tick or a revisit does not pile
     /// another on.
     pub fetching: HashSet<jiff::civil::Date>,
+    /// How long before a meeting it is reminded of; zero for never.
+    pub remind: jiff::SignedDuration,
+    /// Meetings reminded of this run, so each minute does not ask again.
+    pub reminded: HashSet<String>,
 }
 
 impl OutlookOn {
@@ -496,6 +500,8 @@ impl OutlookOn {
             week_start,
             weeks: HashMap::new(),
             fetching: HashSet::new(),
+            remind: jiff::SignedDuration::ZERO,
+            reminded: HashSet::new(),
         }
     }
 

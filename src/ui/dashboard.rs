@@ -6,7 +6,9 @@ use ratatui::widgets::Paragraph;
 
 use super::{sections, theme, thread};
 use crate::app::dashboard::{self, Entry, Reason, Section, Subject};
+use crate::app::outlook_view;
 use crate::app::state::{MrPane, State};
+use crate::domain::outlook::Upcoming;
 
 /// Width of the ticket key or merge request reference column.
 const LABEL: usize = 11;
@@ -14,6 +16,18 @@ const LABEL: usize = 11;
 const MARKER: usize = 3;
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
+    let area = match meeting_line(state, jiff::Timestamp::now()) {
+        Some(line) => {
+            let [top, rest] =
+                Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+            frame.render_widget(
+                Paragraph::new(line),
+                top.inner(ratatui::layout::Margin::new(1, 0)),
+            );
+            rest
+        }
+        None => area,
+    };
     let entries = dashboard::entries(state);
     let area = if state.dashboard_panel_open() {
         if let MrPane::Image { index } = state.gitlab.pane {
@@ -127,6 +141,53 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     // Keep the box's bottom edge in view under the selected row.
     let offset = (selected_line + 2).saturating_sub(height);
     frame.render_widget(Paragraph::new(lines).scroll((offset as u16, 0)), area);
+}
+
+/// Today's meeting under way, else the next one, over the Dashboard's
+/// sections: `● now  11:00 - 12:00  AI workgroup  J joins`.
+pub(super) fn meeting_line(state: &State, now: jiff::Timestamp) -> Option<Line<'static>> {
+    let upcoming = outlook_view::upcoming(state, now)?;
+    let event = upcoming.event();
+    let current = theme::current();
+    let mut spans = match upcoming {
+        Upcoming::Now(_) => vec![Span::styled("● now   ", theme::bold().fg(current.red))],
+        Upcoming::Next(_) => vec![Span::styled("○ next  ", theme::bold().fg(theme::accent()))],
+    };
+    spans.push(Span::styled(
+        format!("{}  ", event.time_range()),
+        theme::muted(),
+    ));
+    spans.push(Span::styled(
+        if event.subject.is_empty() {
+            "(no subject)".to_owned()
+        } else {
+            event.subject.clone()
+        },
+        theme::bold(),
+    ));
+    if let Upcoming::Next(_) = upcoming {
+        let mins = (event.start.timestamp().duration_since(now).as_secs() + 59) / 60;
+        spans.push(Span::styled(
+            format!("  {}", starts_in(mins)),
+            theme::muted(),
+        ));
+    }
+    if let Some(location) = &event.location {
+        spans.push(Span::styled(format!("  @ {location}"), theme::muted()));
+    }
+    if event.online_join_url.is_some() {
+        spans.push(Span::styled("  J joins", Style::new().fg(theme::accent())));
+    }
+    Some(Line::from(spans))
+}
+
+/// `in 25 min`, `in 2 h`, `in 1 h 5 min`.
+fn starts_in(mins: i64) -> String {
+    match (mins / 60, mins % 60) {
+        (0, m) => format!("in {m} min"),
+        (h, 0) => format!("in {h} h"),
+        (h, m) => format!("in {h} h {m} min"),
+    }
 }
 
 /// The reason, with the time a Claude session finished.

@@ -45,7 +45,8 @@ pub enum Action {
     StepRight,
     /// `t` in the Outlook view: jump back to this week.
     Today,
-    /// `J` in the Outlook view: join the selected online meeting.
+    /// `J`: join the online meeting selected in the Outlook view, or on the
+    /// Dashboard the one under way or next.
     JoinMeeting,
     /// `/`: start typing the board filter.
     Filter,
@@ -405,6 +406,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
 
     if view == View::Dashboard {
         return match key.code {
+            KeyCode::Char('J') => Some(JoinMeeting),
             KeyCode::Char('q') => Some(Quit),
             KeyCode::Char('r') => Some(Refresh),
             KeyCode::Char('j') | KeyCode::Down => Some(Down),

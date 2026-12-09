@@ -14,7 +14,7 @@ use super::keymap::Action;
 use super::msg::OutlookEvent;
 use super::state::{Loadable, Notice, Outlook, OutlookPane, State, View};
 use crate::domain::filter::TextFilter;
-use crate::domain::outlook::{CalendarEvent, OutlookWeek};
+use crate::domain::outlook::{CalendarEvent, OutlookWeek, Upcoming};
 
 /// How old a kept week may be before showing it also fetches it again.
 const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
@@ -210,7 +210,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         },
         Action::JoinMeeting => match selected(state).and_then(|e| e.online_join_url.clone()) {
-            Some(url) => vec![Cmd::OpenUrl(url)],
+            Some(url) => vec![Cmd::JoinMeeting(url)],
             None => {
                 state.notice = Some(Notice::info("Not an online meeting"));
                 vec![]
@@ -245,7 +245,9 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
             if on.week_start == week_start {
                 reselect(state);
             }
-            save.into_iter().collect()
+            let mut cmds: Vec<Cmd> = save.into_iter().collect();
+            cmds.extend(remind(state, jiff::Timestamp::now()));
+            cmds
         }
         OutlookEvent::Failed { week_start, error } => {
             on.fetching.remove(&week_start);
@@ -255,11 +257,65 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
             }
             vec![]
         }
-        OutlookEvent::Minute => vec![],
+        OutlookEvent::Minute => remind(state, jiff::Timestamp::now()),
+        // This week always, for the Dashboard and the reminders; the week
+        // shown too while the view is up.
         OutlookEvent::Tick => {
-            let week = on.week_start;
-            if showing { fetch(state, week) } else { vec![] }
+            let shown = on.week_start;
+            let mut cmds = fetch(state, this_week());
+            if showing {
+                cmds.extend(fetch(state, shown));
+            }
+            cmds
         }
+    }
+}
+
+/// This week's events, whatever week the view shows.
+pub fn this_weeks_events(state: &State) -> Option<&[CalendarEvent]> {
+    match state.outlook.on()?.weeks.get(&this_week())? {
+        Loadable::Ready(week) => Some(&week.events),
+        _ => None,
+    }
+}
+
+/// Today's meeting under way, else the next one today, for the Dashboard.
+pub fn upcoming(state: &State, now: jiff::Timestamp) -> Option<Upcoming<'_>> {
+    let today = now.to_zoned_datetime(TimeZone::system()).date();
+    crate::domain::outlook::upcoming(this_weeks_events(state)?, now, today)
+}
+
+/// `J` outside the Outlook view: the meeting under way, else the next.
+pub fn join_upcoming(state: &mut State) -> Vec<Cmd> {
+    let found = upcoming(state, jiff::Timestamp::now()).map(|u| u.event().online_join_url.clone());
+    let message = match found {
+        Some(Some(url)) => return vec![Cmd::JoinMeeting(url)],
+        Some(None) => "That meeting is not online",
+        None if state.outlook.on().is_none() => "Outlook is not set up: kanso outlook login",
+        None => "No meeting left today",
+    };
+    state.notice = Some(Notice::info(message));
+    vec![]
+}
+
+/// Reminders due at `now` that this run has not asked for yet; whether one
+/// shows, and only once across restarts, is `Cmd::Notify`'s to decide.
+fn remind(state: &mut State, now: jiff::Timestamp) -> Vec<Cmd> {
+    let due = match (this_weeks_events(state), state.outlook.on()) {
+        (Some(events), Some(on)) => crate::domain::outlook::reminders(events, now, on.remind),
+        _ => return vec![],
+    };
+    let Some(on) = state.outlook.on_mut() else {
+        return vec![];
+    };
+    let fresh: Vec<_> = due
+        .into_iter()
+        .filter(|n| on.reminded.insert(n.id.clone()))
+        .collect();
+    if fresh.is_empty() {
+        vec![]
+    } else {
+        vec![Cmd::Notify(fresh)]
     }
 }
 

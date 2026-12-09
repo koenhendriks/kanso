@@ -42,10 +42,12 @@ pub enum EventKind {
     TeamReview,
     /// A ticket of mine is in progress without a merge request.
     NoMergeRequest,
+    /// A meeting in my Outlook calendar starts soon.
+    Meeting,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::PipelineFailed,
         Self::PipelinePassed,
         Self::MrApproved,
@@ -60,6 +62,7 @@ impl EventKind {
         Self::DraftReady,
         Self::TeamReview,
         Self::NoMergeRequest,
+        Self::Meeting,
     ];
 }
 

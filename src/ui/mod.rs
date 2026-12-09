@@ -584,6 +584,66 @@ mod tests {
     }
 
     #[test]
+    fn the_dashboard_names_the_meeting_under_way_or_next() {
+        use crate::app::state::{Loadable, Outlook, OutlookOn};
+        use crate::domain::outlook::{CalendarEvent, OutlookWeek, ShowAs};
+        use jiff::civil::date;
+        use jiff::tz::TimeZone;
+
+        let at = |h: i8, m: i8| {
+            date(2026, 12, 9)
+                .at(h, m, 0, 0)
+                .to_zoned_datetime(TimeZone::get("Europe/Amsterdam").unwrap())
+                .unwrap()
+        };
+        let meeting = |subject: &str, start, end, online: bool| CalendarEvent {
+            id: subject.into(),
+            subject: subject.into(),
+            start,
+            end,
+            all_day: false,
+            location: online.then(|| "Microsoft Teams Meeting".to_owned()),
+            status: ShowAs::Busy,
+            cancelled: false,
+            online_join_url: online.then(|| "https://teams.microsoft.com/l/meetup-join/1".into()),
+            body: String::new(),
+            web_link: None,
+        };
+        // Kept under the real current week: that is the one the Dashboard reads.
+        let week = crate::app::outlook_view::this_week();
+        let mut on = OutlookOn::new(week);
+        on.weeks.insert(
+            week,
+            Loadable::Ready(OutlookWeek {
+                start: week,
+                events: vec![
+                    meeting("AI workgroup", at(11, 0), at(12, 0), true),
+                    meeting("Lunch", at(12, 30), at(13, 0), false),
+                ],
+                at: Timestamp::now(),
+            }),
+        );
+        let mut state = state();
+        state.outlook = Outlook::On(Box::new(on));
+        let line = |h, m| {
+            dashboard::meeting_line(&state, at(h, m).timestamp()).map(|line| line.to_string())
+        };
+        assert_eq!(
+            line(11, 31).as_deref(),
+            Some("● now   11:00 - 12:00  AI workgroup  @ Microsoft Teams Meeting  J joins")
+        );
+        assert_eq!(
+            line(11, 2).as_deref().map(|l| l.starts_with("● now")),
+            Some(true)
+        );
+        assert_eq!(
+            line(12, 5).as_deref(),
+            Some("○ next  12:30 - 13:00  Lunch  in 25 min")
+        );
+        assert_eq!(line(13, 30), None, "nothing left today");
+    }
+
+    #[test]
     fn outlook_marks_now_among_todays_meetings() {
         use jiff::civil::date;
         use jiff::tz::TimeZone;

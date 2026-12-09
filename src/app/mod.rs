@@ -387,6 +387,9 @@ async fn start_outlook(
         }
     };
     let mut on = state::OutlookOn::new(outlook_view::this_week());
+    on.remind = jiff::SignedDuration::from_mins(
+        i64::try_from(config.outlook.remind_minutes).unwrap_or(i64::MAX / 60_000),
+    );
     if let Some(store) = store {
         match store
             .load_value::<crate::domain::outlook::OutlookWeek>(cmd::OUTLOOK_WEEK_KEY)
@@ -606,9 +609,9 @@ fn spawn_slack_tick(tx: UnboundedSender<Msg>) {
 fn spawn_outlook_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
     let minute_tx = tx.clone();
     tokio::spawn(async move {
+        // The first tick fires at once: the Dashboard and the reminders need
+        // this week without the view having been opened.
         let mut every = tokio::time::interval(Duration::from_secs(interval_secs.max(30)));
-        // The first tick fires at once; the entry fetch already covers it.
-        every.tick().await;
         loop {
             every.tick().await;
             if tx.send(Msg::Outlook(msg::OutlookEvent::Tick)).is_err() {

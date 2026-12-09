@@ -116,13 +116,25 @@ impl SlackConfig {
 /// Microsoft 365 Outlook calendar, read from a published iCalendar feed (see
 /// `docs/OUTLOOK.md`). The feed URL is a secret: it grants read access to the
 /// calendar, so it is stored like any other credential.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct OutlookConfig {
     /// False when Outlook was skipped in the setup or turned off.
     pub enabled: bool,
     /// The published `.ics` feed URL, normally `{ keyring = "outlook-ics" }`.
     pub ics_url: Option<SecretSource>,
+    /// How long before a meeting its reminder shows; 0 for none.
+    pub remind_minutes: u64,
+}
+
+impl Default for OutlookConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ics_url: None,
+            remind_minutes: 5,
+        }
+    }
 }
 
 impl OutlookConfig {
