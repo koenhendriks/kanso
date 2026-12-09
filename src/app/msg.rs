@@ -298,6 +298,8 @@ pub enum OutlookEvent {
     },
     /// The poll: refetch the shown week if the view is up.
     Tick,
+    /// A new minute began: the line marking the present moves.
+    Minute,
 }
 
 #[derive(Debug)]

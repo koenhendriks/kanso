@@ -480,9 +480,9 @@ mod tests {
         assert_snapshot!("slack_image_full_size", render(&state, 100, 10));
     }
 
-    #[test]
-    fn outlook_shows_the_week_grouped_by_day() {
-        use crate::app::state::{Loadable, Outlook, OutlookOn, OutlookPane};
+    /// A fixed week of four meetings, 3 to 9 June 2024, in Berlin time.
+    fn outlook_state() -> State {
+        use crate::app::state::{Loadable, Outlook, OutlookOn};
         use crate::domain::outlook::{CalendarEvent, OutlookWeek, ShowAs};
         use jiff::civil::{Date, date};
         use jiff::tz::TimeZone;
@@ -568,11 +568,46 @@ mod tests {
         state.view = View::Outlook;
         state.outlook = Outlook::On(Box::new(on));
         state.outlook_view.selected = Some("e2".into());
+        state
+    }
+
+    #[test]
+    fn outlook_shows_the_week_grouped_by_day() {
+        use crate::app::state::OutlookPane;
+
+        let mut state = outlook_state();
         assert_snapshot!("outlook_week", render(&state, 100, 20));
 
         state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
         assert_snapshot!("outlook_meeting_beside_the_week", render(&state, 120, 20));
         assert_snapshot!("outlook_meeting_narrow", render(&state, 80, 20));
+    }
+
+    #[test]
+    fn outlook_marks_now_among_todays_meetings() {
+        use jiff::civil::date;
+        use jiff::tz::TimeZone;
+
+        let state = outlook_state();
+        let at = |d: i8, h: i8, m: i8| {
+            date(2024, 6, d)
+                .at(h, m, 0, 0)
+                .to_zoned_datetime(TimeZone::get("Europe/Berlin").unwrap())
+                .unwrap()
+                .timestamp()
+        };
+        let draw = |now| {
+            let mut terminal = Terminal::new(TestBackend::new(70, 16)).unwrap();
+            terminal
+                .draw(|frame| outlook::render_at(frame, frame.area(), &state, now))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        // Wednesday late morning: after its all-day event, before Thursday.
+        // Tests show clocks in UTC (`thread::local`), so it reads 09:17.
+        assert_snapshot!("outlook_now_after_todays_events", draw(at(5, 11, 17)));
+        // Friday has no meetings: its own header, with the line under it.
+        assert_snapshot!("outlook_now_on_a_free_day", draw(at(7, 9, 30)));
     }
 
     #[test]

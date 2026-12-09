@@ -71,6 +71,12 @@ impl CalendarEvent {
         })
     }
 
+    /// Under way at `now`; an all-day event never is, so it does not light
+    /// up the whole day.
+    pub fn is_on_at(&self, now: jiff::Timestamp) -> bool {
+        !self.all_day && self.start.timestamp() <= now && now < self.end.timestamp()
+    }
+
     /// `9:15 - 9:45`, or `all day` for an all-day event.
     pub fn time_range(&self) -> String {
         if self.all_day {
@@ -159,6 +165,17 @@ mod tests {
             ["Standup", "Lunch"]
         );
         assert_eq!(grouped[1].0, date(2026, 12, 9));
+    }
+
+    #[test]
+    fn under_way_from_its_start_until_its_end_but_never_all_day() {
+        let e = event("x", at(2026, 12, 9, 11, 0), at(2026, 12, 9, 11, 30));
+        assert!(!e.is_on_at(at(2026, 12, 9, 10, 59).timestamp()));
+        assert!(e.is_on_at(at(2026, 12, 9, 11, 17).timestamp()));
+        assert!(!e.is_on_at(at(2026, 12, 9, 11, 30).timestamp()));
+        let mut all_day = e.clone();
+        all_day.all_day = true;
+        assert!(!all_day.is_on_at(at(2026, 12, 9, 11, 17).timestamp()));
     }
 
     #[test]

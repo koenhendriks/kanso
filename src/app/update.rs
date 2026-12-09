@@ -284,7 +284,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             slack_view::event(state, event)
         }
         Msg::Outlook(event) => {
-            state.dirty = true;
+            // A new minute changes nothing off screen.
+            state.dirty |=
+                !matches!(event, super::msg::OutlookEvent::Minute) || state.view == View::Outlook;
             outlook_view::event(state, event)
         }
         Msg::MrDetail {

@@ -601,8 +601,10 @@ fn spawn_slack_tick(tx: UnboundedSender<Msg>) {
 }
 
 /// The Outlook view refetches the shown week on these ticks; a calendar
-/// changes slowly, so the interval is in minutes, not seconds.
+/// changes slowly, so the interval is in minutes, not seconds. A second
+/// ticker marks each minute, for the line showing the present.
 fn spawn_outlook_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
+    let minute_tx = tx.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_secs(interval_secs.max(30)));
         // The first tick fires at once; the entry fetch already covers it.
@@ -610,6 +612,19 @@ fn spawn_outlook_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
         loop {
             every.tick().await;
             if tx.send(Msg::Outlook(msg::OutlookEvent::Tick)).is_err() {
+                return;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        loop {
+            // On the minute, so the clock by the line turns with the real one.
+            let into = jiff::Timestamp::now().as_millisecond().rem_euclid(60_000);
+            tokio::time::sleep(Duration::from_millis((60_000 - into) as u64)).await;
+            if minute_tx
+                .send(Msg::Outlook(msg::OutlookEvent::Minute))
+                .is_err()
+            {
                 return;
             }
         }

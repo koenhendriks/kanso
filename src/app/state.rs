@@ -2689,6 +2689,7 @@ impl State {
                     Some(Loadable::Loading)
                 )
             || self.gitlab.sync.in_flight
+            || self.outlook.on().is_some_and(|on| !on.fetching.is_empty())
             || self.gitlab.merged_loading
             || self.sync.in_flight
             || self

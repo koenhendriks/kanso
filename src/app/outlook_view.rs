@@ -21,10 +21,12 @@ const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
 /// Rows `Ctrl-d` / `Ctrl-u` scroll a meeting's description.
 const PAGE: u16 = 10;
 
-/// A row of the agenda: a day's header, or an event under it.
+/// A row of the agenda: a day's header, an event under it, or the line that
+/// marks the present moment among today's events.
 pub enum ListRow<'a> {
     Day(Date),
     Event(&'a CalendarEvent),
+    Now(jiff::Timestamp),
 }
 
 /// Today, in the local time zone.
@@ -47,10 +49,25 @@ pub fn week_end(week_start: Date) -> Date {
 /// The agenda rows for the shown week, filtered. Empty when the events are not
 /// loaded yet (the renderer shows the loading or error state itself).
 pub fn rows(state: &State) -> Vec<ListRow<'_>> {
-    let Some(events) = state.outlook.on().and_then(|on| on.events()) else {
+    rows_at(state, jiff::Timestamp::now())
+}
+
+/// [`rows`] as of `now`: when the week shown holds today and no filter is
+/// typed, a [`ListRow::Now`] sits after the events that have started and
+/// before the first that has not, under today's header (added when today has
+/// no events).
+pub fn rows_at(state: &State, now: jiff::Timestamp) -> Vec<ListRow<'_>> {
+    let Some(on) = state.outlook.on() else {
+        return vec![];
+    };
+    let Some(events) = on.events() else {
         return vec![];
     };
     let mut filter = TextFilter::words(state.outlook_view.filter.query());
+    let today = now.to_zoned_datetime(TimeZone::system()).date();
+    // A filtered list is a search, not a timeline.
+    let mut now_pending =
+        filter.is_none() && (on.week_start..=week_end(on.week_start)).contains(&today);
     let mut matching: Vec<&CalendarEvent> = events
         .iter()
         .filter(|e| match &mut filter {
@@ -65,13 +82,28 @@ pub fn rows(state: &State) -> Vec<ListRow<'_>> {
     });
     let mut rows = Vec::new();
     let mut last: Option<Date> = None;
+    // Today's header first when today has nothing before now.
+    let mark_now = |rows: &mut Vec<ListRow>, last: &mut Option<Date>| {
+        if *last != Some(today) {
+            rows.push(ListRow::Day(today));
+            *last = Some(today);
+        }
+        rows.push(ListRow::Now(now));
+    };
     for event in matching {
+        if now_pending && event.start.timestamp() > now {
+            mark_now(&mut rows, &mut last);
+            now_pending = false;
+        }
         let day = event.day();
         if last != Some(day) {
             rows.push(ListRow::Day(day));
             last = Some(day);
         }
         rows.push(ListRow::Event(event));
+    }
+    if now_pending {
+        mark_now(&mut rows, &mut last);
     }
     rows
 }
@@ -90,7 +122,7 @@ fn event_ids(state: &State) -> Vec<String> {
         .into_iter()
         .filter_map(|row| match row {
             ListRow::Event(e) => Some(e.id.clone()),
-            ListRow::Day(_) => None,
+            ListRow::Day(_) | ListRow::Now(_) => None,
         })
         .collect()
 }
@@ -221,6 +253,7 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
             }
             vec![]
         }
+        OutlookEvent::Minute => vec![],
         OutlookEvent::Tick => {
             let week = on.week_start;
             if showing { fetch(state, week) } else { vec![] }
@@ -228,16 +261,31 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
     }
 }
 
-/// Keeps the cursor on its event after the list changes, else the first.
+/// Keeps the cursor on its event after the list changes, else puts it on
+/// the meeting under way or the next one (the first, in a week that is over).
 pub fn reselect(state: &mut State) {
-    let ids = event_ids(state);
-    let keep = state
-        .outlook_view
-        .selected
-        .as_ref()
-        .filter(|id| ids.contains(id))
-        .cloned();
-    state.outlook_view.selected = keep.or_else(|| ids.into_iter().next());
+    let now = jiff::Timestamp::now();
+    let (kept, current) = {
+        let rows = rows_at(state, now);
+        let events = || {
+            rows.iter().filter_map(|row| match row {
+                ListRow::Event(e) => Some(*e),
+                _ => None,
+            })
+        };
+        let kept = state
+            .outlook_view
+            .selected
+            .as_ref()
+            .filter(|id| events().any(|e| &e.id == *id))
+            .cloned();
+        let current = events()
+            .find(|e| !e.all_day && e.end.timestamp() > now)
+            .or_else(|| events().next())
+            .map(|e| e.id.clone());
+        (kept, current)
+    };
+    state.outlook_view.selected = kept.or(current);
     if state.outlook_view.selected.is_none() {
         state.outlook_view.pane = OutlookPane::List;
     }

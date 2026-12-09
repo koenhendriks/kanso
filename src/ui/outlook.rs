@@ -29,6 +29,11 @@ pub fn take_scroll() -> Option<u16> {
 }
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
+    render_at(frame, area, state, jiff::Timestamp::now());
+}
+
+/// [`render`] as of `now`, which places the line marking the present.
+pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
     let on = match &state.outlook {
         Outlook::Off => {
             return note(
@@ -84,11 +89,11 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             let [list, panel] =
                 Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
                     .areas(body);
-            agenda(frame, list, state);
+            agenda(frame, list, state, now);
             detail(frame, panel, event, scroll);
         }
         Some((event, scroll)) => detail(frame, body, event, scroll),
-        None => agenda(frame, body, state),
+        None => agenda(frame, body, state, now),
     }
 }
 
@@ -124,8 +129,8 @@ fn header_line(state: &State, on: &OutlookOn) -> Line<'static> {
     Line::from(spans)
 }
 
-fn agenda(frame: &mut Frame, area: Rect, state: &State) {
-    let rows = outlook_view::rows(state);
+fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
+    let rows = outlook_view::rows_at(state, now);
     if rows.is_empty() {
         if let Some(text) = super::no_match(&state.outlook_view.filter) {
             return note(frame, area, &text, theme::muted());
@@ -148,7 +153,10 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State) {
                 if is_selected {
                     selected_line = lines.len();
                 }
-                lines.push(event_line(event, is_selected));
+                lines.push(event_line(event, is_selected, now));
+            }
+            ListRow::Now(at) => {
+                lines.push(now_marker(*at, area.width.saturating_sub(2)));
             }
         }
     }
@@ -245,7 +253,22 @@ fn subject(event: &CalendarEvent) -> String {
     }
 }
 
-fn event_line(event: &CalendarEvent, selected: bool) -> Line<'static> {
+/// `   11:17 ─────────`: where the present falls among today's events.
+fn now_marker(at: jiff::Timestamp, width: u16) -> Line<'static> {
+    let red = Style::new().fg(theme::current().red);
+    let clock = thread::format_clock(at);
+    let rule = usize::from(width).saturating_sub(3 + TIME);
+    Line::from(vec![
+        Span::styled(" ● ", red),
+        Span::styled(
+            format!("{clock:<TIME$}"),
+            red.add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::styled("─".repeat(rule), red),
+    ])
+}
+
+fn event_line(event: &CalendarEvent, selected: bool, now: jiff::Timestamp) -> Line<'static> {
     let marker = if selected { " ▸ " } else { "   " };
     let strong = if selected {
         theme::bold().fg(theme::accent())
@@ -254,7 +277,14 @@ fn event_line(event: &CalendarEvent, selected: bool) -> Line<'static> {
     };
     let mut spans = vec![
         Span::styled(marker, strong),
-        Span::styled(format!("{:<TIME$}", event.time_range()), theme::muted()),
+        Span::styled(
+            format!("{:<TIME$}", event.time_range()),
+            if event.is_on_at(now) {
+                theme::bold().fg(theme::current().red)
+            } else {
+                theme::muted()
+            },
+        ),
         Span::styled(subject(event), strong),
     ];
     if let Some(location) = &event.location {
