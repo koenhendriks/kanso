@@ -45,6 +45,8 @@ pub enum Action {
     StepRight,
     /// `t` in the Outlook view: jump back to this week.
     Today,
+    /// `J` in the Outlook view: join the selected online meeting.
+    JoinMeeting,
     /// `/`: start typing the board filter.
     Filter,
     /// `a`: chat with Claude about the ticket or merge request.
@@ -142,6 +144,7 @@ impl Action {
         ("step_left", Action::StepLeft),
         ("step_right", Action::StepRight),
         ("today", Action::Today),
+        ("join", Action::JoinMeeting),
         ("filter", Action::Filter),
         ("chat", Action::Chat),
         ("help", Action::Help),
@@ -535,7 +538,10 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('H') | KeyCode::Left => Some(StepLeft),
             KeyCode::Char('L') | KeyCode::Right => Some(StepRight),
             KeyCode::Char('t') => Some(Today),
+            KeyCode::Enter | KeyCode::Char('l') => Some(Open),
+            KeyCode::Char('h') => Some(Back),
             KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('J') => Some(JoinMeeting),
             KeyCode::Char('/') => Some(Filter),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),

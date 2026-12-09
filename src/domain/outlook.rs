@@ -56,6 +56,21 @@ impl CalendarEvent {
         self.start.date()
     }
 
+    /// Where `o` goes: the event's own link when the feed has one, else
+    /// Outlook on the web at its day (a published feed carries no per-event
+    /// link).
+    pub fn web_url(&self) -> String {
+        self.web_link.clone().unwrap_or_else(|| {
+            let day = self.day();
+            format!(
+                "https://outlook.office.com/calendar/view/day/{}/{}/{}",
+                day.year(),
+                day.month(),
+                day.day()
+            )
+        })
+    }
+
     /// `9:15 - 9:45`, or `all day` for an all-day event.
     pub fn time_range(&self) -> String {
         if self.all_day {
@@ -63,6 +78,15 @@ impl CalendarEvent {
         }
         format!("{} - {}", hhmm(&self.start), hhmm(&self.end))
     }
+}
+
+/// One week's events as fetched, by its Monday; also what the cache keeps
+/// of the current week between runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutlookWeek {
+    pub start: Date,
+    pub events: Vec<CalendarEvent>,
+    pub at: jiff::Timestamp,
 }
 
 fn hhmm(z: &ZonedDateTime) -> String {

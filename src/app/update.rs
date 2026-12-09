@@ -20,8 +20,9 @@ use super::share;
 use super::slack_view;
 use super::state::{
     ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
-    Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, PanelRow, PanelSection, ReviewItem,
-    Selection, SettingsFocus, SlackFocus, SlackPane, State, TextField, TicketPane, TicketRow, View,
+    Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, OutlookPane, PanelRow, PanelSection,
+    ReviewItem, Selection, SettingsFocus, SlackFocus, SlackPane, State, TextField, TicketPane,
+    TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -250,6 +251,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 && let Some(reading) = state.slack_view.pane.reading_mut()
             {
                 reading.scroll = Some(scroll);
+            }
+            if let Some(scroll) = drawn.outlook_scroll
+                && let OutlookPane::Event { .. } = state.outlook_view.pane
+            {
+                state.outlook_view.pane = OutlookPane::Event { scroll };
             }
             vec![]
         }
@@ -5288,6 +5294,112 @@ mod tests {
             super::super::claude_task::current(&state).is_err(),
             "Claude does not work on calendar events"
         );
+    }
+
+    #[test]
+    fn outlook_shows_a_kept_week_at_once_and_refreshes_it_behind() {
+        use super::super::msg::OutlookEvent;
+        use super::super::outlook_view::this_week;
+        use crate::app::state::{Outlook, OutlookFocus, OutlookOn, OutlookPane};
+        use crate::domain::outlook::{CalendarEvent, OutlookWeek, ShowAs};
+
+        let week = this_week();
+        let event = |id: &str, online: bool| CalendarEvent {
+            id: id.into(),
+            subject: id.into(),
+            start: week
+                .at(10, 0, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap(),
+            end: week
+                .at(11, 0, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .unwrap(),
+            all_day: false,
+            location: None,
+            status: ShowAs::Busy,
+            cancelled: false,
+            online_join_url: online.then(|| "https://teams.microsoft.com/l/meetup-join/1".into()),
+            body: String::new(),
+            web_link: None,
+        };
+        let fetches = |cmds: &[Cmd]| -> Vec<jiff::civil::Date> {
+            cmds.iter()
+                .filter_map(|cmd| match cmd {
+                    Cmd::OutlookFetch { week_start } => Some(*week_start),
+                    _ => None,
+                })
+                .collect()
+        };
+        let finished = |start, events| {
+            Msg::Outlook(OutlookEvent::Finished {
+                week_start: start,
+                events,
+                at: Timestamp::now(),
+            })
+        };
+
+        // Cached from the last run, an hour old.
+        let mut state = board_state();
+        let mut on = OutlookOn::new(week);
+        on.weeks.insert(
+            week,
+            Loadable::Ready(OutlookWeek {
+                start: week,
+                events: vec![event("a", false)],
+                at: Timestamp::from_second(Timestamp::now().as_second() - 3600).unwrap(),
+            }),
+        );
+        state.outlook = Outlook::On(Box::new(on));
+
+        let cmds = update(&mut state, alt('7'));
+        assert_eq!(
+            state.outlook_view.selected.as_deref(),
+            Some("a"),
+            "shown at once"
+        );
+        assert_eq!(fetches(&cmds), [week], "and refreshed behind it");
+        update(&mut state, alt('1'));
+        assert!(
+            fetches(&update(&mut state, alt('7'))).is_empty(),
+            "no second fetch while one is under way"
+        );
+
+        let cmds = update(
+            &mut state,
+            finished(week, vec![event("a", false), event("b", true)]),
+        );
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Cmd::SaveOutlookWeek(w) if w.events.len() == 2)),
+            "this week is cached for the next run"
+        );
+        update(&mut state, alt('1'));
+        assert!(
+            fetches(&update(&mut state, alt('7'))).is_empty(),
+            "fresh: not fetched again"
+        );
+
+        // Another week loads; its answer is kept even after going back.
+        let next = crate::outlook::shift_days(week, 7);
+        assert_eq!(fetches(&update(&mut state, key('L'))), [next]);
+        assert!(fetches(&update(&mut state, key('H'))).is_empty());
+        assert_eq!(state.outlook_view.selected.as_deref(), Some("a"));
+        update(&mut state, finished(next, vec![]));
+        assert!(matches!(
+            state.outlook.on().unwrap().weeks.get(&next),
+            Some(Loadable::Ready(_))
+        ));
+
+        // The detail: open, next meeting, join it, back.
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Outlook(OutlookFocus::Event));
+        update(&mut state, key('j'));
+        assert_eq!(state.outlook_view.selected.as_deref(), Some("b"));
+        let cmds = update(&mut state, key('J'));
+        assert!(matches!(&cmds[..], [Cmd::OpenUrl(url)] if url.contains("teams")));
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.outlook_view.pane, OutlookPane::List);
     }
 
     fn slack_on() -> crate::app::state::Slack {

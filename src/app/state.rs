@@ -479,15 +479,37 @@ pub enum Outlook {
 
 #[derive(Debug)]
 pub struct OutlookOn {
-    /// The events of `week_start`'s week; `Loading` until the feed answers.
-    pub events: Loadable<Vec<crate::domain::outlook::CalendarEvent>>,
-    /// The Monday of the week shown, which `H`/`L` move and the fetch window
-    /// follows.
+    /// The Monday of the week shown, which `H`/`L` move.
     pub week_start: jiff::civil::Date,
-    /// A fetch is under way, so a tick does not pile another on.
-    pub fetching: bool,
-    /// When the shown events were last loaded.
-    pub at: Option<Timestamp>,
+    /// Every week fetched this run, and the one cached from the last, by its
+    /// Monday: going back to one shows it at once while it refreshes. A week
+    /// not in here is still loading.
+    pub weeks: HashMap<jiff::civil::Date, Loadable<crate::domain::outlook::OutlookWeek>>,
+    /// Weeks with a fetch under way, so a tick or a revisit does not pile
+    /// another on.
+    pub fetching: HashSet<jiff::civil::Date>,
+}
+
+impl OutlookOn {
+    pub fn new(week_start: jiff::civil::Date) -> Self {
+        Self {
+            week_start,
+            weeks: HashMap::new(),
+            fetching: HashSet::new(),
+        }
+    }
+
+    pub fn shown(&self) -> Option<&Loadable<crate::domain::outlook::OutlookWeek>> {
+        self.weeks.get(&self.week_start)
+    }
+
+    /// The shown week's events, once they are loaded.
+    pub fn events(&self) -> Option<&[crate::domain::outlook::CalendarEvent]> {
+        match self.shown() {
+            Some(Loadable::Ready(week)) => Some(&week.events),
+            _ => None,
+        }
+    }
 }
 
 impl Outlook {
@@ -512,6 +534,15 @@ impl Outlook {
 pub struct OutlookView {
     pub filter: ListFilter,
     pub selected: Option<String>,
+    pub pane: OutlookPane,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OutlookPane {
+    #[default]
+    List,
+    /// The selected meeting's detail, scrolled this far.
+    Event { scroll: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -645,6 +676,7 @@ pub enum Focus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutlookFocus {
     List,
+    Event,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2126,7 +2158,10 @@ impl State {
                 SlackPane::Conversation { .. } => SlackFocus::Conversation,
                 SlackPane::Thread { .. } => SlackFocus::Thread,
             }),
-            (View::Outlook, _) => Focus::Outlook(OutlookFocus::List),
+            (View::Outlook, _) => Focus::Outlook(match self.outlook_view.pane {
+                OutlookPane::List => OutlookFocus::List,
+                OutlookPane::Event { .. } => OutlookFocus::Event,
+            }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) => Focus::Board,
         }

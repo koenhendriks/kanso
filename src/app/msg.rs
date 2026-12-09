@@ -285,9 +285,8 @@ pub enum SlackEvent {
 
 #[derive(Debug)]
 pub enum OutlookEvent {
-    Started,
-    /// This week's events, for the week that was asked for (so a late answer
-    /// for another week is dropped).
+    /// The events of the week starting on `week_start`, kept for that week
+    /// even when another is shown by the time it arrives.
     Finished {
         week_start: jiff::civil::Date,
         events: Vec<crate::domain::outlook::CalendarEvent>,

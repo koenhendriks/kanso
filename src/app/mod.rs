@@ -189,7 +189,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     if slack.is_some() {
         spawn_slack_tick(tx.clone());
     }
-    let outlook = start_outlook(&config, &mut state);
+    let outlook = start_outlook(&config, store.as_ref(), &mut state).await;
     if outlook.is_some() {
         spawn_outlook_tick(tx.clone(), config.sync.outlook_interval_secs);
     }
@@ -368,10 +368,15 @@ async fn start_slack(
     (Some(client), stale)
 }
 
-/// Builds the Outlook client and seeds the view at this week; `None` when
-/// Outlook is off, with `state.outlook` left `Off` or set `Broken`. The first
-/// fetch happens on entry (`outlook_view::shown`), not here.
-fn start_outlook(config: &Config, state: &mut State) -> Option<crate::outlook::OutlookClient> {
+/// Builds the Outlook client and seeds the view at this week, with the week
+/// cached last time when it is still this one; `None` when Outlook is off,
+/// with `state.outlook` left `Off` or set `Broken`. The fetch happens on entry
+/// (`outlook_view::shown`), not here.
+async fn start_outlook(
+    config: &Config,
+    store: Option<&Store>,
+    state: &mut State,
+) -> Option<crate::outlook::OutlookClient> {
     let client = match crate::outlook::client(&config.outlook) {
         Ok(Some(client)) => client,
         Ok(None) => return None,
@@ -381,12 +386,20 @@ fn start_outlook(config: &Config, state: &mut State) -> Option<crate::outlook::O
             return None;
         }
     };
-    state.outlook = state::Outlook::On(Box::new(state::OutlookOn {
-        events: state::Loadable::Loading,
-        week_start: outlook_view::this_week(),
-        fetching: false,
-        at: None,
-    }));
+    let mut on = state::OutlookOn::new(outlook_view::this_week());
+    if let Some(store) = store {
+        match store
+            .load_value::<crate::domain::outlook::OutlookWeek>(cmd::OUTLOOK_WEEK_KEY)
+            .await
+        {
+            Ok(Some(week)) if week.start == on.week_start => {
+                on.weeks.insert(week.start, state::Loadable::Ready(week));
+            }
+            Ok(_) => {}
+            Err(err) => tracing::debug!(%err, "cached Outlook week not read"),
+        }
+    }
+    state.outlook = state::Outlook::On(Box::new(on));
     Some(client)
 }
 

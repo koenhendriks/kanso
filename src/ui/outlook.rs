@@ -1,17 +1,32 @@
+use std::collections::HashMap;
+
 use jiff::civil::Date;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
+use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
 use crate::app::outlook_view::{self, ListRow};
-use crate::app::state::{Loadable, Outlook, State};
+use crate::app::state::{Loadable, Outlook, OutlookOn, OutlookPane, State};
 use crate::domain::outlook::{CalendarEvent, ShowAs};
 
 /// Width of the time-range column, wide enough for `12:00 - 13:00`.
 const TIME: usize = 15;
+/// From this width on, an open meeting shows beside the agenda.
+const SIDE_BY_SIDE: u16 = 110;
+
+thread_local! {
+    /// What only the render knows, for `Msg::Drawn`: how far the open
+    /// meeting's description is scrolled, clamped to its length.
+    static SCROLL: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn take_scroll() -> Option<u16> {
+    SCROLL.take()
+}
 
 pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     let on = match &state.outlook {
@@ -34,31 +49,51 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         Outlook::On(on) => on,
     };
 
-    let header = header_line(on.week_start);
     let [head, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
-    frame.render_widget(Paragraph::new(header), head.inner(Margin::new(1, 0)));
+    frame.render_widget(
+        Paragraph::new(header_line(state, on)),
+        head.inner(Margin::new(1, 0)),
+    );
 
-    match &on.events {
-        Loadable::Loading => {
-            let spin = SPINNER[state.spinner % SPINNER.len()];
-            note(
+    let spin = SPINNER[state.spinner % SPINNER.len()];
+    match on.shown() {
+        Some(Loadable::Ready(_)) => {}
+        Some(Loadable::Failed(error)) if !on.fetching.contains(&on.week_start) => {
+            return note(
                 frame,
                 body,
-                &format!("{spin} Loading this week's calendar…"),
+                &format!("⚠ Outlook: {error}"),
+                Style::new().fg(theme::error()),
+            );
+        }
+        _ => {
+            return note(
+                frame,
+                body,
+                &format!("{spin} Loading the calendar…"),
                 Style::new().fg(theme::accent()),
             );
         }
-        Loadable::Failed(error) => note(
-            frame,
-            body,
-            &format!("⚠ Outlook: {error}"),
-            Style::new().fg(theme::error()),
-        ),
-        Loadable::Ready(_) => agenda(frame, body, state),
+    }
+    let open = match state.outlook_view.pane {
+        OutlookPane::Event { scroll } => outlook_view::selected(state).map(|e| (e, scroll)),
+        OutlookPane::List => None,
+    };
+    match open {
+        Some((event, scroll)) if body.width >= SIDE_BY_SIDE => {
+            let [list, panel] =
+                Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
+                    .areas(body);
+            agenda(frame, list, state);
+            detail(frame, panel, event, scroll);
+        }
+        Some((event, scroll)) => detail(frame, body, event, scroll),
+        None => agenda(frame, body, state),
     }
 }
 
-fn header_line(week_start: Date) -> Vec<Line<'static>> {
+fn header_line(state: &State, on: &OutlookOn) -> Line<'static> {
+    let week_start = on.week_start;
     let week_end = outlook_view::week_end(week_start);
     let range = format!(
         "{} {} - {} {}",
@@ -67,22 +102,26 @@ fn header_line(week_start: Date) -> Vec<Line<'static>> {
         week_end.day(),
         month_name(week_end.month()),
     );
-    let suffix = if outlook_view::this_week() == week_start {
-        "  (this week)"
-    } else {
-        ""
-    };
-    vec![
-        Line::from(vec![
-            Span::styled("Outlook  ", theme::bold().fg(theme::accent())),
-            Span::styled(range, theme::bold()),
-            Span::styled(suffix.to_owned(), theme::muted()),
-        ]),
-        Line::styled(
-            "H/L week   t this week   o open   / filter".to_owned(),
+    let mut spans = vec![
+        Span::styled("Outlook  ", theme::bold().fg(theme::accent())),
+        Span::styled(range, theme::bold()),
+    ];
+    if outlook_view::this_week() == week_start {
+        spans.push(Span::styled("  this week", theme::muted()));
+    }
+    if on.fetching.contains(&week_start) {
+        let spin = SPINNER[state.spinner % SPINNER.len()];
+        spans.push(Span::styled(
+            format!("  {spin} updating"),
+            Style::new().fg(theme::accent()),
+        ));
+    } else if let Some(Loadable::Ready(week)) = on.shown() {
+        spans.push(Span::styled(
+            format!("  updated {}", thread::format_clock(week.at)),
             theme::muted(),
-        ),
-    ]
+        ));
+    }
+    Line::from(spans)
 }
 
 fn agenda(frame: &mut Frame, area: Rect, state: &State) {
@@ -119,6 +158,93 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State) {
     frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), area);
 }
 
+/// The open meeting: when and where, how it shows, whether it is online,
+/// then its description through the shared Markdown renderer.
+fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .title(Span::styled(
+            format!(" {} ", subject(event)),
+            theme::bold().fg(theme::accent()),
+        ));
+    let inner = block.inner(area).inner(Margin::new(1, 0));
+    frame.render_widget(block, area);
+
+    let field = |name: &str, value: Span<'static>| {
+        Line::from(vec![
+            Span::styled(format!("{name:<10}"), theme::muted()),
+            value,
+        ])
+    };
+    let mut lines = vec![field(
+        "When",
+        Span::raw(format!(
+            "{}, {}",
+            day_header(event.day()),
+            event.time_range()
+        )),
+    )];
+    if let Some(location) = &event.location {
+        lines.push(field("Where", Span::raw(location.clone())));
+    }
+    lines.push(field(
+        "Shows as",
+        match status_tag(event) {
+            Some((label, color)) => Span::styled(label, Style::new().fg(color)),
+            None => Span::raw(event.status.label()),
+        },
+    ));
+    if event.cancelled {
+        lines.push(field(
+            "Status",
+            Span::styled("cancelled", Style::new().fg(theme::error())),
+        ));
+    }
+    if event.online_join_url.is_some() {
+        lines.push(field(
+            "Online",
+            Span::styled("Teams meeting, J joins", Style::new().fg(theme::accent())),
+        ));
+    }
+    lines.push(Line::default());
+    if event.body.trim().is_empty() {
+        lines.push(Line::styled("No description.", theme::muted()));
+    } else {
+        let mut placed = Vec::new();
+        // A feed's description is plain text, so it holds no images to fetch.
+        thread::markdown_body(
+            &event.body,
+            BodyLayout {
+                inner_width: inner.width,
+                max_rows: thread::DESCRIPTION_IMAGE_ROWS,
+                indent: "",
+            },
+            (&HashMap::new(), 0),
+            |_, _| false,
+            &mut lines,
+            &mut placed,
+        );
+    }
+    let rows = thread::wrapped_rows(&lines, inner.width);
+    let scroll = scroll.min(rows.saturating_sub(inner.height));
+    SCROLL.set(Some(scroll));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        inner,
+    );
+}
+
+fn subject(event: &CalendarEvent) -> String {
+    if event.subject.is_empty() {
+        "(no subject)".to_owned()
+    } else {
+        event.subject.clone()
+    }
+}
+
 fn event_line(event: &CalendarEvent, selected: bool) -> Line<'static> {
     let marker = if selected { " ▸ " } else { "   " };
     let strong = if selected {
@@ -126,15 +252,10 @@ fn event_line(event: &CalendarEvent, selected: bool) -> Line<'static> {
     } else {
         Style::new().fg(theme::current().text)
     };
-    let subject = if event.subject.is_empty() {
-        "(no subject)".to_owned()
-    } else {
-        event.subject.clone()
-    };
     let mut spans = vec![
         Span::styled(marker, strong),
         Span::styled(format!("{:<TIME$}", event.time_range()), theme::muted()),
-        Span::styled(subject, strong),
+        Span::styled(subject(event), strong),
     ];
     if let Some(location) = &event.location {
         spans.push(Span::styled(format!("  @ {location}"), theme::muted()));

@@ -355,7 +355,7 @@ impl RawEvent {
             status: self.status,
             cancelled: self.cancelled,
             online_join_url,
-            body: self.description.clone(),
+            body: description_markdown(&self.description),
             web_link: None,
         })
     }
@@ -436,6 +436,77 @@ fn exdates(prop: &Prop) -> Vec<When> {
 }
 
 /// The first Teams meeting link in the description, if any.
+/// The feed's plain-text description as Markdown for the shared renderer:
+/// each line kept as its own (a hard break), characters Markdown would read
+/// as emphasis or headings escaped, and Outlook's Teams block (between its
+/// rules of underscores) dropped, since the detail offers the join link on
+/// its own and the block is mostly long URLs.
+pub fn description_markdown(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    let rule = |line: &&str| line.len() >= 10 && line.chars().all(|c| c == '_');
+    let teams = match (lines.iter().position(rule), lines.iter().rposition(rule)) {
+        (Some(first), Some(last))
+            if first < last
+                && lines[first..last]
+                    .iter()
+                    .any(|l| l.contains("teams.microsoft.com")) =>
+        {
+            Some(first..=last)
+        }
+        _ => None,
+    };
+    // Paragraphs of lines: a line break inside one, a blank line between.
+    let mut paragraphs: Vec<Vec<String>> = vec![vec![]];
+    for (i, line) in lines.iter().enumerate() {
+        if teams.as_ref().is_some_and(|range| range.contains(&i)) {
+            continue;
+        }
+        if line.trim().is_empty() {
+            if paragraphs.last().is_some_and(|p| !p.is_empty()) {
+                paragraphs.push(vec![]);
+            }
+        } else if let Some(paragraph) = paragraphs.last_mut() {
+            paragraph.push(escape_line(line));
+        }
+    }
+    paragraphs
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| p.join("\\\n"))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// Escapes what Markdown would read as markup, leaving `<https://…>`
+/// autolinks whole (escapes are not undone inside them) and giving one a
+/// space when it is glued to the text before it (`Need help?<https://…>`).
+fn escape_line(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while !rest.is_empty() {
+        if rest.starts_with("<http")
+            && let Some(end) = rest.find('>')
+        {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            out.push_str(&rest[..=end]);
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        let at_start = out.trim().is_empty();
+        if matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '<')
+            || (at_start && matches!(c, '#' | '>' | '-' | '+' | '|'))
+        {
+            out.push('\\');
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 fn teams_url(description: &str) -> Option<String> {
     let at = description.find("https://teams.microsoft.com/l/meetup-join/")?;
     let rest = &description[at..];
@@ -803,6 +874,25 @@ END:VEVENT\r
         let events = events_in_window(feed, window((2026, 2, 1), (2026, 3, 1)), &tz());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].start.date(), date(2026, 2, 12));
+    }
+
+    #[test]
+    fn a_description_keeps_its_lines_and_drops_the_teams_block() {
+        let text = "Agenda:\n* demo\n_draft_ notes\n\n\nSee <https://x.test/a_b>\n\
+                    ________________________________________\n\
+                    Microsoft Teams meeting\n\
+                    Join<https://teams.microsoft.com/l/meetup-join/1>\n\
+                    ________________________________________";
+        assert_eq!(
+            description_markdown(text),
+            "Agenda:\\\n\\* demo\\\n\\_draft\\_ notes\n\nSee <https://x.test/a_b>"
+        );
+    }
+
+    #[test]
+    fn a_rule_without_a_teams_link_stays() {
+        let text = "Before\n____________\nAfter";
+        assert!(description_markdown(text).contains("\\_\\_"));
     }
 
     #[test]

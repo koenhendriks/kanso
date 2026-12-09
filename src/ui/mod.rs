@@ -51,17 +51,21 @@ pub struct Drawn {
     pub claude_session: Option<(u16, u16, u16, u16)>,
     /// How far the open Slack conversation or thread is scrolled.
     pub slack_scroll: Option<u16>,
+    /// How far the open Outlook meeting's description is scrolled.
+    pub outlook_scroll: Option<u16>,
 }
 
 pub fn view(frame: &mut Frame, state: &State) -> Drawn {
     merge_requests::take_panel_rooms();
     claude::take_session_rect();
     slack::take_scroll();
+    outlook::take_scroll();
     draw(frame, state);
     Drawn {
         panel_rooms: merge_requests::take_panel_rooms(),
         claude_session: claude::take_session_rect().map(|r| (r.x, r.y, r.width, r.height)),
         slack_scroll: slack::take_scroll(),
+        outlook_scroll: outlook::take_scroll(),
     }
 }
 
@@ -478,8 +482,8 @@ mod tests {
 
     #[test]
     fn outlook_shows_the_week_grouped_by_day() {
-        use crate::app::state::{Loadable, Outlook, OutlookOn};
-        use crate::domain::outlook::{CalendarEvent, ShowAs};
+        use crate::app::state::{Loadable, Outlook, OutlookOn, OutlookPane};
+        use crate::domain::outlook::{CalendarEvent, OutlookWeek, ShowAs};
         use jiff::civil::{Date, date};
         use jiff::tz::TimeZone;
 
@@ -543,16 +547,32 @@ mod tests {
                 false,
             ),
         ];
+        let mut events = events;
+        events[1].body = crate::outlook::ics::description_markdown(
+            "Agenda:\n- yesterday\n- today *and* blockers\n\n\
+             ________________________________________________________________________________\n\
+             Microsoft Teams meeting\n\
+             Join the meeting now<https://teams.microsoft.com/l/meetup-join/x>\n\
+             ________________________________________________________________________________",
+        );
+        let mut on = OutlookOn::new(monday);
+        on.weeks.insert(
+            monday,
+            Loadable::Ready(OutlookWeek {
+                start: monday,
+                events,
+                at: Timestamp::from_second(1_717_400_000).unwrap(),
+            }),
+        );
         let mut state = state();
         state.view = View::Outlook;
-        state.outlook = Outlook::On(Box::new(OutlookOn {
-            events: Loadable::Ready(events),
-            week_start: monday,
-            fetching: false,
-            at: None,
-        }));
+        state.outlook = Outlook::On(Box::new(on));
         state.outlook_view.selected = Some("e2".into());
         assert_snapshot!("outlook_week", render(&state, 100, 20));
+
+        state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+        assert_snapshot!("outlook_meeting_beside_the_week", render(&state, 120, 20));
+        assert_snapshot!("outlook_meeting_narrow", render(&state, 80, 20));
     }
 
     #[test]

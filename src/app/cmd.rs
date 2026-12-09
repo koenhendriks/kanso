@@ -152,6 +152,8 @@ pub enum Cmd {
     OutlookFetch {
         week_start: jiff::civil::Date,
     },
+    /// The current week's events, for the view to open on next time.
+    SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     PaletteSearch(String),
@@ -277,6 +279,7 @@ pub const SLACK_DIRECTORY_KEY: &str = "slack.directory";
 pub const SLACK_RECENTS_KEY: &str = "slack.recents";
 pub const SLACK_SHARES_KEY: &str = "slack.shares";
 pub const SLACK_FOLDS_KEY: &str = "slack.folded";
+pub const OUTLOOK_WEEK_KEY: &str = "outlook.week";
 
 pub struct Executor {
     pub store: Option<Store>,
@@ -1330,7 +1333,6 @@ impl Executor {
                     }));
                     return;
                 };
-                let _ = tx.send(Msg::Outlook(OutlookEvent::Started));
                 tokio::spawn(async move {
                     let tz = jiff::tz::TimeZone::system();
                     let window = crate::outlook::Window::week_of(week_start);
@@ -1349,6 +1351,16 @@ impl Executor {
                         },
                     };
                     let _ = tx.send(Msg::Outlook(msg));
+                });
+            }
+            Cmd::SaveOutlookWeek(week) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(OUTLOOK_WEEK_KEY, *week).await {
+                        tracing::warn!(%err, "could not cache the Outlook week");
+                    }
                 });
             }
             Cmd::SaveSlack { recents, shares } => {

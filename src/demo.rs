@@ -1011,16 +1011,21 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
 /// Built around `now`, so the demo always opens on the current week.
 fn outlook(now: Timestamp) -> crate::app::state::Outlook {
     use crate::app::state::{Loadable, Outlook, OutlookOn};
+    use crate::domain::outlook::OutlookWeek;
     use jiff::tz::TimeZone;
 
     let monday =
         crate::outlook::Window::week_of(now.to_zoned_datetime(TimeZone::system()).date()).start;
-    Outlook::On(Box::new(OutlookOn {
-        events: Loadable::Ready(outlook_week(now, monday)),
-        week_start: monday,
-        fetching: false,
-        at: Some(now),
-    }))
+    let mut on = OutlookOn::new(monday);
+    on.weeks.insert(
+        monday,
+        Loadable::Ready(OutlookWeek {
+            start: monday,
+            events: outlook_week(now, monday),
+            at: now,
+        }),
+    );
+    Outlook::On(Box::new(on))
 }
 
 /// The demo's events for the week starting on `monday`, so navigating to any

@@ -1,6 +1,10 @@
 //! The Outlook view (Alt+7): this week's calendar as an agenda grouped by day,
-//! with previous/next week navigation. Read-only, from the ICS feed (see
-//! `docs/OUTLOOK.md`); `c` opts out (`claude_task`).
+//! with previous/next week navigation and a meeting's detail. Read-only, from
+//! the ICS feed (see `docs/OUTLOOK.md`); `c` opts out (`claude_task`).
+//!
+//! Weeks are kept by their Monday once fetched, and the current one is cached
+//! between runs: a week shows at once from what is kept and refreshes behind
+//! it when that is older than [`STALE`].
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -8,9 +12,14 @@ use jiff::tz::TimeZone;
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::OutlookEvent;
-use super::state::{Loadable, Notice, Outlook, State, View};
+use super::state::{Loadable, Notice, Outlook, OutlookPane, State, View};
 use crate::domain::filter::TextFilter;
-use crate::domain::outlook::CalendarEvent;
+use crate::domain::outlook::{CalendarEvent, OutlookWeek};
+
+/// How old a kept week may be before showing it also fetches it again.
+const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
+/// Rows `Ctrl-d` / `Ctrl-u` scroll a meeting's description.
+const PAGE: u16 = 10;
 
 /// A row of the agenda: a day's header, or an event under it.
 pub enum ListRow<'a> {
@@ -38,10 +47,7 @@ pub fn week_end(week_start: Date) -> Date {
 /// The agenda rows for the shown week, filtered. Empty when the events are not
 /// loaded yet (the renderer shows the loading or error state itself).
 pub fn rows(state: &State) -> Vec<ListRow<'_>> {
-    let Some(on) = state.outlook.on() else {
-        return vec![];
-    };
-    let Loadable::Ready(events) = &on.events else {
+    let Some(events) = state.outlook.on().and_then(|on| on.events()) else {
         return vec![];
     };
     let mut filter = TextFilter::words(state.outlook_view.filter.query());
@@ -91,22 +97,25 @@ fn event_ids(state: &State) -> Vec<String> {
 
 pub fn selected(state: &State) -> Option<&CalendarEvent> {
     let id = state.outlook_view.selected.as_deref()?;
-    let Loadable::Ready(events) = &state.outlook.on()?.events else {
-        return None;
-    };
-    events.iter().find(|e| e.id == id)
+    state.outlook.on()?.events()?.iter().find(|e| e.id == id)
 }
 
+/// On entry: the kept week at once, fetched again when missing, failed or
+/// older than [`STALE`].
 pub fn shown(state: &mut State) -> Vec<Cmd> {
-    if state.outlook_view.selected.is_none() {
-        state.outlook_view.selected = event_ids(state).into_iter().next();
+    reselect(state);
+    let Some(on) = state.outlook.on() else {
+        return vec![];
+    };
+    let fresh = match on.shown() {
+        Some(Loadable::Ready(week)) => jiff::Timestamp::now().duration_since(week.at) < STALE,
+        _ => false,
+    };
+    if fresh {
+        vec![]
+    } else {
+        fetch(state, on.week_start)
     }
-    // Fetch on entry when the week is not loaded yet.
-    let fetch = state
-        .outlook
-        .on()
-        .is_some_and(|on| matches!(on.events, Loadable::Loading) && !on.fetching);
-    if fetch { fetch_week(state) } else { vec![] }
 }
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
@@ -117,30 +126,59 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         }));
         return vec![];
     }
+    let pane = state.outlook_view.pane;
     match action {
-        Action::Refresh => fetch_week(state),
+        Action::Refresh => {
+            let week = state.outlook.on().map(|on| on.week_start);
+            week.map_or_else(Vec::new, |week| fetch(state, week))
+        }
         Action::Down | Action::Up | Action::Top | Action::Bottom => {
             move_cursor(state, action);
+            if let OutlookPane::Event { .. } = pane {
+                state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+            }
             vec![]
         }
         Action::HalfPageDown | Action::HalfPageUp => {
-            move_cursor(state, action);
+            match pane {
+                // The render clamps it to the description (`Msg::Drawn`).
+                OutlookPane::Event { scroll } => {
+                    state.outlook_view.pane = OutlookPane::Event {
+                        scroll: if action == Action::HalfPageDown {
+                            scroll.saturating_add(PAGE)
+                        } else {
+                            scroll.saturating_sub(PAGE)
+                        },
+                    };
+                }
+                OutlookPane::List => move_cursor(state, action),
+            }
+            vec![]
+        }
+        Action::Open | Action::Right if pane == OutlookPane::List => {
+            if selected(state).is_some() {
+                state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+            }
+            vec![]
+        }
+        Action::Back | Action::Left => {
+            state.outlook_view.pane = OutlookPane::List;
             vec![]
         }
         Action::StepLeft => change_week(state, -7),
         Action::StepRight => change_week(state, 7),
-        Action::Today => {
-            let week = this_week();
-            if state.outlook.on().is_some_and(|on| on.week_start == week) {
-                fetch_week(state)
-            } else {
-                set_week(state, week)
+        Action::Today => set_week(state, this_week()),
+        Action::OpenInBrowser => match selected(state) {
+            Some(event) => vec![Cmd::OpenUrl(event.web_url())],
+            None => {
+                state.notice = Some(Notice::info("No meeting selected"));
+                vec![]
             }
-        }
-        Action::OpenInBrowser => match selected(state).and_then(join_or_web) {
+        },
+        Action::JoinMeeting => match selected(state).and_then(|e| e.online_join_url.clone()) {
             Some(url) => vec![Cmd::OpenUrl(url)],
             None => {
-                state.notice = Some(Notice::info("No link for this meeting"));
+                state.notice = Some(Notice::info("Not an online meeting"));
                 vec![]
             }
         },
@@ -148,51 +186,44 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
 }
 
-/// The online meeting link, else the Outlook web link.
-fn join_or_web(e: &CalendarEvent) -> Option<String> {
-    e.online_join_url.clone().or_else(|| e.web_link.clone())
-}
-
 pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
+    let showing = state.view == View::Outlook;
     let Some(on) = state.outlook.on_mut() else {
         return vec![];
     };
     match event {
-        OutlookEvent::Started => vec![],
         OutlookEvent::Finished {
             week_start,
             events,
             at,
         } => {
-            on.fetching = false;
-            // A late answer for a week no longer shown is dropped.
-            if on.week_start != week_start {
-                tracing::debug!(%week_start, "dropping Outlook events for a week no longer shown");
-                return vec![];
+            on.fetching.remove(&week_start);
+            let week = OutlookWeek {
+                start: week_start,
+                events,
+                at,
+            };
+            // Only the current week is worth keeping across runs: it is the
+            // one the view opens on.
+            let save =
+                (week_start == this_week()).then(|| Cmd::SaveOutlookWeek(Box::new(week.clone())));
+            on.weeks.insert(week_start, Loadable::Ready(week));
+            if on.week_start == week_start {
+                reselect(state);
             }
-            on.events = Loadable::Ready(events);
-            on.at = Some(at);
-            reselect(state);
-            vec![]
+            save.into_iter().collect()
         }
         OutlookEvent::Failed { week_start, error } => {
-            on.fetching = false;
-            if on.week_start == week_start {
-                // Keep the old events on a refresh failure; only the first
-                // load has nothing to fall back to.
-                if matches!(on.events, Loadable::Loading) {
-                    on.events = Loadable::Failed(error.clone());
-                }
-                tracing::warn!(%error, "Outlook feed fetch failed");
+            on.fetching.remove(&week_start);
+            // A refresh that fails keeps what the week showed.
+            if !matches!(on.weeks.get(&week_start), Some(Loadable::Ready(_))) {
+                on.weeks.insert(week_start, Loadable::Failed(error));
             }
             vec![]
         }
         OutlookEvent::Tick => {
-            if state.view == View::Outlook && !on.fetching {
-                fetch_week(state)
-            } else {
-                vec![]
-            }
+            let week = on.week_start;
+            if showing { fetch(state, week) } else { vec![] }
         }
     }
 }
@@ -207,6 +238,9 @@ pub fn reselect(state: &mut State) {
         .filter(|id| ids.contains(id))
         .cloned();
     state.outlook_view.selected = keep.or_else(|| ids.into_iter().next());
+    if state.outlook_view.selected.is_none() {
+        state.outlook_view.pane = OutlookPane::List;
+    }
 }
 
 fn move_cursor(state: &mut State, action: Action) {
@@ -232,32 +266,31 @@ fn move_cursor(state: &mut State, action: Action) {
 }
 
 fn change_week(state: &mut State, days: i64) -> Vec<Cmd> {
-    let Some(week) = state
-        .outlook
-        .on()
-        .map(|on| crate::outlook::shift_days(on.week_start, days))
-    else {
-        return vec![];
-    };
-    set_week(state, week)
+    match state.outlook.on() {
+        Some(on) => set_week(state, crate::outlook::shift_days(on.week_start, days)),
+        None => vec![],
+    }
 }
 
+/// Shows `week`: what is kept of it at once, fetched again unless fresh.
 fn set_week(state: &mut State, week: Date) -> Vec<Cmd> {
     let Some(on) = state.outlook.on_mut() else {
         return vec![];
     };
     on.week_start = week;
-    on.events = Loadable::Loading;
     state.outlook_view.selected = None;
-    fetch_week(state)
+    state.outlook_view.pane = OutlookPane::List;
+    shown(state)
 }
 
-fn fetch_week(state: &mut State) -> Vec<Cmd> {
+/// Fetches `week` unless a fetch of it is already under way.
+fn fetch(state: &mut State, week: Date) -> Vec<Cmd> {
     let Some(on) = state.outlook.on_mut() else {
         return vec![];
     };
-    on.fetching = true;
-    vec![Cmd::OutlookFetch {
-        week_start: on.week_start,
-    }]
+    if on.fetching.insert(week) {
+        vec![Cmd::OutlookFetch { week_start: week }]
+    } else {
+        vec![]
+    }
 }
