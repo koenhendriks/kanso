@@ -149,6 +149,8 @@ jobs:
           tools/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare" >notes.md
           cat notes.md
           (cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+          # The whole history beside this release's notes; written by tools/release.sh.
+          cp CHANGELOG.md dist/
           gh release create "$GITHUB_REF_NAME" dist/* --title "Kanso $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
 
   aur:

@@ -10,7 +10,7 @@ version=${tag#v}
 
 echo "## Changes"
 echo
-git log --no-merges --pretty='- %s (%h)' "$range"
+git log --no-merges --invert-grep --grep='^Release [0-9]' --pretty='- %s (%h)' "$range"
 echo
 echo "## Install"
 echo
