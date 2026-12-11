@@ -662,35 +662,85 @@ fn merge_request_reference(query: &str) -> Option<(&str, u64)> {
     valid_path.then_some((project, iid))
 }
 
+/// `8303` or `!8303`: a merge request's number without its project.
+fn bare_number(query: &str) -> Option<u64> {
+    let digits = query.strip_prefix('!').unwrap_or(query);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|iid| *iid > 0)
+}
+
+async fn merge_request(
+    client: &GitlabClient,
+    project: &str,
+    iid: u64,
+) -> Result<Option<MergeRequest>, GitlabError> {
+    let path = format!(
+        "/projects/{}/merge_requests/{iid}",
+        project.replace('/', "%2F")
+    );
+    match client.rest_json::<dto::RestMr>(&path, &[]).await {
+        Ok(raw) => Ok(map_rest(raw, client.host())),
+        Err(GitlabError::Http {
+            status: reqwest::StatusCode::NOT_FOUND,
+            ..
+        }) => {
+            tracing::debug!(mr = %MrId::new(project, iid), "no such merge request");
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Merge requests anywhere on GitLab matching `query`, most recently updated
-/// first; `group/project!123` fetches that one. Partial, as REST does not
-/// give approvals or threads.
+/// first; `group/project!123` fetches that one, and a bare number is looked
+/// up in each of `projects` (those Kanso knows), ahead of the text search.
+/// Partial, as REST does not give approvals or threads.
 pub async fn search_merge_requests(
     client: &GitlabClient,
     query: &str,
     limit: usize,
+    projects: &[String],
 ) -> Result<Vec<MergeRequest>, GitlabError> {
     let query = query.trim();
     if query.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     if let Some((project, iid)) = merge_request_reference(query) {
-        let path = format!(
-            "/projects/{}/merge_requests/{iid}",
-            project.replace('/', "%2F")
-        );
-        return match client.rest_json::<dto::RestMr>(&path, &[]).await {
-            Ok(raw) => Ok(map_rest(raw, client.host()).into_iter().collect()),
-            Err(GitlabError::Http {
-                status: reqwest::StatusCode::NOT_FOUND,
-                ..
-            }) => {
-                tracing::debug!(mr = %MrId::new(project, iid), "no such merge request");
-                Ok(Vec::new())
-            }
-            Err(err) => Err(err),
-        };
+        return Ok(merge_request(client, project, iid)
+            .await?
+            .into_iter()
+            .collect());
     }
+    // GitLab's search matches text only, so a number finds titles that
+    // mention it, never the merge request it names.
+    let mut numbered = match bare_number(query) {
+        Some(iid) => {
+            let mut mrs = Vec::new();
+            // A few at a time: a `buffer_unordered` stream here is not `Send`
+            // enough for the `tokio::spawn` the palette search runs in.
+            for chunk in projects.chunks(8) {
+                let lookups = chunk
+                    .iter()
+                    .map(|project| merge_request(client, project, iid));
+                let found = futures::future::join_all(lookups).await;
+                for (project, result) in chunk.iter().zip(found) {
+                    match result {
+                        Ok(mr) => mrs.extend(mr),
+                        // One project out of reach does not hide the others.
+                        Err(err) => {
+                            tracing::debug!(project, %err, "merge request number not looked up")
+                        }
+                    }
+                }
+            }
+            mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+            mrs
+        }
+        None => Vec::new(),
+    };
+    let text = query.strip_prefix('!').unwrap_or(query);
     // The search API orders by creation or relevance only, so the newest
     // update first is sorted here.
     let per_page = limit.min(100).to_string();
@@ -699,7 +749,7 @@ pub async fn search_merge_requests(
             "/search",
             &[
                 ("scope", "merge_requests"),
-                ("search", query),
+                ("search", text),
                 ("per_page", &per_page),
             ],
         )
@@ -709,8 +759,10 @@ pub async fn search_merge_requests(
         .filter_map(|raw| map_rest(raw, client.host()))
         .collect();
     mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
-    mrs.truncate(limit);
-    Ok(mrs)
+    mrs.retain(|mr| !numbered.iter().any(|n| n.id == mr.id));
+    numbered.extend(mrs);
+    numbered.truncate(limit);
+    Ok(numbered)
 }
 
 /// `None` when neither the references nor the web URL name the project.
@@ -1128,14 +1180,14 @@ mod tests {
             .await;
 
         let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
-        let found = search_merge_requests(&client, " export csv ", 2)
+        let found = search_merge_requests(&client, " export csv ", 2, &[])
             .await
             .unwrap();
         let iids: Vec<u64> = found.iter().map(|mr| mr.iid).collect();
         assert_eq!(iids, [2, 1]);
         assert!(found.iter().all(|mr| mr.partial));
         assert!(
-            search_merge_requests(&client, "  ", 2)
+            search_merge_requests(&client, "  ", 2, &[])
                 .await
                 .unwrap()
                 .is_empty()
@@ -1165,17 +1217,65 @@ mod tests {
             .await;
 
         let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
-        let found = search_merge_requests(&client, "group/api!482", 10)
+        let found = search_merge_requests(&client, "group/api!482", 10, &[])
             .await
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, MrId::new("group/api", 482));
         assert_eq!(found[0].pipeline, Some(PipelineStatus::Running));
         assert!(
-            search_merge_requests(&client, "group/api!483", 10)
+            search_merge_requests(&client, "group/api!483", 10, &[])
                 .await
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_bare_number_is_looked_up_in_each_known_project_first() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/group%2Fapi/merge_requests/482"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(rest_mr(482, "2026-11-20T10:00:00Z")),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/group%2Fweb/merge_requests/482"))
+            .respond_with(
+                ResponseTemplate::new(404).set_body_json(json!({"message": "404 Not found"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/search"))
+            .and(query_param("search", "482"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                rest_mr(7, "2026-11-25T10:00:00Z"),
+                rest_mr(482, "2026-11-20T10:00:00Z"),
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
+        let projects = ["group/api".to_owned(), "group/web".to_owned()];
+        let found = search_merge_requests(&client, "!482", 10, &projects)
+            .await
+            .unwrap();
+        let iids: Vec<u64> = found.iter().map(|mr| mr.iid).collect();
+        assert_eq!(
+            iids,
+            [482, 7],
+            "the number first, then the text search, once each"
+        );
+        assert_eq!(bare_number("12a"), None);
+        assert_eq!(bare_number("!0"), None);
     }
 }

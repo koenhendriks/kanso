@@ -1793,6 +1793,21 @@ impl GitlabState {
 
     /// Any merge request Kanso lists: synced, merged (fetched apart, also
     /// from projects that are not watched) or partial.
+    /// Every project a known merge request or Jira link is in, sorted.
+    pub fn projects(&self) -> Vec<String> {
+        let ids = self
+            .mrs
+            .keys()
+            .chain(self.partial.keys())
+            .chain(self.searched.keys())
+            .chain(self.merged.iter().map(|mr| &mr.id))
+            .chain(self.jira_links.values().flatten().map(|link| &link.id));
+        let projects: std::collections::BTreeSet<&str> = ids
+            .filter_map(|id| id.0.rsplit_once('!').map(|(project, _)| project))
+            .collect();
+        projects.into_iter().map(str::to_owned).collect()
+    }
+
     pub fn get(&self, id: &MrId) -> Option<&MergeRequest> {
         self.mrs
             .get(id)

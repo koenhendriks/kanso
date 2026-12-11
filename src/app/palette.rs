@@ -517,6 +517,7 @@ fn join(detail: &str, more: &str) -> String {
 /// After the query changed: Jira and GitLab are asked, after a pause in
 /// typing, when it is long enough and not only about what Kanso has.
 fn requery(state: &mut State) -> Vec<Cmd> {
+    let projects = state.gitlab.projects();
     let Some(palette) = palette(state) else {
         return vec![];
     };
@@ -535,7 +536,10 @@ fn requery(state: &mut State) -> Vec<Cmd> {
         searching: true,
         ..Found::default()
     });
-    vec![Cmd::PaletteSearch(text.to_owned())]
+    vec![Cmd::PaletteSearch {
+        query: text.to_owned(),
+        projects,
+    }]
 }
 
 /// Jira and GitLab answered. Only what Kanso does not have is kept; an
@@ -2058,9 +2062,9 @@ mod tests {
             "one letter is not searched for"
         );
         let cmds = press(&mut state, KeyCode::Char('s'));
-        assert!(matches!(cmds.as_slice(), [Cmd::PaletteSearch(q)] if q == "cs"));
+        assert!(matches!(cmds.as_slice(), [Cmd::PaletteSearch { query: q, .. }] if q == "cs"));
         let cmds = press(&mut state, KeyCode::Char('v'));
-        assert!(matches!(cmds.as_slice(), [Cmd::PaletteSearch(q)] if q == "csv"));
+        assert!(matches!(cmds.as_slice(), [Cmd::PaletteSearch { query: q, .. }] if q == "csv"));
 
         let mut far = issue("OPS-7", "1", 0);
         far.summary = "Billing exports".into();

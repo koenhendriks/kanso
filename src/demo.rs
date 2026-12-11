@@ -279,7 +279,7 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             }))
         }
         // The demo's data is all there is.
-        Cmd::PaletteSearch(query) => Some(Msg::PaletteFound {
+        Cmd::PaletteSearch { query, .. } => Some(Msg::PaletteFound {
             query,
             tickets: Ok(vec![]),
             mrs: Ok(vec![]),

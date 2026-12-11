@@ -159,7 +159,12 @@ pub enum Cmd {
     SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
-    PaletteSearch(String),
+    /// `projects` are the GitLab projects Kanso knows, where a bare merge
+    /// request number is looked up.
+    PaletteSearch {
+        query: String,
+        projects: Vec<String>,
+    },
     /// What can be created in a project.
     FetchIssueTypes(String),
     CreateIssue(Box<super::create::CreateRequest>),
@@ -1005,7 +1010,7 @@ impl Executor {
                     });
                 }
             }
-            Cmd::PaletteSearch(query) => {
+            Cmd::PaletteSearch { query, projects } => {
                 if let Some(task) = self.palette_search.take() {
                     task.abort();
                 }
@@ -1020,11 +1025,14 @@ impl Executor {
                     };
                     let mrs = async {
                         match &gitlab {
-                            Some(client) => {
-                                gitlab::search_merge_requests(client, &query, PALETTE_FOUND)
-                                    .await
-                                    .map_err(|e| e.to_string())
-                            }
+                            Some(client) => gitlab::search_merge_requests(
+                                client,
+                                &query,
+                                PALETTE_FOUND,
+                                &projects,
+                            )
+                            .await
+                            .map_err(|e| e.to_string()),
                             None => Ok(vec![]),
                         }
                     };
