@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::OutlookEvent;
-use super::state::{Loadable, Notice, Outlook, OutlookPane, State, View};
+use super::state::{Loadable, Notice, Outlook, OutlookLayout, OutlookPane, State, View};
 use crate::domain::filter::TextFilter;
 use crate::domain::outlook::{CalendarEvent, OutlookWeek, Upcoming};
 
@@ -46,13 +46,9 @@ pub fn week_end(week_start: Date) -> Date {
     crate::outlook::shift_days(week_start, 6)
 }
 
-/// The agenda rows for the shown week, filtered. Empty when the events are not
-/// loaded yet (the renderer shows the loading or error state itself).
-pub fn rows(state: &State) -> Vec<ListRow<'_>> {
-    rows_at(state, jiff::Timestamp::now())
-}
-
-/// [`rows`] as of `now`: when the week shown holds today, no filter is typed
+/// The agenda rows for the shown week as of `now`, filtered. Empty when the
+/// events are not loaded yet (the renderer shows the loading or error state
+/// itself). When the week shown holds today, no filter is typed
 /// and no meeting is under way, a [`ListRow::Now`] sits after the events that
 /// have started and before the first that has not, under today's header
 /// (added when today has no events).
@@ -63,25 +59,13 @@ pub fn rows_at(state: &State, now: jiff::Timestamp) -> Vec<ListRow<'_>> {
     let Some(events) = on.events() else {
         return vec![];
     };
-    let mut filter = TextFilter::words(state.outlook_view.filter.query());
     let today = now.to_zoned_datetime(TimeZone::system()).date();
     // A filtered list is a search, not a timeline.
     // During a meeting the renderer boxes it instead, so no line then.
-    let mut now_pending = filter.is_none()
+    let mut now_pending = state.outlook_view.filter.query().trim().is_empty()
         && (on.week_start..=week_end(on.week_start)).contains(&today)
         && !events.iter().any(|e| e.is_on_at(now));
-    let mut matching: Vec<&CalendarEvent> = events
-        .iter()
-        .filter(|e| match &mut filter {
-            Some(f) => f.matches_text(&haystack(e)),
-            None => true,
-        })
-        .collect();
-    matching.sort_by(|a, b| {
-        a.start
-            .cmp(&b.start)
-            .then_with(|| a.subject.cmp(&b.subject))
-    });
+    let matching = shown_events(state);
     let mut rows = Vec::new();
     let mut last: Option<Date> = None;
     // Today's header first when today has nothing before now.
@@ -110,6 +94,28 @@ pub fn rows_at(state: &State, now: jiff::Timestamp) -> Vec<ListRow<'_>> {
     rows
 }
 
+/// The shown week's events the filter keeps, in time order: the agenda's rows
+/// and the grid's blocks, and the order `j`/`k` step through in both.
+pub fn shown_events(state: &State) -> Vec<&CalendarEvent> {
+    let Some(events) = state.outlook.on().and_then(|on| on.events()) else {
+        return vec![];
+    };
+    let mut filter = TextFilter::words(state.outlook_view.filter.query());
+    let mut matching: Vec<&CalendarEvent> = events
+        .iter()
+        .filter(|e| match &mut filter {
+            Some(f) => f.matches_text(&haystack(e)),
+            None => true,
+        })
+        .collect();
+    matching.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| a.subject.cmp(&b.subject))
+    });
+    matching
+}
+
 /// What the filter matches an event against: its subject and location.
 fn haystack(e: &CalendarEvent) -> String {
     match &e.location {
@@ -120,12 +126,9 @@ fn haystack(e: &CalendarEvent) -> String {
 
 /// The event ids in list order, for moving the cursor.
 fn event_ids(state: &State) -> Vec<String> {
-    rows(state)
+    shown_events(state)
         .into_iter()
-        .filter_map(|row| match row {
-            ListRow::Event(e) => Some(e.id.clone()),
-            ListRow::Day(_) | ListRow::Now(_) => None,
-        })
+        .map(|e| e.id.clone())
         .collect()
 }
 
@@ -161,7 +164,22 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         return vec![];
     }
     let pane = state.outlook_view.pane;
+    let grid = state.outlook_view.layout == OutlookLayout::Grid;
     match action {
+        Action::Layout => {
+            state.outlook_view.layout = if grid {
+                OutlookLayout::Agenda
+            } else {
+                OutlookLayout::Grid
+            };
+            state.outlook_view.pane = OutlookPane::List;
+            state.lane_prefs.outlook_agenda = grid;
+            vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())]
+        }
+        Action::Left | Action::Right if grid && pane == OutlookPane::List => {
+            step_day(state, action == Action::Right);
+            vec![]
+        }
         Action::Refresh => {
             let week = state.outlook.on().map(|on| on.week_start);
             week.map_or_else(Vec::new, |week| fetch(state, week))
@@ -369,6 +387,41 @@ fn move_cursor(state: &mut State, action: Action) {
         (_, Some(at)) => at,
     };
     state.outlook_view.selected = Some(ids[to].clone());
+}
+
+/// `h`/`l` in the grid: the meeting on the previous or next day that has
+/// any, nearest in time of day to the one selected.
+fn step_day(state: &mut State, forward: bool) {
+    let events = shown_events(state);
+    let Some(current) = selected(state) else {
+        let first = events.first().map(|e| e.id.clone());
+        state.outlook_view.selected = first;
+        return;
+    };
+    let day = current.day();
+    let minute = |e: &CalendarEvent| {
+        if e.all_day {
+            0
+        } else {
+            i32::from(e.start.hour()) * 60 + i32::from(e.start.minute())
+        }
+    };
+    let at = minute(current);
+    let days = events.iter().map(|e| e.day());
+    let target = if forward {
+        days.filter(|d| *d > day).min()
+    } else {
+        days.filter(|d| *d < day).max()
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let id = events
+        .iter()
+        .filter(|e| e.day() == target)
+        .min_by_key(|e| (minute(e) - at).abs())
+        .map(|e| e.id.clone());
+    state.outlook_view.selected = id;
 }
 
 fn change_week(state: &mut State, days: i64) -> Vec<Cmd> {

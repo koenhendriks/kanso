@@ -45,6 +45,8 @@ pub enum Action {
     StepRight,
     /// `t` in the Outlook view: jump back to this week.
     Today,
+    /// `w` in the Outlook view: the week grid or the agenda.
+    Layout,
     /// `J`: join the online meeting selected in the Outlook view, or on the
     /// Dashboard the one under way or next.
     JoinMeeting,
@@ -145,6 +147,7 @@ impl Action {
         ("step_left", Action::StepLeft),
         ("step_right", Action::StepRight),
         ("today", Action::Today),
+        ("layout", Action::Layout),
         ("join", Action::JoinMeeting),
         ("filter", Action::Filter),
         ("chat", Action::Chat),
@@ -537,11 +540,14 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('G') | KeyCode::End => Some(Bottom),
             KeyCode::PageDown => Some(HalfPageDown),
             KeyCode::PageUp => Some(HalfPageUp),
-            KeyCode::Char('H') | KeyCode::Left => Some(StepLeft),
-            KeyCode::Char('L') | KeyCode::Right => Some(StepRight),
+            KeyCode::Char('H') => Some(StepLeft),
+            KeyCode::Char('L') => Some(StepRight),
+            // Across days in the grid; in the agenda they open and close.
+            KeyCode::Char('h') | KeyCode::Left => Some(Left),
+            KeyCode::Char('l') | KeyCode::Right => Some(Right),
             KeyCode::Char('t') => Some(Today),
-            KeyCode::Enter | KeyCode::Char('l') => Some(Open),
-            KeyCode::Char('h') => Some(Back),
+            KeyCode::Char('w') => Some(Layout),
+            KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('J') => Some(JoinMeeting),
             KeyCode::Char('/') => Some(Filter),

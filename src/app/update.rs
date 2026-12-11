@@ -5303,6 +5303,91 @@ mod tests {
     }
 
     #[test]
+    fn the_outlook_grid_steps_across_days_and_w_switches_to_the_agenda() {
+        use super::super::outlook_view::this_week;
+        use crate::app::state::{Outlook, OutlookFocus, OutlookLayout, OutlookOn, OutlookPane};
+        use crate::domain::outlook::{CalendarEvent, OutlookWeek, ShowAs};
+
+        let week = this_week();
+        let event = |id: &str, day: i64, hour: i8| {
+            let date = crate::outlook::shift_days(week, day);
+            let at = |h: i8| {
+                date.at(h, 0, 0, 0)
+                    .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                    .unwrap()
+            };
+            CalendarEvent {
+                id: id.into(),
+                subject: id.into(),
+                start: at(hour),
+                end: at(hour + 1),
+                all_day: false,
+                location: None,
+                status: ShowAs::Busy,
+                cancelled: false,
+                online_join_url: None,
+                body: String::new(),
+                web_link: None,
+            }
+        };
+        let mut state = board_state();
+        let mut on = OutlookOn::new(week);
+        on.weeks.insert(
+            week,
+            Loadable::Ready(OutlookWeek {
+                start: week,
+                events: vec![
+                    event("mon-9", 0, 9),
+                    event("mon-15", 0, 15),
+                    event("wed-9", 2, 9),
+                    event("wed-14", 2, 14),
+                ],
+                at: Timestamp::now(),
+            }),
+        );
+        state.outlook = Outlook::On(Box::new(on));
+        update(&mut state, alt('6'));
+        assert_eq!(
+            state.focus(),
+            Focus::Outlook(OutlookFocus::Grid),
+            "the grid first"
+        );
+        update(&mut state, key('g'));
+        update(&mut state, key('j'));
+        assert_eq!(state.outlook_view.selected.as_deref(), Some("mon-15"));
+
+        // Tuesday is empty, so `l` goes on to Wednesday, nearest in time.
+        update(&mut state, key('l'));
+        assert_eq!(state.outlook_view.selected.as_deref(), Some("wed-14"));
+        update(&mut state, key('h'));
+        assert_eq!(state.outlook_view.selected.as_deref(), Some("mon-15"));
+        update(&mut state, key('h'));
+        assert_eq!(
+            state.outlook_view.selected.as_deref(),
+            Some("mon-15"),
+            "nothing before Monday"
+        );
+
+        update(&mut state, press_key(KeyCode::Enter));
+        assert_eq!(state.outlook_view.pane, OutlookPane::Event { scroll: 0 });
+        update(&mut state, key('h'));
+        assert_eq!(state.outlook_view.pane, OutlookPane::List);
+
+        let cmds = update(&mut state, key('w'));
+        assert_eq!(state.outlook_view.layout, OutlookLayout::Agenda);
+        assert!(
+            matches!(&cmds[..], [Cmd::SaveLanePrefs(p)] if p.outlook_agenda),
+            "remembered"
+        );
+        update(&mut state, key('l'));
+        assert_eq!(
+            state.outlook_view.pane,
+            OutlookPane::Event { scroll: 0 },
+            "in the agenda l opens"
+        );
+    }
+
+    #[test]
     fn outlook_shows_a_kept_week_at_once_and_refreshes_it_behind() {
         use super::super::msg::OutlookEvent;
         use super::super::outlook_view::this_week;

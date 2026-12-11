@@ -541,6 +541,18 @@ pub struct OutlookView {
     pub filter: ListFilter,
     pub selected: Option<String>,
     pub pane: OutlookPane,
+    pub layout: OutlookLayout,
+}
+
+/// How the week is drawn; `w` switches, and the choice is remembered
+/// (`LanePrefs::outlook_agenda`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OutlookLayout {
+    /// A column per day with the hours down the side, as Outlook on the web.
+    #[default]
+    Grid,
+    /// A list of the meetings grouped by day, which reads better when narrow.
+    Agenda,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -682,6 +694,7 @@ pub enum Focus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutlookFocus {
     List,
+    Grid,
     Event,
 }
 
@@ -2180,6 +2193,9 @@ impl State {
                 SlackPane::Thread { .. } => SlackFocus::Thread,
             }),
             (View::Outlook, _) => Focus::Outlook(match self.outlook_view.pane {
+                OutlookPane::List if self.outlook_view.layout == OutlookLayout::Grid => {
+                    OutlookFocus::Grid
+                }
                 OutlookPane::List => OutlookFocus::List,
                 OutlookPane::Event { .. } => OutlookFocus::Event,
             }),

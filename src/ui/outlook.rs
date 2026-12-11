@@ -10,13 +10,15 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
 use crate::app::outlook_view::{self, ListRow};
-use crate::app::state::{Loadable, Outlook, OutlookOn, OutlookPane, State};
+use crate::app::state::{Loadable, Outlook, OutlookLayout, OutlookOn, OutlookPane, State};
 use crate::domain::outlook::{CalendarEvent, ShowAs};
 
 /// Width of the time-range column, wide enough for `12:00 - 13:00`.
 const TIME: usize = 15;
 /// From this width on, an open meeting shows beside the agenda.
 const SIDE_BY_SIDE: u16 = 110;
+/// The same beside the grid, whose days need the room.
+const SIDE_BY_SIDE_GRID: u16 = 160;
 
 thread_local! {
     /// What only the render knows, for `Msg::Drawn`: how far the open
@@ -84,16 +86,38 @@ pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff:
         OutlookPane::Event { scroll } => outlook_view::selected(state).map(|e| (e, scroll)),
         OutlookPane::List => None,
     };
+    let grid = state.outlook_view.layout == OutlookLayout::Grid;
+    let (beside_from, week_share) = if grid {
+        (SIDE_BY_SIDE_GRID, 62)
+    } else {
+        (SIDE_BY_SIDE, 45)
+    };
     match open {
-        Some((event, scroll)) if body.width >= SIDE_BY_SIDE => {
-            let [list, panel] =
-                Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-                    .areas(body);
-            agenda(frame, list, state, now);
+        Some((event, scroll)) if body.width >= beside_from => {
+            let [list, panel] = Layout::horizontal([
+                Constraint::Percentage(week_share),
+                Constraint::Percentage(100 - week_share),
+            ])
+            .areas(body);
+            week(frame, list, state, now);
             detail(frame, panel, event, scroll);
         }
         Some((event, scroll)) => detail(frame, body, event, scroll),
-        None => agenda(frame, body, state, now),
+        None => week(frame, body, state, now),
+    }
+}
+
+fn week(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
+    match state.outlook_view.layout {
+        OutlookLayout::Agenda => agenda(frame, area, state, now),
+        OutlookLayout::Grid => {
+            if outlook_view::shown_events(state).is_empty()
+                && let Some(text) = super::no_match(&state.outlook_view.filter)
+            {
+                return note(frame, area, &text, theme::muted());
+            }
+            super::outlook_grid::render(frame, area.inner(Margin::new(1, 0)), state, now);
+        }
     }
 }
 

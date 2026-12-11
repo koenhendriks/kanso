@@ -294,6 +294,8 @@ pub struct LanePrefs {
     pub by_person: bool,
     /// Account ids of the people whose lanes are folded.
     pub collapsed_people: Vec<String>,
+    /// The Outlook view shows the agenda rather than the week grid (`w`).
+    pub outlook_agenda: bool,
 }
 
 impl Store {

@@ -98,6 +98,9 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         match store.load_lane_prefs().await {
             Ok(prefs) => {
                 state.gitlab.by_project = prefs.mrs_by_project;
+                if prefs.outlook_agenda {
+                    state.outlook_view.layout = state::OutlookLayout::Agenda;
+                }
                 state.lane_prefs = prefs;
             }
             Err(err) => tracing::warn!(%err, "could not load lane preferences"),

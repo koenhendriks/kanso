@@ -12,6 +12,7 @@ mod merge_requests;
 mod modal;
 mod mr;
 mod outlook;
+mod outlook_grid;
 mod palette;
 mod sections;
 mod settings;
@@ -573,9 +574,10 @@ mod tests {
 
     #[test]
     fn outlook_shows_the_week_grouped_by_day() {
-        use crate::app::state::OutlookPane;
+        use crate::app::state::{OutlookLayout, OutlookPane};
 
         let mut state = outlook_state();
+        state.outlook_view.layout = OutlookLayout::Agenda;
         assert_snapshot!("outlook_week", render(&state, 100, 20));
 
         state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
@@ -648,7 +650,8 @@ mod tests {
         use jiff::civil::date;
         use jiff::tz::TimeZone;
 
-        let state = outlook_state();
+        let mut state = outlook_state();
+        state.outlook_view.layout = crate::app::state::OutlookLayout::Agenda;
         let at = |d: i8, h: i8, m: i8| {
             date(2024, 6, d)
                 .at(h, m, 0, 0)
@@ -670,6 +673,63 @@ mod tests {
         assert_snapshot!("outlook_now_inside_a_meeting", draw(at(6, 13, 31)));
         // Friday has no meetings: its own header, with the line under it.
         assert_snapshot!("outlook_now_on_a_free_day", draw(at(7, 9, 30)));
+    }
+
+    #[test]
+    fn outlook_draws_the_week_as_a_grid() {
+        use crate::app::state::{Loadable, OutlookPane};
+        use jiff::civil::date;
+        use jiff::tz::TimeZone;
+
+        let mut state = outlook_state();
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        let at = |d: i8, h: i8, m: i8| {
+            date(2024, 6, d)
+                .at(h, m, 0, 0)
+                .to_zoned_datetime(tz.clone())
+                .unwrap()
+        };
+        let Some(Loadable::Ready(week)) = state
+            .outlook
+            .on_mut()
+            .and_then(|on| on.weeks.get_mut(&date(2024, 6, 3)))
+        else {
+            panic!("the week is loaded");
+        };
+        let mut one_on_one = week.events[3].clone();
+        one_on_one.id = "e5".into();
+        one_on_one.subject = "One on one".into();
+        one_on_one.status = crate::domain::outlook::ShowAs::Busy;
+        one_on_one.start = at(6, 13, 30);
+        one_on_one.end = at(6, 14, 30);
+        let mut cancelled = week.events[1].clone();
+        cancelled.id = "e6".into();
+        cancelled.subject = "Retro".into();
+        cancelled.cancelled = true;
+        cancelled.start = at(7, 15, 0);
+        cancelled.end = at(7, 16, 30);
+        let mut saturday = week.events[0].clone();
+        saturday.id = "e7".into();
+        saturday.subject = "Release".into();
+        saturday.start = at(8, 7, 0);
+        saturday.end = at(8, 8, 0);
+        week.events.extend([one_on_one, cancelled, saturday]);
+
+        let draw = |state: &State, width, height, now| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| outlook::render_at(frame, frame.area(), state, now))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        // Thursday during the design review, which the one on one overlaps:
+        // side by side, the present's line through the free part of the day.
+        let now = at(6, 13, 40).timestamp();
+        assert_snapshot!("outlook_grid", draw(&state, 120, 30, now));
+        // Too short for the day: scrolled to the working hours.
+        assert_snapshot!("outlook_grid_short", draw(&state, 120, 14, now));
+        state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+        assert_snapshot!("outlook_grid_meeting_beside", draw(&state, 170, 24, now));
     }
 
     #[test]
