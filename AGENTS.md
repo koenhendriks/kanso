@@ -96,6 +96,7 @@ A ticket's development-panel merge requests come from Jira's `dev-status` endpoi
 - `cargo run -- --here` runs in the current terminal instead of taking over the `tmux -L kanso-ui` singleton, which is easier to start and stop while developing.
 - After changing the singleton's tmux config, quit a running Kanso fully with `q` (not `Ctrl-z`, which keeps the old server) before testing, or the new config is not read.
 - To update the binary the user runs: `cargo install --path . --locked --root ~/.local`.
+- Releases come from a `vX.Y.Z` tag: `.github/workflows/release.yml` builds the binary, publishes the GitHub release and pushes `kanso-tui-bin` and `kanso-tui-git` (`packaging/aur`) to the AUR. Steps in the README's Releasing section.
 
 ## Checks
 
@@ -106,3 +107,4 @@ Before committing: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `ca
 - Comments explain what the code cannot say: a constraint, a workaround and its reason, an ordering requirement. Doc comments that restate a name or signature get deleted.
 - Use a colon, comma or parentheses where a dash between clauses would go; the `—` character is never used, in code, docs or commits.
 - User-facing text (notices, hints, README) is plain and short, in the style already there.
+- The repository is public. Test data, examples, docs and commit messages use made-up companies, people, projects and ticket keys (`acme`, `storefront`, `KAN`, `SHOP`), never real ones from a workplace.

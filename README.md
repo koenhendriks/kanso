@@ -1,5 +1,8 @@
 # Kanso
 
+[![AUR kanso-tui-bin](https://img.shields.io/aur/version/kanso-tui-bin?label=kanso-tui-bin)](https://aur.archlinux.org/packages/kanso-tui-bin)
+[![AUR kanso-tui-git](https://img.shields.io/aur/version/kanso-tui-git?label=kanso-tui-git)](https://aur.archlinux.org/packages/kanso-tui-git)
+
 A fast, keyboard-driven terminal cockpit that puts your Jira tickets, their GitLab merge requests and Claude Code sessions on one Kanban board.
 
 Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) for the architecture and milestone plan.
@@ -20,12 +23,22 @@ Built with Rust, ratatui, crossterm and tokio. See [docs/PLAN.md](docs/PLAN.md) 
 
 ## Getting started
 
+**Arch Linux and Omarchy:** install from the AUR with any AUR helper, the prebuilt [`kanso-tui-bin`](https://aur.archlinux.org/packages/kanso-tui-bin) or [`kanso-tui-git`](https://aur.archlinux.org/packages/kanso-tui-git), which builds the latest commit:
+
 ```sh
-cargo install --git https://git.pixelfy.nl/koen_hendriks/kanso --locked
+yay -S kanso-tui-bin
 kanso
 ```
 
-From a checkout, `cargo install --path . --locked` does the same. Building needs the D-Bus headers for the system keyring: `dbus` on Arch, `libdbus-1-dev` and `pkg-config` on Debian and Ubuntu. On Arch, `makepkg -si` in `packaging/arch` builds and installs a `kanso-git` package from the latest commit. Each `v*` tag gets a Linux x86_64 build attached to its GitLab release.
+**Other Linux on x86_64:** each [release](https://github.com/koenhendriks/kanso/releases) has a `kanso-<version>-x86_64-linux.tar.gz`; put the `kanso` in it on your `PATH`. It needs the D-Bus library (`libdbus-1-3` on Debian and Ubuntu).
+
+**From source:**
+
+```sh
+cargo install --git https://github.com/koenhendriks/kanso --locked
+```
+
+From a checkout, `cargo install --path . --locked` does the same, and `makepkg -si` in `packaging/aur/kanso-tui-git` builds and installs the Arch package. Building needs the D-Bus headers for the system keyring: `dbus` on Arch, `libdbus-1-dev` and `pkg-config` on Debian and Ubuntu.
 
 On first start Kanso asks for what it needs: your Jira site, email and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) (stored in the config file or the system keyring, read from a command such as `pass show jira`, or taken from an environment variable), then lets you pick your board from a list, asks for your team (on sprint boards) and optionally adds a repository. Answers go to `~/.config/kanso/config.toml` (mode 600); later starts skip straight to the board, and the setup only returns for settings that are missing or no longer work. If no repository is configured when you press `c`, Kanso asks for one then.
 
@@ -287,3 +300,14 @@ Under Ignored, the last row, are the tickets and merge requests you set aside wi
 ## Logs
 
 Kanso writes a log to the file `kanso log` prints (`~/.local/state/kanso/kanso.log`). By default it has every error Kanso showed you, failed requests with what was asked for, changes made in Jira (moves, assignments), Claude sessions started and ended, and crashes. Start Kanso with `--debug` to also log every request to Jira and GitLab and how long it took, and follow along in another terminal with `tail -f "$(kanso log)"`. `KANSO_LOG` takes a full filter instead; `KANSO_LOG=kanso=trace` adds every HTTP call. `kanso context` and `kanso config check` print their warnings to stderr.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml` (and `Cargo.lock` with `cargo check`) and commit.
+2. Tag and push: `git tag -m "Kanso 0.2.0" v0.2.0 && git push origin main v0.2.0`.
+
+`release.yml` checks that the tag matches `Cargo.toml`, runs CI and builds the x86_64 Linux binary. It then builds both AUR packages as an AUR user would: `kanso-tui-bin` from that binary, and `kanso-tui-git` from the tagged commit with the tests in `check()`. It publishes a GitHub release with the binary, its SHA-256 checksum and notes listing the commits since the previous tag (`tools/release-notes.sh`). Last, it pushes both PKGBUILDs from `packaging/aur` (version and checksum pinned by `tools/aur.sh`) and their `.SRCINFO` to the AUR, using the `AUR_SSH_PRIVATE_KEY` repository secret.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

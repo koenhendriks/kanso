@@ -3,7 +3,8 @@ name = "kanso"
 version = "0.1.0"
 edition = "2024"
 description = "Terminal cockpit for Jira, GitLab merge requests and Claude Code"
-repository = "https://git.pixelfy.nl/koen_hendriks/kanso"
+repository = "https://github.com/koenhendriks/kanso"
+license = "MIT"
 
 [dependencies]
 ansi-to-tui = "8.0.1"

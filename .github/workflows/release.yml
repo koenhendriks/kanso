@@ -1,0 +1,203 @@
+name: Release
+
+# Push a tag vX.Y.Z matching the version in Cargo.toml. Runs CI, builds the x86_64 Linux binary, builds both AUR
+# packages the way an AUR user would (kanso-tui-bin from that binary, kanso-tui-git from the tagged source, tests in
+# check() included), publishes a GitHub release with the commits since the previous tag as changelog, then updates
+# both packages on the AUR. Needs the AUR_SSH_PRIVATE_KEY secret; the AUR step is skipped with a warning without it.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Linux binary
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version from tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [[ $version != "$cargo_version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $cargo_version in Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Install libdbus
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Binary tarball
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          name="kanso-$VERSION-x86_64-linux"
+          mkdir -p "$name" dist
+          strip -o "$name/kanso" target/release/kanso
+          cp README.md LICENSE config.example.toml "$name/"
+          tar -czf "dist/$name.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  arch:
+    name: AUR packages
+    needs: build
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Install git
+        run: pacman -Syu --noconfirm --needed git
+
+      - uses: actions/checkout@v7
+        with:
+          # kanso-tui-git's pkgver() is derived from the v* tags.
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      # The release does not exist yet, so the binary tarball sits next to kanso-tui-bin's PKGBUILD and makepkg uses
+      # it instead of downloading; the checksum is the one AUR users will verify against the release asset.
+      - name: Generate the AUR packages
+        run: |
+          tarball="dist/kanso-$VERSION-x86_64-linux.tar.gz"
+          tools/aur.sh "$VERSION" "$(sha256sum "$tarball" | cut -d' ' -f1)" aur
+          cp "$tarball" aur/kanso-tui-bin/
+
+      # makepkg refuses to run as root; the builder installs each PKGBUILD's own dependencies, which checks them.
+      # kanso-tui-git is built from a copy pointed at this checkout's tag instead of GitHub's main, so it builds what
+      # is being released; its pkgver() result is then pinned in the copy that goes to the AUR.
+      - name: Build the packages
+        run: |
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/builder
+          mkdir -p test
+          cp -r aur/kanso-tui-git test/
+          sed -i "s|^source=.*|source=(\"kanso::git+file://$GITHUB_WORKSPACE#tag=$GITHUB_REF_NAME\")|" test/kanso-tui-git/PKGBUILD
+          chown -R builder: "$GITHUB_WORKSPACE"
+          su builder -c "cd '$PWD/aur/kanso-tui-bin' && makepkg --syncdeps --noconfirm && makepkg --printsrcinfo >.SRCINFO"
+          su builder -c "cd '$PWD/test/kanso-tui-git' && makepkg --syncdeps --noconfirm"
+          pkgver=$(sed -n 's/^pkgver=//p' test/kanso-tui-git/PKGBUILD)
+          sed -i "s/^pkgver=.*/pkgver=$pkgver/" aur/kanso-tui-git/PKGBUILD
+          su builder -c "cd '$PWD/aur/kanso-tui-git' && makepkg --printsrcinfo >.SRCINFO"
+          cat aur/*/.SRCINFO
+
+      - name: Smoke test
+        run: |
+          pacman -U --noconfirm aur/kanso-tui-bin/kanso-tui-bin-*.pkg.tar.zst
+          kanso --version | grep -Fx "kanso $VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aur
+          path: |
+            aur/*/PKGBUILD
+            aur/*/.SRCINFO
+          include-hidden-files: true
+
+  release:
+    name: GitHub release
+    needs: [build, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The changelog is every commit since the previous v* tag.
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tools/release-notes.sh "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare" >notes.md
+          cat notes.md
+          (cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Kanso $GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+
+  aur:
+    name: Publish to AUR
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Check for the AUR key
+        id: key
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z $AUR_SSH_PRIVATE_KEY ]]; then
+            echo "::warning::AUR_SSH_PRIVATE_KEY is not set; the AUR packages were not updated."
+            echo "present=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@v8
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: aur
+          path: aur
+
+      # Host key pinned to the fingerprint published on aur.archlinux.org instead of trusting ssh-keyscan at run time.
+      - name: Push to AUR
+        if: steps.key.outputs.present == 'true'
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          install -dm700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" >~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' >~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+          for pkg in kanso-tui-bin kanso-tui-git; do
+            # Cloning a package that does not exist yet gives an empty repository; the first push creates it.
+            git clone "ssh://aur@aur.archlinux.org/$pkg.git" "repo-$pkg"
+            cp "aur/$pkg/PKGBUILD" "aur/$pkg/.SRCINFO" "repo-$pkg/"
+            git -C "repo-$pkg" config user.name "Koen Hendriks"
+            git -C "repo-$pkg" config user.email "info@koenhendriks.nl"
+            git -C "repo-$pkg" add PKGBUILD .SRCINFO
+            if git -C "repo-$pkg" diff --cached --quiet; then
+              echo "$pkg already at $VERSION"
+            else
+              git -C "repo-$pkg" commit -m "Update to $VERSION"
+              git -C "repo-$pkg" push origin HEAD:master
+            fi
+          done

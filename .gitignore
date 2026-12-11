@@ -7,3 +7,11 @@
 # already existing elements were commented out
 
 #/target
+
+# makepkg in packaging/aur, and the release workflow's output
+/packaging/aur/*/src/
+/packaging/aur/*/pkg/
+/packaging/aur/*/kanso/
+*.pkg.tar.*
+/dist/
+/aur/
