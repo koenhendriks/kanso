@@ -1,0 +1,161 @@
+# Changelog
+
+What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
+
+## 0.2.0 (2026-12-11)
+
+- Release with one command and keep a changelog of every release
+- Add a screenshot of the Outlook week grid to the README
+- Find a merge request by its project's own name in the palette
+- Show the Outlook week as a grid of days and hours
+
+## 0.1.0 (2026-12-11)
+
+- Release from tags on GitHub and publish to the AUR
+- Retake the onboarding screenshots on made-up data
+- Add the MIT license
+- Keep Settings the last view: Outlook is Alt+6, Settings Alt+7
+- Find a merge request by its bare number in the palette
+- Name the next meeting on the Dashboard, remind of it, join in Teams
+- Box the meeting under way instead of drawing a line under it
+- Mark the present moment in the Outlook week
+- Cache the Outlook week and open a meeting's detail
+- Show the Outlook calendar as a read-only week view
+- Read the Outlook calendar from a published ICS feed
+- Sign in with the Graph CLI client, not the Azure CLI id
+- Add Outlook auth plumbing: device code sign-in and the Graph token layer
+- Name a review's Claude session after the merge request's title
+- A directory field in C's prompt editor, and Ctrl-d to clear it
+- A message box under every Slack conversation and thread
+- Slack message menu, edit and delete, a box on the selection, and Slack in Ctrl+K
+- Day and New lines between Slack messages
+- A Recent section under Unread in the Slack list
+- Slack images open full size, like on merge requests
+- Unread on top of the Slack list, and u to mark unread
+- o in the Slack view opens the desktop app, not the browser
+- Groups of my own in the Slack list, and group messages apart
+- Read and answer Slack in Kanso: the Slack view at Alt+5
+- Send tickets and merge requests to Slack with f and F
+- Slack plan: use the session of my own Slack login
+- Slack plan: no app install, post as me, full view, f and F to send
+- Plan Slack: send tickets and merge requests, and a Slack view
+- Take the suggestion the arrows chose on enter, also with nothing typed
+- Pick a repo's Jira projects, components and labels from what Jira has
+- Give repos aliases, and set every repo setting on the Settings screen
+- Open a ticket in the repo it names, without asking
+- Add and remove repositories on the Settings screen
+- Document dev-panel link resilience and focus-gated mouse
+- Keep dev-panel links when one project denies access
+- Render every Markdown body through one shared helper
+- Render images in a ticket's description
+- Capture the mouse only while a Claude session is focused
+- Show live session counts on the Claude tab
+- Show thread replies in the panel, indented, and name who replied
+- Count only the author's reply as answering requested changes
+- Wrap the copied link's HTML so Slack keeps the title
+- Do not call a busy Claude session done on the dashboard
+- Show a ticket Claude is working on as in progress on the dashboard
+- Name a Claude session as it is named in Claude Code
+- Start a new Claude chat from the top of the Claude view
+- Document the subsystems and a code map for a fresh session
+- Make Shift+Enter and the mouse wheel reach the embedded Claude
+- Give a review verdict with v, and list requested changes as Waiting for update
+- Carry Shift+Enter (and Shift+Tab) into the embedded Claude
+- Add yourself as a reviewer with R, beside assign with A
+- Assign a merge request to yourself with A, everywhere
+- Offer the ticket's link wherever a ticket is in view
+- O and y work on the merge request in view, everywhere
+- Copy a merge request's link as rich text with y
+- Go from a Claude session to its merge request with O
+- Open background Claude sessions started outside Kanso in the Claude view
+- Filter every list with /, not only the board
+- Make web addresses and Markdown links Ctrl-clickable
+- Scroll a long description in the merge request panel with j/k
+- Run one Kanso at a time, in a tmux session of its own
+- Document the command palette and show it in the demo
+- Create Jira tickets from the palette
+- Search all of Jira and GitLab from the palette
+- Create Jira tickets through the client
+- Add a Ctrl+K command palette
+- Search all of Jira and GitLab merge requests
+- Give Claude the keys when s opens a session
+- Open an item's session with s instead of filtering the Claude view
+- Finish Claude sessions with x in the Claude view
+- Keep the Claude sessions beside an open session
+- List Claude sessions Kanso did not start in the Claude view
+- Show Claude sessions in a Claude view inside Kanso
+- Ignore tickets and merge requests with i
+- Show the settings screen in kanso demo
+- Add screenshots of the dashboard, board, ticket and merge requests to the README
+- Add kanso demo with made-up tickets and merge requests
+- Box the sections of the dashboard, merge requests and settings
+- Group the dashboard's merge requests by project with p
+- Reply to and resolve a review thread from where it is open
+- Show images in review threads, and name them in previews
+- Leave a line after a dashboard entry with several reasons
+- Open a merge request's panel on the dashboard itself
+- Put a merge request's reasons together on the dashboard
+- Copy a ticket's link or its parent's from the menu
+- Open on a dashboard of what needs me
+- Fold the ticket detail's sections like the merge request panel
+- Show the board per person and fold lanes from their titles
+- Edit a prompt beside the settings list when there is room
+- Take a backlog ticket into the sprint from its menu
+- Show teammates' merge requests short of approvals, edit prompts in Kanso
+- Turn off LTO in the PKGBUILD and mark milestone 5 done
+- Package Kanso for Arch and build releases in CI
+- Let keys be moved and draw in plain ASCII
+- Keep the first key when the terminal ignores the image query
+- Add a settings screen
+- Keep tokens in the system keyring
+- Show every key with ? and suspend with Ctrl-z
+- Add kanso doctor
+- Notify about my pipelines, reviews and tickets on the desktop
+- Stop showing what chat replies cost
+- Drop late answers for an older version of what was asked
+- Chat with Claude about a ticket or merge request inside Kanso
+- Show a ticket's Jira comments in its detail and give them to Claude
+- Filter the board with /
+- Move a ticket one column with H and L
+- Log what Kanso does everywhere it was silent
+- Log every request, and make the log easy to find
+- Load the details of merged merge requests from unwatched projects
+- Show the keys of the screen the user is on
+- Keep the ticket detail's state in one place
+- Give the Merge requests view and the ticket detail their own panes
+- Keep the Merge requests view on the same merge request across syncs
+- Show the images of merge request descriptions
+- Keep the latest merge on top of Recently merged
+- Start Claude for whatever is focused, with editable prompt files
+- Open a merge request's ticket also when the board does not show it
+- Keep the MR panel's indent on wrapped rows and theme Markdown headings
+- Fold the MR panel's description and threads, jump to them with d and t
+- Prefer the branch's ticket over description mentions when linking
+- Open failed job logs from the side panel and ticket view
+- Always show the shortcuts at the bottom of the board
+- Link merge requests to tickets their description mentions
+- Focus the MR side panel on Enter, show MR descriptions, open tickets beside the board
+- Style code blocks and navigate threads from the ticket view
+- Color the project headers in the Merge requests view
+- Render Markdown in opened review threads
+- Group the Merge requests view by project with p
+- Add Assign to me / Unassign me to the ticket menu
+- Add Recently merged to the Merge requests view
+- Navigate into review threads and read their replies
+- List merge requests I approved under Approved by me
+- Stop crashing when the terminal closes under Kanso
+- Show merge requests in the Merge requests view instead of the browser
+- Add an action menu on tickets with status moves
+- M3: GitLab merge requests on the board
+- Draw a border line under the title bar
+- Add a title bar with switchable views
+- Show the team's backlog sprint in a foldable lane
+- Show unassigned tickets in a lane below my own
+- Add onboarding section with setup screenshots to the README
+- Filter the board on the team's active sprints
+- Use the active Omarchy theme's colors
+- Accept pasted text in input fields
+- Ask for missing configuration on startup
+- M2: launch Claude Code per ticket in its own worktree
+- M1: read-only Jira board with local cache
+- Add architecture and implementation plan

@@ -1,6 +1,6 @@
 [package]
 name = "kanso"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Terminal cockpit for Jira, GitLab merge requests and Claude Code"
 repository = "https://github.com/koenhendriks/kanso"
