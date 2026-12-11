@@ -624,8 +624,8 @@ impl View {
         Self::MergeRequests,
         Self::Claude,
         Self::Slack,
-        Self::Settings,
         Self::Outlook,
+        Self::Settings,
     ];
 
     pub fn title(self) -> &'static str {

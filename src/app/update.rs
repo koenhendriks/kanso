@@ -2971,7 +2971,7 @@ mod tests {
         update(&mut state, key('['));
         assert_eq!(state.view, View::Dashboard);
         update(&mut state, key('['));
-        assert_eq!(state.view, View::Outlook, "from the first to the last");
+        assert_eq!(state.view, View::Settings, "from the first to the last");
         update(&mut state, key(']'));
         assert_eq!(state.view, View::Dashboard);
     }
@@ -5294,7 +5294,7 @@ mod tests {
         assert!(var(&task, "thread").contains("Is KAN-1 done?"));
 
         // The calendar is read-only: `c` opts out there, like the settings.
-        update(&mut state, alt('7'));
+        update(&mut state, alt('6'));
         assert_eq!(state.view, View::Outlook);
         assert!(
             super::super::claude_task::current(&state).is_err(),
@@ -5358,7 +5358,7 @@ mod tests {
         );
         state.outlook = Outlook::On(Box::new(on));
 
-        let cmds = update(&mut state, alt('7'));
+        let cmds = update(&mut state, alt('6'));
         assert_eq!(
             state.outlook_view.selected.as_deref(),
             Some("a"),
@@ -5367,7 +5367,7 @@ mod tests {
         assert_eq!(fetches(&cmds), [week], "and refreshed behind it");
         update(&mut state, alt('1'));
         assert!(
-            fetches(&update(&mut state, alt('7'))).is_empty(),
+            fetches(&update(&mut state, alt('6'))).is_empty(),
             "no second fetch while one is under way"
         );
 
@@ -5382,7 +5382,7 @@ mod tests {
         );
         update(&mut state, alt('1'));
         assert!(
-            fetches(&update(&mut state, alt('7'))).is_empty(),
+            fetches(&update(&mut state, alt('6'))).is_empty(),
             "fresh: not fetched again"
         );
 
@@ -6179,7 +6179,7 @@ mod tests {
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('6'));
+        update(&mut state, alt('7'));
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -6203,7 +6203,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('6'));
+        let cmds = update(&mut state, alt('7'));
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -6314,7 +6314,7 @@ mod tests {
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('6')).is_empty(),
+            update(&mut state, alt('7')).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));

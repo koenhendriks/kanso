@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 110, 16)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Settings   7 Outlook            Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Outlook   7 Settings            Me "
 "──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
 " │   Ticket                 prompts/ticket.md                 │ ╭ Ignored ───────────────────────────────────╮"
 " │   Review                 prompts/mr-review.md              │ │                                            │"

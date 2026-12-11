@@ -1007,7 +1007,7 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
     crate::app::state::Slack::On(Box::new(on))
 }
 
-/// A made-up week of meetings, so Alt+7 has something to show without M365.
+/// A made-up week of meetings, so Alt+6 has something to show without M365.
 /// Built around `now`, so the demo always opens on the current week.
 fn outlook(now: Timestamp) -> crate::app::state::Outlook {
     use crate::app::state::{Loadable, Outlook, OutlookOn};

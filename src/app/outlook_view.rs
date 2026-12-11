@@ -1,4 +1,4 @@
-//! The Outlook view (Alt+7): this week's calendar as an agenda grouped by day,
+//! The Outlook view (Alt+6): this week's calendar as an agenda grouped by day,
 //! with previous/next week navigation and a meeting's detail. Read-only, from
 //! the ICS feed (see `docs/OUTLOOK.md`); `c` opts out (`claude_task`).
 //!
