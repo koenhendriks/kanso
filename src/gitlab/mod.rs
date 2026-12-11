@@ -671,6 +671,61 @@ fn bare_number(query: &str) -> Option<u64> {
     digits.parse().ok().filter(|iid| *iid > 0)
 }
 
+/// `api!482`: a project's own name (no group) and a number.
+fn short_reference(query: &str) -> Option<(&str, u64)> {
+    let (name, iid) = query.rsplit_once('!')?;
+    let valid = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    let iid = iid.parse().ok().filter(|iid| *iid > 0)?;
+    valid.then_some((name, iid))
+}
+
+/// The paths of the projects GitLab has with exactly this name.
+async fn projects_named(client: &GitlabClient, name: &str) -> Result<Vec<String>, GitlabError> {
+    #[derive(serde::Deserialize)]
+    struct Project {
+        path: String,
+        path_with_namespace: String,
+    }
+    let found: Vec<Project> = client
+        .rest_json(
+            "/projects",
+            &[("search", name), ("simple", "true"), ("per_page", "20")],
+        )
+        .await?;
+    Ok(found
+        .into_iter()
+        .filter(|p| p.path.eq_ignore_ascii_case(name))
+        .map(|p| p.path_with_namespace)
+        .collect())
+}
+
+/// Merge request `iid` in each of `projects`, newest update first.
+async fn numbered(client: &GitlabClient, projects: &[String], iid: u64) -> Vec<MergeRequest> {
+    let mut mrs = Vec::new();
+    // A few at a time: a `buffer_unordered` stream here is not `Send`
+    // enough for the `tokio::spawn` the palette search runs in.
+    for chunk in projects.chunks(8) {
+        let lookups = chunk
+            .iter()
+            .map(|project| merge_request(client, project, iid));
+        let found = futures::future::join_all(lookups).await;
+        for (project, result) in chunk.iter().zip(found) {
+            match result {
+                Ok(mr) => mrs.extend(mr),
+                // One project out of reach does not hide the others.
+                Err(err) => {
+                    tracing::debug!(project, %err, "merge request number not looked up")
+                }
+            }
+        }
+    }
+    mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
+    mrs
+}
+
 async fn merge_request(
     client: &GitlabClient,
     project: &str,
@@ -713,31 +768,27 @@ pub async fn search_merge_requests(
             .into_iter()
             .collect());
     }
+    // `api!482`: the project by its own name, as GitLab shows references
+    // within a group. Known projects first, else GitLab's projects by name.
+    if let Some((name, iid)) = short_reference(query) {
+        let mut named: Vec<String> = projects
+            .iter()
+            .filter(|p| {
+                p.rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })
+            .cloned()
+            .collect();
+        if named.is_empty() {
+            named = projects_named(client, name).await?;
+        }
+        return Ok(numbered(client, &named, iid).await);
+    }
     // GitLab's search matches text only, so a number finds titles that
     // mention it, never the merge request it names.
     let mut numbered = match bare_number(query) {
-        Some(iid) => {
-            let mut mrs = Vec::new();
-            // A few at a time: a `buffer_unordered` stream here is not `Send`
-            // enough for the `tokio::spawn` the palette search runs in.
-            for chunk in projects.chunks(8) {
-                let lookups = chunk
-                    .iter()
-                    .map(|project| merge_request(client, project, iid));
-                let found = futures::future::join_all(lookups).await;
-                for (project, result) in chunk.iter().zip(found) {
-                    match result {
-                        Ok(mr) => mrs.extend(mr),
-                        // One project out of reach does not hide the others.
-                        Err(err) => {
-                            tracing::debug!(project, %err, "merge request number not looked up")
-                        }
-                    }
-                }
-            }
-            mrs.sort_by_key(|mr| std::cmp::Reverse(mr.updated_at));
-            mrs
-        }
+        Some(iid) => numbered(client, projects, iid).await,
         None => Vec::new(),
     };
     let text = query.strip_prefix('!').unwrap_or(query);
@@ -1232,6 +1283,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_short_reference_names_the_project_by_its_own_name() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects/group%2Fapi/merge_requests/482"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(rest_mr(482, "2026-11-20T10:00:00Z")),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/projects"))
+            .and(query_param("search", "API"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"path": "api", "path_with_namespace": "group/api"},
+                {"path": "api-docs", "path_with_namespace": "group/api-docs"},
+            ])))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = GitlabClient::new(&server.uri(), secrecy::SecretString::from("tok")).unwrap();
+        let known = ["group/api".to_owned(), "group/web".to_owned()];
+        let found = search_merge_requests(&client, "api!482", 10, &known)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1, "a known project, without asking GitLab");
+        let found = search_merge_requests(&client, "API!482", 10, &[])
+            .await
+            .unwrap();
+        assert_eq!(found[0].id, MrId::new("group/api", 482), "found by name");
+    }
+
+    #[tokio::test]
     async fn a_bare_number_is_looked_up_in_each_known_project_first() {
         use wiremock::matchers::{method, path, query_param};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1276,6 +1364,9 @@ mod tests {
             "the number first, then the text search, once each"
         );
         assert_eq!(bare_number("12a"), None);
+        assert_eq!(short_reference("api!482"), Some(("api", 482)));
+        assert_eq!(short_reference("!482"), None);
+        assert_eq!(short_reference("fix api!482"), None);
         assert_eq!(bare_number("!0"), None);
     }
 }
