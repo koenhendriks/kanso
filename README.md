@@ -168,6 +168,8 @@ A message that names a ticket (`SHOP-142`) or merge request (`storefront!476`, o
 
 ## Outlook
 
+![The Outlook week as a grid](docs/images/outlook.png)
+
 Alt+6 shows your Microsoft 365 calendar, this week as Outlook on the web shows it: a column per day (Monday to Friday, and Saturday or Sunday when they have something), the hours down the side and each meeting a block over its time with its subject, time and place as far as it has room. Meetings that overlap share their day side by side, all-day events sit in a row over the hours, and the block's edge shows how it shows: the accent for busy, blue for tentative, gray for free or cancelled (struck through), magenta for out of office. The hours fit the screen from 8:00 to 18:00 (wider when a meeting falls outside them); a short terminal scrolls to the working day and to the selected meeting. In the current week a red line across today marks the present, with the time in the hour column. `h`/`l` step to the meeting on the previous or next day nearest in time, `j`/`k` through the meetings in time order.
 
 `w` switches to the agenda and back, and Kanso remembers which you used: this week's meetings as a list grouped by day, with the time, the subject, the location, an `(online)` mark for a Teams meeting and a `[free]`, `[tentative]` or `[out of office]` tag where it is not a plain busy block. There a meeting under way gets a red box with the time in its border, and between meetings a red line with the time shows where now falls; `l` opens a meeting and `h` closes it.
@@ -307,10 +309,9 @@ Kanso writes a log to the file `kanso log` prints (`~/.local/state/kanso/kanso.l
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml` (and `Cargo.lock` with `cargo check`) and commit.
-2. Tag and push: `git tag -m "Kanso 0.2.0" v0.2.0 && git push origin main v0.2.0`.
+`tools/release.sh 0.2.0` releases from a clean `main`: it sets the version in `Cargo.toml` and `Cargo.lock`, writes `CHANGELOG.md` (every release's commits, from `tools/changelog.sh`), commits that as "Release 0.2.0", tags `v0.2.0` and pushes both.
 
-`release.yml` checks that the tag matches `Cargo.toml`, runs CI and builds the x86_64 Linux binary. It then builds both AUR packages as an AUR user would: `kanso-tui-bin` from that binary, and `kanso-tui-git` from the tagged commit with the tests in `check()`. It publishes a GitHub release with the binary, its SHA-256 checksum and notes listing the commits since the previous tag (`tools/release-notes.sh`). Last, it pushes both PKGBUILDs from `packaging/aur` (version and checksum pinned by `tools/aur.sh`) and their `.SRCINFO` to the AUR, using the `AUR_SSH_PRIVATE_KEY` repository secret.
+`release.yml` checks that the tag matches `Cargo.toml`, runs CI and builds the x86_64 Linux binary. It then builds both AUR packages as an AUR user would: `kanso-tui-bin` from that binary, and `kanso-tui-git` from the tagged commit with the tests in `check()`. It publishes a GitHub release with the binary, its SHA-256 checksum and notes listing the commits since the previous tag (`tools/release-notes.sh`), with `CHANGELOG.md` attached. Last, it pushes both PKGBUILDs from `packaging/aur` (version and checksum pinned by `tools/aur.sh`) and their `.SRCINFO` to the AUR, using the `AUR_SSH_PRIVATE_KEY` repository secret.
 
 ## License
 

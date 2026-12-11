@@ -912,7 +912,7 @@ END:VEVENT\r
 
     #[test]
     fn all_day_event() {
-        let feed = "BEGIN:VEVENT\r\nUID:oof\r\nSUMMARY:Papa dag\r\nDTSTART;VALUE=DATE:20260112\r\nDTEND;VALUE=DATE:20260113\r\nX-MICROSOFT-CDO-BUSYSTATUS:OOF\r\nEND:VEVENT\r\n";
+        let feed = "BEGIN:VEVENT\r\nUID:oof\r\nSUMMARY:Day off\r\nDTSTART;VALUE=DATE:20260112\r\nDTEND;VALUE=DATE:20260113\r\nX-MICROSOFT-CDO-BUSYSTATUS:OOF\r\nEND:VEVENT\r\n";
         let events = events_in_window(feed, window((2026, 1, 12), (2026, 1, 13)), &tz());
         assert_eq!(events.len(), 1);
         assert!(events[0].all_day);

@@ -1089,11 +1089,76 @@ fn outlook_week(
             ShowAs::Busy,
             true,
         ),
+        meeting(
+            "e7",
+            "Daily standup",
+            at(day(3), 9, 15),
+            at(day(3), 9, 45),
+            ShowAs::Busy,
+            true,
+        ),
+        meeting(
+            "e8",
+            "Daily standup",
+            at(day(4), 9, 15),
+            at(day(4), 9, 45),
+            ShowAs::Busy,
+            true,
+        ),
+        meeting(
+            "e9",
+            "Lunch talk: async Rust",
+            at(day(1), 12, 0),
+            at(day(1), 13, 0),
+            ShowAs::Free,
+            true,
+        ),
+        CalendarEvent {
+            location: Some("Room Delta".into()),
+            ..meeting(
+                "e10",
+                "Backlog refinement",
+                at(day(1), 14, 0),
+                at(day(1), 15, 30),
+                ShowAs::Busy,
+                false,
+            )
+        },
+        CalendarEvent {
+            cancelled: true,
+            ..meeting(
+                "e11",
+                "Architecture sync",
+                at(day(3), 10, 0),
+                at(day(3), 11, 0),
+                ShowAs::Busy,
+                true,
+            )
+        },
+        CalendarEvent {
+            location: Some("Room Delta".into()),
+            ..meeting(
+                "e12",
+                "Pairing: checkout flow",
+                at(day(3), 13, 30),
+                at(day(3), 15, 0),
+                ShowAs::Busy,
+                false,
+            )
+        },
+        meeting(
+            "e13",
+            "Sprint demo and retro",
+            at(day(4), 11, 0),
+            at(day(4), 12, 30),
+            ShowAs::Busy,
+            true,
+        ),
         CalendarEvent {
             all_day: true,
             ..meeting(
                 "e4",
-                "Papa dag",
+                "Day off",
                 at(day(2), 0, 0),
                 at(day(3), 0, 0),
                 ShowAs::OutOfOffice,

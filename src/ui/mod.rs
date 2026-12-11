@@ -531,7 +531,7 @@ mod tests {
             ),
             event(
                 "e3",
-                "Papa dag",
+                "Day off",
                 at(shift(2), 0, 0),
                 at(shift(3), 0, 0),
                 ShowAs::OutOfOffice,
