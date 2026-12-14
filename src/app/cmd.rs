@@ -510,12 +510,14 @@ fn resume_context(sessions_dir: &std::path::Path, session: &ClaudeSession) -> Pa
     own
 }
 
-/// What each session is doing, and what it is called, by session id.
+/// What each session is doing, what it is called and the model it runs
+/// on, by session id.
 fn claude_activity(
     sessions: &[ClaudeSession],
 ) -> (
     HashMap<String, crate::claude::transcript::Activity>,
     HashMap<String, String>,
+    HashMap<String, crate::claude::transcript::Model>,
 ) {
     use crate::claude::transcript;
 
@@ -527,6 +529,7 @@ fn claude_activity(
     let statuses = crate::claude::processes::session_statuses();
     let mut activity = HashMap::new();
     let mut titles = HashMap::new();
+    let mut models = HashMap::new();
     for session in sessions {
         let Some(path) = transcript::find(&projects, &session.cwd, &session.session_id) else {
             tracing::debug!(key = %session.key, session = %session.session_id, "no Claude transcript found");
@@ -541,13 +544,16 @@ fn claude_activity(
                     let status = statuses.get(&session.session_id).map(String::as_str);
                     activity.insert(session.session_id.clone(), now.with_status(status));
                 }
+                if let Some(model) = transcript::model(&tail) {
+                    models.insert(session.session_id.clone(), model);
+                }
             }
             Err(err) => {
                 tracing::debug!(path = %path.display(), %err, "could not read the Claude transcript")
             }
         }
     }
-    (activity, titles)
+    (activity, titles, models)
 }
 
 /// The config the file would make with `changes`, which are not saved.
@@ -1506,9 +1512,10 @@ impl Executor {
             Cmd::CheckClaude(sessions) => {
                 let tx = self.tx.clone();
                 tokio::task::spawn_blocking(move || {
-                    let (activity, titles) = claude_activity(&sessions);
+                    let (activity, titles, models) = claude_activity(&sessions);
                     let _ = tx.send(Msg::ClaudeActivity(activity));
                     let _ = tx.send(Msg::ClaudeTitles(titles));
+                    let _ = tx.send(Msg::ClaudeModels(models));
                 });
             }
             Cmd::RemoveRepo(name) => {

@@ -35,6 +35,86 @@ impl Activity {
     }
 }
 
+/// The model a session answers with and the effort it was asked for, as its
+/// transcript records them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Model {
+    /// The full id, `claude-opus-5-5`.
+    pub id: String,
+    pub effort: Option<String>,
+}
+
+impl Model {
+    /// `opus 5.5 high`: the family and version from the id, then the effort.
+    pub fn short(&self) -> String {
+        let id = self.id.split('[').next().unwrap_or(&self.id);
+        if !id.starts_with("claude-") {
+            return [Some(self.id.as_str()), self.effort.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        let parts: Vec<&str> = id.trim_start_matches("claude-").split('-').collect();
+        let name = parts
+            .iter()
+            .find(|p| p.chars().all(|c| c.is_ascii_alphabetic()))
+            .copied();
+        // Version numbers are short; a long one is a release date.
+        let version: Vec<&str> = parts
+            .iter()
+            .filter(|p| p.len() <= 2 && p.chars().all(|c| c.is_ascii_digit()))
+            .copied()
+            .collect();
+        let mut short = match name {
+            Some(name) if version.is_empty() => name.to_owned(),
+            Some(name) => format!("{name} {}", version.join(".")),
+            None => self.id.clone(),
+        };
+        if let Some(effort) = &self.effort {
+            short.push(' ');
+            short.push_str(effort);
+        }
+        short
+    }
+}
+
+/// The session's model and effort from the end of its transcript: the last
+/// request of its main thread (subagents and side requests such as titles
+/// are recorded with another `querySource`), else the model of its last
+/// reply, without an effort, for transcripts that record no requests.
+pub fn model(tail: &str) -> Option<Model> {
+    let mut replied: Option<String> = None;
+    for line in tail.lines().rev() {
+        let request = line.contains(r#""type":"api-request""#);
+        if !request && (replied.is_some() || !line.contains(r#""type":"assistant""#)) {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if request {
+            let main = entry["querySource"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("repl_main_thread"));
+            if let (true, Some(id)) = (main, entry["params"]["model"].as_str()) {
+                return Some(Model {
+                    id: id.to_owned(),
+                    effort: entry["params"]["output_config"]["effort"]
+                        .as_str()
+                        .map(str::to_owned),
+                });
+            }
+        } else if entry["isSidechain"].as_bool() != Some(true)
+            && let Some(id) = entry["message"]["model"].as_str()
+            && id.starts_with("claude")
+        {
+            replied = Some(id.to_owned());
+        }
+    }
+    replied.map(|id| Model { id, effort: None })
+}
+
 /// How much of the end of a transcript is read: enough for the last turn's
 /// entries, which can carry large tool results.
 const TAIL_BYTES: u64 = 256 * 1024;
@@ -271,5 +351,59 @@ mod tests {
             "found in any folder"
         );
         assert_eq!(find(projects, Path::new("/elsewhere"), "xyz"), None);
+    }
+
+    #[test]
+    fn the_model_and_effort_come_from_the_main_threads_last_request() {
+        let request = |source: &str, model: &str, effort: &str| {
+            format!(
+                r#"{{"type":"api-request","querySource":"{source}","params":{{"model":"{model}","output_config":{{"effort":"{effort}"}}}}}}"#
+            )
+        };
+        let reply = |model: &str, sidechain: bool| {
+            format!(
+                r#"{{"type":"assistant","isSidechain":{sidechain},"message":{{"model":"{model}"}}}}"#
+            )
+        };
+        let tail = [
+            request("repl_main_thread", "claude-sonnet-5-5", "medium"),
+            reply("claude-sonnet-5-5", false),
+            request("repl_main_thread", "claude-opus-5-5", "high"),
+            reply("claude-opus-5-5", false),
+            request("agent:custom", "claude-haiku-5-5", "low"),
+            reply("claude-haiku-5-5", true),
+        ]
+        .join("\n");
+        let found = model(&tail).unwrap();
+        assert_eq!(found.id, "claude-opus-5-5", "not the subagent's");
+        assert_eq!(found.short(), "opus 5.5 high");
+
+        // Without requests recorded: the last reply's model, no effort.
+        let older = [
+            reply("claude-sonnet-4-5-20250929", false),
+            reply("claude-haiku-4-5", true),
+        ]
+        .join("\n");
+        assert_eq!(model_short(&older), "sonnet 4.5");
+        assert_eq!(model(r#"{"type":"user"}"#), None);
+    }
+
+    fn model_short(tail: &str) -> String {
+        model(tail).unwrap().short()
+    }
+
+    #[test]
+    fn short_model_names() {
+        let short = |id: &str| {
+            Model {
+                id: id.into(),
+                effort: None,
+            }
+            .short()
+        };
+        assert_eq!(short("claude-fable-5-2"), "fable 5.2");
+        assert_eq!(short("claude-opus-4-8[1m]"), "opus 4.8");
+        assert_eq!(short("claude-3-5-haiku-20241022"), "haiku 3.5");
+        assert_eq!(short("gpt-x"), "gpt-x");
     }
 }

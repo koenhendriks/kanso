@@ -143,7 +143,11 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                     Span::styled(format!("{dot} "), dot_style),
                     Span::styled(label(session), title_style(selected)),
                 ]);
-                let doing = Line::styled(format!("    {}", session.doing()), theme::muted());
+                let doing = match state.session_models.get(&session.session_id) {
+                    Some(model) => format!("    {} · {}", model.short(), session.doing()),
+                    None => format!("    {}", session.doing()),
+                };
+                let doing = Line::styled(doing, theme::muted());
                 // The open session is a bar across the sidebar, so it
                 // stands out wherever the cursor is.
                 let (title, doing) = if is_open {
@@ -392,6 +396,9 @@ fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<
     ];
     if let Some(title) = claude_view::item_title(state, &session.key) {
         spans.push(Span::styled(format!("  {title}"), theme::muted()));
+    }
+    if let Some(model) = state.session_models.get(&session.session_id) {
+        spans.push(Span::styled(format!("  {}", model.short()), theme::muted()));
     }
     let when = session.finished_at.unwrap_or(session.last_used_at);
     spans.push(Span::styled(

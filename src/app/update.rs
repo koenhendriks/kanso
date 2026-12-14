@@ -558,6 +558,15 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             vec![Cmd::CheckClaude(running)]
         }
         Msg::ClaudeTitles(titles) => claude_titles(state, titles),
+        Msg::ClaudeModels(models) => {
+            for (id, model) in models {
+                if state.session_models.get(&id) != Some(&model) {
+                    state.session_models.insert(id, model);
+                    state.dirty = true;
+                }
+            }
+            vec![]
+        }
         Msg::ClaudeActivity(activity) => {
             if activity != state.claude || !state.dashboard.claude_checked {
                 dashboard::claude_checked(state, activity);

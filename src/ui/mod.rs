@@ -755,6 +755,13 @@ mod tests {
         state
             .claude
             .insert("review".into(), Activity::Waiting { since: None });
+        state.session_models.insert(
+            "review".into(),
+            crate::claude::transcript::Model {
+                id: "claude-opus-5-5".into(),
+                effort: Some("high".into()),
+            },
+        );
         state.view = View::Claude;
         assert_snapshot!("claude_view_list", render(&state, 100, 10));
 

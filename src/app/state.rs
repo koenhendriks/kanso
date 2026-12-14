@@ -2082,6 +2082,9 @@ pub struct State {
     pub other_sessions: Vec<crate::domain::OtherSession>,
     /// What the Claude sessions running in tmux are doing, by session id.
     pub claude: HashMap<String, crate::claude::transcript::Activity>,
+    /// The model and effort of each Claude session, by session id; kept when
+    /// a later read of the transcript's tail does not show them.
+    pub session_models: HashMap<String, crate::claude::transcript::Model>,
     /// Tickets set aside with `i`; the merge requests are in `GitlabState`.
     pub ignored_tickets: BTreeMap<IssueKey, Ignored>,
     /// What the palette was last used on, the latest first.
@@ -2142,6 +2145,7 @@ impl State {
             claude_view: ClaudeView::default(),
             other_sessions: Vec::new(),
             claude: HashMap::new(),
+            session_models: HashMap::new(),
             ignored_tickets: BTreeMap::new(),
             palette_recents: Vec::new(),
             slack: Slack::Off,

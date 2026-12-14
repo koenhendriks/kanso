@@ -136,6 +136,9 @@ pub enum Msg {
     /// The name each Claude session has in Claude Code (`--name`, or
     /// `/rename` since). By session id.
     ClaudeTitles(std::collections::HashMap<String, String>),
+    /// The model and effort each Claude session runs with, from its
+    /// transcript. By session id.
+    ClaudeModels(std::collections::HashMap<String, crate::claude::transcript::Model>),
     Theme(crate::ui::theme::Theme),
     Error(String),
 }
