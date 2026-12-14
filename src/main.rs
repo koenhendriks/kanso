@@ -92,7 +92,7 @@ async fn main() -> Result<()> {
                 .create_dirs()
                 .wrap_err("creating cache/state directories")?;
             if !cli.here {
-                singleton::enter(&paths.cache_dir.join("tmux-ui.conf"))
+                singleton::enter(&paths.cache_dir.join("tmux-ui.conf"), cli.take)
                     .wrap_err("starting Kanso in its tmux session")?;
             }
             let _log_guard = init_logging(&paths, cli.debug)?;

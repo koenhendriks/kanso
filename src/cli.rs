@@ -19,6 +19,11 @@ pub struct Cli {
     #[arg(long)]
     pub here: bool,
 
+    /// Show Kanso in this terminal even when another window shows it,
+    /// rather than focusing that window
+    #[arg(long)]
+    pub take: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }

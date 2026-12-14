@@ -1,7 +1,9 @@
 //! One Kanso at a time. `kanso` runs its interface in a tmux session of its
 //! own (`tmux -L kanso-ui`), so starting `kanso` again, in any terminal,
 //! attaches to the one that runs, taking it from the terminal it was in,
-//! instead of starting another. Ctrl-z leaves it running there.
+//! instead of starting another. Ctrl-z leaves it running there. On Hyprland,
+//! when a window already shows it, that window is focused instead (`--take`
+//! takes it anyway), so a launcher shortcut finds the open Kanso.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
@@ -41,6 +43,8 @@ set -as terminal-features ',*:RGB,*:hyperlinks,*:extkeys'
 set -g extended-keys always
 set -g extended-keys-format csi-u
 set -g remain-on-exit failed
+set -g set-titles on
+set -g set-titles-string kanso
 ";
 
 /// Whether this process is the interface inside Kanso's own session.
@@ -69,8 +73,10 @@ pub fn user_tmux() -> Option<String> {
 
 /// Takes the terminal over to Kanso's session: the running Kanso, or a new
 /// one started there with the same arguments. Returns only when Kanso is to
-/// run in this process: inside that session already, or without tmux.
-pub fn enter(config_file: &Path) -> std::io::Result<()> {
+/// run in this process: inside that session already, or without tmux. When
+/// a window on this desktop shows Kanso already, it is focused and this
+/// process ends, unless `take`.
+pub fn enter(config_file: &Path, take: bool) -> std::io::Result<()> {
     if inside() {
         return Ok(());
     }
@@ -91,6 +97,10 @@ pub fn enter(config_file: &Path) -> std::io::Result<()> {
     // next start replaces it.
     if pane_dead() {
         let _ = tmux().args(["kill-session", "-t", SESSION]).status();
+    }
+    if !take && focus_shown() {
+        eprintln!("Kanso is open in another window; focused it (kanso --take shows it here).");
+        std::process::exit(0);
     }
     let program = std::env::current_exe()?;
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -143,6 +153,108 @@ pub fn detach() {
     }
 }
 
+/// Focuses the Hyprland window whose terminal shows Kanso's session, when
+/// there is one. Anything that does not answer as expected (another
+/// desktop, no client attached, Kanso over ssh) leaves it to attaching.
+fn focus_shown() -> bool {
+    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+        return false;
+    }
+    let Ok(out) = tmux()
+        .args(["list-clients", "-t", SESSION, "-F", "#{client_pid}"])
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    // Nearest first: the terminal that runs the tmux client, then its parents.
+    let pids: Vec<u32> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .flat_map(ancestors)
+        .collect();
+    if pids.is_empty() {
+        return false;
+    }
+    let Ok(clients) = Command::new("hyprctl")
+        .args(["clients", "-j"])
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let Some(address) = window_of(&clients.stdout, &pids) else {
+        return false;
+    };
+    // Hyprland with a Lua config takes a Lua dispatcher, older ones the
+    // classic form; both answer "ok" when it worked.
+    let focused = |args: &[&str]| {
+        Command::new("hyprctl")
+            .args(args)
+            .stderr(Stdio::null())
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "ok")
+    };
+    focused(&[
+        "dispatch",
+        &format!("hl.dsp.focus({{ window = \"address:{address}\" }})"),
+    ]) || focused(&["dispatch", "focuswindow", &format!("address:{address}")])
+}
+
+/// `pid` and its parents, up to init.
+fn ancestors(pid: u32) -> Vec<u32> {
+    let mut chain = vec![pid];
+    let mut current = pid;
+    while chain.len() < 64 {
+        let Some(parent) = std::fs::read_to_string(format!("/proc/{current}/stat"))
+            .ok()
+            .and_then(|stat| parent_of(&stat))
+        else {
+            break;
+        };
+        if parent <= 1 {
+            break;
+        }
+        chain.push(parent);
+        current = parent;
+    }
+    chain
+}
+
+/// The parent pid in `/proc/<pid>/stat`, after the command name, which is in
+/// parentheses and may hold spaces (`tmux: client`).
+fn parent_of(stat: &str) -> Option<u32> {
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The address of the window (from `hyprctl clients -j`) of the nearest of
+/// `pids`. One terminal process can hold several windows; then the one
+/// titled `kanso` (`set-titles` in the session's config), else none.
+fn window_of(clients: &[u8], pids: &[u32]) -> Option<String> {
+    let clients: Vec<serde_json::Value> = serde_json::from_slice(clients).ok()?;
+    pids.iter().find_map(|pid| {
+        let windows: Vec<&serde_json::Value> = clients
+            .iter()
+            .filter(|c| c["pid"].as_u64() == Some(u64::from(*pid)))
+            .collect();
+        let window = match windows.as_slice() {
+            [] => return None,
+            [only] => *only,
+            several => several.iter().find(|c| {
+                c["title"]
+                    .as_str()
+                    .is_some_and(|t| t.eq_ignore_ascii_case("kanso"))
+            })?,
+        };
+        window["address"].as_str().map(str::to_owned)
+    })
+}
+
 fn tmux() -> Command {
     let mut command = Command::new("tmux");
     command.args(["-L", SOCKET]);
@@ -173,5 +285,29 @@ mod tests {
             "a Claude session"
         );
         assert!(!is_kanso_server(""));
+    }
+
+    #[test]
+    fn the_window_that_shows_kanso_is_its_terminals() {
+        assert_eq!(
+            parent_of("47391 (tmux: client) S 47355 47391 47355 34825"),
+            Some(47355)
+        );
+        let clients = br#"[
+            {"pid": 900, "address": "0xa", "title": "notes"},
+            {"pid": 47355, "address": "0xb", "title": "kanso"},
+            {"pid": 700, "address": "0xc", "title": "vim"},
+            {"pid": 700, "address": "0xd", "title": "Kanso"}
+        ]"#;
+        assert_eq!(
+            window_of(clients, &[47391, 47355, 1200]).as_deref(),
+            Some("0xb")
+        );
+        assert_eq!(
+            window_of(clients, &[701, 700]).as_deref(),
+            Some("0xd"),
+            "one terminal process with several windows: the one titled kanso"
+        );
+        assert_eq!(window_of(clients, &[1, 2]), None);
     }
 }
