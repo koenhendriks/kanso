@@ -1382,8 +1382,10 @@ mod tests {
                 "/code/shop.worktrees/KAN-1".into(),
             )),
             suggested: "/code/shop.worktrees/KAN-1".into(),
-            model: 2,
-            effort: 0,
+            choices: crate::app::state::ClaudeChoices {
+                model: 2,
+                effort: 0,
+            },
             field: crate::app::state::PromptField::Prompt,
         });
         assert_snapshot!(render(&state, 100, 20));
@@ -1423,8 +1425,13 @@ mod tests {
             intent: crate::claude::Intent::Claude { resume: false },
             dir: TextField(tui_input::Input::new("~/Code/notes".into())),
             error: Some("/home/me/Code/notes is not a directory".into()),
+            choices: crate::app::state::ClaudeChoices {
+                model: 2,
+                effort: 4,
+            },
+            field: crate::app::state::PickField::Place,
         });
-        assert_snapshot!(render(&state, 90, 16));
+        assert_snapshot!(render(&state, 90, 20));
     }
 
     #[test]

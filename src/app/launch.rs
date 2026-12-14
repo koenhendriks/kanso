@@ -9,7 +9,8 @@ use super::cmd::Cmd;
 use super::keymap::ModalAction;
 use super::msg::LaunchEvent;
 use super::state::{
-    ClaudePane, LaunchProgress, Modal, Notice, PromptField, Side, State, TextField, View,
+    Choice, ClaudeChoices, ClaudePane, LaunchProgress, Modal, Notice, PickField, PromptField, Side,
+    State, TextField, View,
 };
 use super::textarea::TextArea;
 use crate::claude::Intent;
@@ -56,19 +57,59 @@ pub fn prompt_loaded(state: &mut State, task: Box<Task>, text: String) -> Vec<Cm
         editor: TextArea::new(&text),
         dir: TextField(Input::new(suggested.clone())),
         suggested,
-        model: 0,
-        effort: 0,
+        choices: ClaudeChoices::default(),
         field: PromptField::Prompt,
     });
     vec![]
 }
 
-/// How many choices `field` has, Claude's own default first.
-fn choices(state: &State, field: PromptField) -> usize {
-    match field {
-        PromptField::Model => state.claude_models.len() + 1,
-        PromptField::Effort => EFFORTS.len() + 1,
-        PromptField::Prompt | PromptField::Directory => 1,
+impl ClaudeChoices {
+    /// What `task` asks for already, as picked in `C`'s editor before.
+    pub fn of(task: &Task, models: &[String]) -> Self {
+        let model = task
+            .model
+            .as_ref()
+            .and_then(|m| models.iter().position(|o| o == m));
+        let effort = task
+            .effort
+            .as_ref()
+            .and_then(|e| EFFORTS.iter().position(|o| o == e));
+        Self {
+            model: model.map_or(0, |i| i + 1),
+            effort: effort.map_or(0, |i| i + 1),
+        }
+    }
+
+    /// Moves `which` along its options, wrapping, for `←`/`→` (also
+    /// `h`/`l`, space, `↑`/`↓`, `j`/`k`). Returns whether `code` was one.
+    pub fn key(&mut self, which: Choice, code: KeyCode, models: &[String]) -> bool {
+        let (choice, count) = match which {
+            Choice::Model => (&mut self.model, models.len() + 1),
+            Choice::Effort => (&mut self.effort, EFFORTS.len() + 1),
+        };
+        match code {
+            KeyCode::Right | KeyCode::Char('l' | ' ') | KeyCode::Down | KeyCode::Char('j') => {
+                *choice = (*choice + 1) % count
+            }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Up | KeyCode::Char('k') => {
+                *choice = (*choice + count - 1) % count
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn apply(self, task: &mut Task, models: &[String]) {
+        task.model = self
+            .model
+            .checked_sub(1)
+            .and_then(|i| models.get(i))
+            .cloned();
+        task.effort = self
+            .effort
+            .checked_sub(1)
+            .and_then(|i| EFFORTS.get(i))
+            .map(|e| (*e).to_owned());
     }
 }
 
@@ -77,16 +118,11 @@ fn choices(state: &State, field: PromptField) -> usize {
 /// on to the directory, the model and the effort (in the directory it
 /// completes a path first), Shift-Tab back; `←`/`→` change a choice.
 pub fn prompt_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
-    let counts = (
-        choices(state, PromptField::Model),
-        choices(state, PromptField::Effort),
-    );
     let Some(Modal::Prompt {
         editor,
         dir,
         field,
-        model,
-        effort,
+        choices,
         ..
     }) = &mut state.modal
     else {
@@ -95,15 +131,15 @@ pub fn prompt_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let next = |field: PromptField| match field {
         PromptField::Prompt => PromptField::Directory,
-        PromptField::Directory => PromptField::Model,
-        PromptField::Model => PromptField::Effort,
-        PromptField::Effort => PromptField::Prompt,
+        PromptField::Directory => PromptField::Choice(Choice::Model),
+        PromptField::Choice(Choice::Model) => PromptField::Choice(Choice::Effort),
+        PromptField::Choice(Choice::Effort) => PromptField::Prompt,
     };
     let previous = |field: PromptField| match field {
-        PromptField::Prompt => PromptField::Effort,
+        PromptField::Prompt => PromptField::Choice(Choice::Effort),
         PromptField::Directory => PromptField::Prompt,
-        PromptField::Model => PromptField::Directory,
-        PromptField::Effort => PromptField::Model,
+        PromptField::Choice(Choice::Model) => PromptField::Directory,
+        PromptField::Choice(Choice::Effort) => PromptField::Choice(Choice::Model),
     };
     match (key.code, *field) {
         (KeyCode::Esc, _) => state.modal = None,
@@ -117,24 +153,11 @@ pub fn prompt_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             _ => *field = next(*field),
         },
         (KeyCode::Tab, _) => *field = next(*field),
-        (KeyCode::Enter, PromptField::Directory | PromptField::Model | PromptField::Effort) => {
+        (KeyCode::Enter, PromptField::Directory | PromptField::Choice(_)) => {
             *field = PromptField::Prompt
         }
-        (code, PromptField::Model | PromptField::Effort) => {
-            let (choice, count) = if *field == PromptField::Model {
-                (model, counts.0)
-            } else {
-                (effort, counts.1)
-            };
-            match code {
-                KeyCode::Right | KeyCode::Char('l' | ' ') | KeyCode::Down | KeyCode::Char('j') => {
-                    *choice = (*choice + 1) % count
-                }
-                KeyCode::Left | KeyCode::Char('h') | KeyCode::Up | KeyCode::Char('k') => {
-                    *choice = (*choice + count - 1) % count
-                }
-                _ => {}
-            }
+        (code, PromptField::Choice(which)) => {
+            choices.key(which, code, &state.claude_models);
         }
         (_, PromptField::Directory) => {
             if let Some(request) = ui::input::request(key) {
@@ -154,8 +177,7 @@ fn start_edited(state: &mut State) -> Vec<Cmd> {
         editor,
         dir,
         suggested,
-        model,
-        effort,
+        choices,
         field,
     }) = state.modal.take()
     else {
@@ -169,21 +191,13 @@ fn start_edited(state: &mut State) -> Vec<Cmd> {
             editor,
             dir,
             suggested,
-            model,
-            effort,
+            choices,
             field,
         });
         return vec![];
     }
     task.prompt = Some(prompt);
-    task.model = model
-        .checked_sub(1)
-        .and_then(|i| state.claude_models.get(i))
-        .cloned();
-    task.effort = effort
-        .checked_sub(1)
-        .and_then(|i| EFFORTS.get(i))
-        .map(|e| (*e).to_owned());
+    choices.apply(&mut task, &state.claude_models);
     let typed = dir.0.value().trim();
     if !typed.is_empty() && typed != suggested.trim() {
         let typed = match typed.trim_end_matches('/') {
@@ -313,6 +327,7 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         .filter(|i| !options.contains(i))
         .collect();
     options.extend(rest);
+    let choices = ClaudeChoices::of(&task, &state.claude_models);
     state.modal = Some(Modal::PickRepo {
         task: Box::new(task),
         options,
@@ -320,6 +335,8 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         intent,
         dir: TextField::default(),
         error: None,
+        choices,
+        field: PickField::Place,
     });
     vec![]
 }
@@ -435,41 +452,65 @@ pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
 
 /// Keys of the repo picker. On the directory row below the repos, keys
 /// type the path (Tab completes it, `↑` goes back to the repos); on a repo,
-/// they choose as in any modal.
+/// they choose as in any modal. Tab goes on to the model and the effort,
+/// changed with `←`/`→` as in `C`'s editor; Enter starts from anywhere.
 pub fn pick_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let Some(Modal::PickRepo {
         options,
         cursor,
         dir,
         error,
+        intent,
+        choices,
+        field,
         ..
     }) = &mut state.modal
     else {
         return vec![];
     };
-    if *cursor < options.len() {
-        return super::keymap::modal_action(key)
-            .map(|action| modal_key(state, action))
-            .unwrap_or_default();
-    }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    match key.code {
-        KeyCode::Esc => return modal_key(state, ModalAction::Cancel),
-        KeyCode::Char('c') if ctrl => return modal_key(state, ModalAction::Cancel),
-        KeyCode::Up | KeyCode::BackTab => return modal_key(state, ModalAction::Up),
-        KeyCode::Down => return modal_key(state, ModalAction::Down),
-        KeyCode::Enter => return modal_key(state, ModalAction::Confirm),
-        KeyCode::Tab => {
-            if let Some(completed) = complete_dir(dir.0.value()) {
+    let typing = *field == PickField::Place && *cursor == options.len();
+    // A worktree alone starts no Claude to pick for.
+    let picks = *intent != Intent::WorktreeOnly;
+    let next = |field: PickField| match field {
+        PickField::Place => PickField::Choice(Choice::Model),
+        PickField::Choice(Choice::Model) => PickField::Choice(Choice::Effort),
+        PickField::Choice(Choice::Effort) => PickField::Place,
+    };
+    let previous = |field: PickField| match field {
+        PickField::Place => PickField::Choice(Choice::Effort),
+        PickField::Choice(Choice::Model) => PickField::Place,
+        PickField::Choice(Choice::Effort) => PickField::Choice(Choice::Model),
+    };
+    match (key.code, *field) {
+        (KeyCode::Esc, _) => return modal_key(state, ModalAction::Cancel),
+        (KeyCode::Char('c'), _) if ctrl => return modal_key(state, ModalAction::Cancel),
+        (KeyCode::Enter, _) => return modal_key(state, ModalAction::Confirm),
+        (KeyCode::Tab, _) if typing => match complete_dir(dir.0.value()) {
+            Some(completed) if completed != dir.0.value() => {
                 dir.0 = Input::new(completed);
                 *error = None;
             }
+            _ if picks => *field = next(*field),
+            _ => {}
+        },
+        (KeyCode::Tab, _) if picks => *field = next(*field),
+        (KeyCode::BackTab, _) if picks => *field = previous(*field),
+        (code, PickField::Choice(which)) => {
+            choices.key(which, code, &state.claude_models);
         }
-        _ => {
+        (KeyCode::Up, _) if typing => return modal_key(state, ModalAction::Up),
+        (KeyCode::Down, _) if typing => return modal_key(state, ModalAction::Down),
+        _ if typing => {
             if let Some(request) = ui::input::request(key) {
                 dir.0.handle(request);
                 *error = None;
             }
+        }
+        _ => {
+            return super::keymap::modal_action(key)
+                .map(|action| modal_key(state, action))
+                .unwrap_or_default();
         }
     }
     vec![]
@@ -520,11 +561,14 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                 intent,
                 dir,
                 error,
+                choices,
+                field,
             },
             action,
         ) => match action {
             ModalAction::Confirm if cursor == options.len() => match typed_dir(dir.0.value()) {
                 Ok(path) => {
+                    choices.apply(&mut task, &state.claude_models);
                     tracing::debug!(key = %task.key, cwd = %path.display(), "Claude in a typed directory");
                     task.cwd = Some(path);
                     choose_repo(state, *task, intent)
@@ -537,11 +581,14 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                         intent,
                         dir,
                         error: Some(error),
+                        choices,
+                        field,
                     });
                     vec![]
                 }
             },
             ModalAction::Confirm => {
+                choices.apply(&mut task, &state.claude_models);
                 let repo = state.repos[options[cursor]].name.clone();
                 launch(state, *task, repo, intent)
             }
@@ -563,6 +610,8 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                     intent,
                     dir,
                     error,
+                    choices,
+                    field,
                 });
                 vec![]
             }
@@ -574,6 +623,8 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                     intent,
                     dir,
                     error,
+                    choices,
+                    field,
                 });
                 vec![]
             }
@@ -814,11 +865,32 @@ mod tests {
         ));
         key(&mut state, KeyCode::Backspace);
 
+        // Tab with nothing left to complete goes on to the model and the
+        // effort, picked as in C's editor.
+        key(&mut state, KeyCode::Tab);
+        key(&mut state, KeyCode::Right);
+        key(&mut state, KeyCode::Char('l'));
+        key(&mut state, KeyCode::Tab);
+        key(&mut state, KeyCode::Left);
+        let Some(Modal::PickRepo { choices, field, .. }) = &state.modal else {
+            panic!("still picking: {:?}", state.modal);
+        };
+        assert_eq!(*field, PickField::Choice(Choice::Effort));
+        assert_eq!(
+            *choices,
+            ClaudeChoices {
+                model: 2,
+                effort: 5
+            }
+        );
+
         let cmds = key(&mut state, KeyCode::Enter);
         let [Cmd::Launch { task, repo, .. }] = cmds.as_slice() else {
             panic!("launches: {cmds:?}");
         };
         assert_eq!(task.cwd.as_deref(), Some(base.join("notes-site").as_path()));
+        assert_eq!(task.model.as_deref(), Some("opus"));
+        assert_eq!(task.effort.as_deref(), Some("max"));
         assert_eq!(repo, "api", "named by the default repo");
         std::fs::remove_dir_all(&base).unwrap();
     }

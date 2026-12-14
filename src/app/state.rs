@@ -262,6 +262,8 @@ pub enum Modal {
         dir: TextField,
         /// Why the typed directory was refused.
         error: Option<String>,
+        choices: ClaudeChoices,
+        field: PickField,
     },
     ResumeOrNew {
         task: Box<Task>,
@@ -274,11 +276,7 @@ pub enum Modal {
         /// Kanso picks it as `c` does.
         dir: TextField,
         suggested: String,
-        /// What `C` passes as `--model` and `--effort`: 0 for Claude's own
-        /// default, else one past the index into `State::claude_models` or
-        /// `claude::task::EFFORTS`.
-        model: usize,
-        effort: usize,
+        choices: ClaudeChoices,
         field: PromptField,
     },
     Launch(LaunchProgress),
@@ -322,13 +320,36 @@ pub struct DeleteMessage {
     pub preview: String,
 }
 
+/// What Claude is started with as `--model` and `--effort`, picked in `C`'s
+/// editor and the repo picker: 0 for Claude's own default, else one past the
+/// index into `State::claude_models` or `claude::task::EFFORTS`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClaudeChoices {
+    pub model: usize,
+    pub effort: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Model,
+    Effort,
+}
+
+/// What has the keys in the repo picker.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PickField {
+    /// The repos and the directory row.
+    #[default]
+    Place,
+    Choice(Choice),
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PromptField {
     #[default]
     Prompt,
     Directory,
-    Model,
-    Effort,
+    Choice(Choice),
 }
 
 #[derive(Debug, Clone, PartialEq)]

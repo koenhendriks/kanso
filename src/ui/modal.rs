@@ -6,10 +6,11 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
 use crate::app::state::{
-    ActionMenu, LaunchProgress, Loadable, MessageMenu, Modal, MrAction, PromptField, State,
-    Submenu, TextField,
+    ActionMenu, Choice, ClaudeChoices, LaunchProgress, Loadable, MessageMenu, Modal, MrAction,
+    PickField, PromptField, State, Submenu, TextField,
 };
 use crate::app::textarea::TextArea;
+use crate::claude::Intent;
 use crate::claude::task::Task;
 use crate::domain::{MrId, MyReview, Verdict};
 
@@ -27,68 +28,19 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             task,
             options,
             cursor,
+            intent,
             dir,
             error,
-            ..
-        } => {
-            let mut lines = vec![Line::default()];
-            for (i, &repo_index) in options.iter().enumerate() {
-                let repo = &state.repos[repo_index];
-                let selected = i == *cursor;
-                let marker = if selected { "▸ " } else { "  " };
-                let name_style = if selected {
-                    theme::bold().fg(theme::accent())
-                } else {
-                    Style::new()
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!(" {marker}{}", repo.name), name_style),
-                    Span::styled(format!("  {}", repo.path), theme::muted()),
-                ]));
-            }
-            let typing = *cursor == options.len();
-            let dir_row = lines.len() as u16;
-            const DIR_LABEL: &str = "Directory  ";
-            // Room to type a path, however short the repos' rows are.
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!(" {}{DIR_LABEL}", if typing { "▸ " } else { "  " }),
-                    if typing {
-                        theme::bold().fg(theme::accent())
-                    } else {
-                        Style::new()
-                    },
-                ),
-                Span::raw(" ".repeat(44)),
-            ]));
-            if let Some(error) = error {
-                lines.push(Line::styled(
-                    format!("   ⚠ {error}"),
-                    Style::new().fg(theme::error()),
-                ));
-            }
-            lines.push(Line::default());
-            let footer = if typing {
-                " tab complete · ⏎ open · ↑ repos · esc cancel "
-            } else {
-                " j/k choose · ⏎ open · esc cancel "
-            };
-            let inner = popup(
-                frame,
-                &format!("Open {} in", task.label),
-                lines,
-                footer,
-                false,
-            );
-            let x = 3 + DIR_LABEL.len() as u16;
-            let field = Rect {
-                x: inner.x + x,
-                y: inner.y + dir_row,
-                width: inner.width.saturating_sub(x + 1),
-                height: 1,
-            };
-            super::input::render(frame, field, &dir.0, typing, false, "type a path");
-        }
+            choices,
+            field,
+        } => render_pick_repo(
+            frame,
+            state,
+            (task, *intent),
+            (options, *cursor, *field),
+            (dir, error.as_deref()),
+            *choices,
+        ),
         Modal::ResumeOrNew { task } => {
             let key = &task.key;
             let mut lines = vec![Line::default()];
@@ -125,15 +77,14 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             editor,
             dir,
             field,
-            model,
-            effort,
+            choices,
             ..
         } => render_prompt(
             frame,
             task,
             editor,
             (dir, *field),
-            (&state.claude_models, *model, *effort),
+            (&state.claude_models, *choices),
         ),
         Modal::Reply { target, editor } => {
             let screen = frame.area();
@@ -498,7 +449,7 @@ fn render_prompt(
     task: &Task,
     editor: &TextArea,
     (dir, field): (&TextField, PromptField),
-    (models, model, effort): (&[String], usize, usize),
+    (models, choices): (&[String], ClaudeChoices),
 ) {
     let screen = frame.area();
     let width = (screen.width * 4 / 5).clamp(40.min(screen.width), screen.width);
@@ -520,7 +471,17 @@ fn render_prompt(
         ),
         editor,
     );
-    render_choices(frame, choices_rect, field, (models, model, effort));
+    let active = match field {
+        PromptField::Choice(which) => Some(which),
+        PromptField::Prompt | PromptField::Directory => None,
+    };
+    render_choices(
+        frame,
+        choices_rect,
+        active,
+        " ←/→ choose · tab next · ⏎ back to the prompt ",
+        (models, choices),
+    );
     // Drawn after the prompt, so its cursor wins while it has the keys.
     let in_dir = field == PromptField::Directory;
     let block = Block::bordered()
@@ -562,10 +523,11 @@ fn render_prompt(
 fn render_choices(
     frame: &mut Frame,
     rect: Rect,
-    field: PromptField,
-    (models, model, effort): (&[String], usize, usize),
+    active: Option<Choice>,
+    hint: &str,
+    (models, choices): (&[String], ClaudeChoices),
 ) {
-    let focused = matches!(field, PromptField::Model | PromptField::Effort);
+    let focused = active.is_some();
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(if focused {
@@ -575,15 +537,7 @@ fn render_choices(
         })
         .title(Line::styled(" Model and effort ", theme::bold()))
         .title_bottom(
-            Line::styled(
-                if focused {
-                    " ←/→ choose · tab next · ⏎ back to the prompt "
-                } else {
-                    ""
-                },
-                theme::muted(),
-            )
-            .right_aligned(),
+            Line::styled(if focused { hint } else { "" }, theme::muted()).right_aligned(),
         );
     let row = |name: &str, options: Vec<&str>, picked: usize, active: bool| {
         let mut spans = vec![Span::styled(
@@ -612,14 +566,14 @@ fn render_choices(
         row(
             "Model",
             models.iter().map(String::as_str).collect(),
-            model,
-            field == PromptField::Model,
+            choices.model,
+            active == Some(Choice::Model),
         ),
         row(
             "Effort",
             crate::claude::task::EFFORTS.to_vec(),
-            effort,
-            field == PromptField::Effort,
+            choices.effort,
+            active == Some(Choice::Effort),
         ),
     ];
     let inner = block.inner(rect).inner(ratatui::layout::Margin::new(1, 0));
@@ -784,6 +738,96 @@ fn render_add_repo(frame: &mut Frame, label: &str, input: &TextField, error: Opt
         height: 1,
     };
     super::input::render(frame, field, &input.0, true, false, "~/Code/my-project");
+}
+
+/// "Open … in": the likely repos, a directory to type, and (unless only a
+/// worktree is made) the model and effort as in `C`'s editor.
+fn render_pick_repo(
+    frame: &mut Frame,
+    state: &State,
+    (task, intent): (&Task, Intent),
+    (options, cursor, field): (&[usize], usize, PickField),
+    (dir, error): (&TextField, Option<&str>),
+    choices: ClaudeChoices,
+) {
+    const DIR_LABEL: &str = "Directory  ";
+    const CHOICES_HEIGHT: u16 = 4;
+    let place = field == PickField::Place;
+    let picks = intent != Intent::WorktreeOnly;
+    let marked = |selected: bool| match (selected, place) {
+        (true, true) => ("▸ ", theme::bold().fg(theme::accent())),
+        (true, false) => ("  ", theme::bold().fg(theme::accent())),
+        (false, _) => ("  ", Style::new()),
+    };
+    let mut lines = vec![Line::default()];
+    for (i, &repo_index) in options.iter().enumerate() {
+        let repo = &state.repos[repo_index];
+        let (marker, style) = marked(i == cursor);
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {marker}{}", repo.name), style),
+            Span::styled(format!("  {}", repo.path), theme::muted()),
+        ]));
+    }
+    let on_dir = cursor == options.len();
+    let typing = place && on_dir;
+    let dir_row = lines.len() as u16;
+    let (marker, style) = marked(on_dir);
+    // Room to type a path, however short the repos' rows are.
+    lines.push(Line::from(vec![
+        Span::styled(format!(" {marker}{DIR_LABEL}"), style),
+        Span::raw(" ".repeat(44)),
+    ]));
+    if let Some(error) = error {
+        lines.push(Line::styled(
+            format!("   ⚠ {error}"),
+            Style::new().fg(theme::error()),
+        ));
+    }
+    lines.push(Line::default());
+    let choices_row = lines.len() as u16;
+    if picks {
+        lines.extend((0..=CHOICES_HEIGHT).map(|_| Line::default()));
+    }
+    let footer = match (typing, place, picks) {
+        (true, _, _) => " tab complete · ⏎ open · ↑ repos · esc cancel ",
+        (false, true, true) => " j/k choose · tab model · ⏎ open · esc cancel ",
+        (false, true, false) => " j/k choose · ⏎ open · esc cancel ",
+        (false, false, _) => " tab next · ⏎ open · esc cancel ",
+    };
+    let inner = popup(
+        frame,
+        &format!("Open {} in", task.label),
+        lines,
+        footer,
+        false,
+    );
+    let x = 3 + DIR_LABEL.len() as u16;
+    let input = Rect {
+        x: inner.x + x,
+        y: inner.y + dir_row,
+        width: inner.width.saturating_sub(x + 1),
+        height: 1,
+    };
+    super::input::render(frame, input, &dir.0, typing, false, "type a path");
+    if picks {
+        let active = match field {
+            PickField::Choice(which) => Some(which),
+            PickField::Place => None,
+        };
+        let rect = Rect {
+            x: inner.x + 1,
+            y: inner.y + choices_row,
+            width: inner.width.saturating_sub(2),
+            height: CHOICES_HEIGHT.min(inner.height.saturating_sub(choices_row)),
+        };
+        render_choices(
+            frame,
+            rect,
+            active,
+            " ←/→ choose · tab next ",
+            (&state.claude_models, choices),
+        );
+    }
 }
 
 /// Returns the popup's inner area, for callers that draw widgets on top.
