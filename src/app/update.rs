@@ -6812,6 +6812,35 @@ mod tests {
             [Cmd::Launch { task, .. }] => {
                 assert_eq!(task.prompt.as_deref(), Some("Plan only"));
                 assert_eq!(task.cwd, Some("/srv/scratch".into()));
+                assert_eq!(
+                    (task.model.as_deref(), task.effort.as_deref()),
+                    (None, None)
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // On past the directory: the model, then the effort, each starting
+        // at Claude's own default; `←` wraps to the last choice.
+        update(
+            &mut state,
+            Msg::PromptLoaded {
+                task: task.clone(),
+                text: "Pick up the feedback".into(),
+            },
+        );
+        update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Right));
+        update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Left));
+        update(&mut state, press(KeyCode::Left));
+        let cmds = update(&mut state, ctrl('s'));
+        match cmds.as_slice() {
+            [Cmd::Launch { task, .. }] => {
+                assert_eq!(task.model.as_deref(), Some("fable"));
+                assert_eq!(task.effort.as_deref(), Some("xhigh"));
+                assert_eq!(task.cwd, None, "the directory untouched");
             }
             other => panic!("unexpected {other:?}"),
         }

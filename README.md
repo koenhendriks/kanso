@@ -211,7 +211,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `r` | refresh now |
 | `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists); it opens in the Claude view |
 | `s` | the Claude view on the ticket's (or its merge requests') or the merge request's latest session, opened when it runs |
-| `C` | the same, with the prompt and the directory opened for editing first (`Ctrl-s` starts, `Ctrl-d` clears, `Tab` switches, `Esc` cancels) |
+| `C` | the same, with the prompt, the directory, the model and the effort opened for editing first (`Ctrl-s` starts, `Ctrl-d` clears, `Tab` moves on, `←`/`→` pick a model or effort, `Esc` cancels) |
 | `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
@@ -255,7 +255,7 @@ Pressing `c` on a ticket:
 
 Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one of the same kind. Each session keeps its own context file, so a review and a fix for a failed job of the same merge request do not mix.
 
-`C` does the same but first opens the prompt, filled in, so you can add to it or change it for this one session; `Ctrl-d` empties it to write your own. Above it is the directory Claude starts in, filled with where the item's last session ran. Left as it is (or empty), Kanso picks it as `c` does. Changed (`Tab` to get there, `Tab` again completes a path), Claude starts in that directory as a new session, without a worktree.
+`C` does the same but first opens the prompt, filled in, so you can add to it or change it for this one session; `Ctrl-d` empties it to write your own. Above it is the directory Claude starts in, filled with where the item's last session ran. Left as it is (or empty), Kanso picks it as `c` does. Changed (`Tab` to get there, `Tab` again completes a path), Claude starts in that directory as a new session, without a worktree. Between them, `Tab` on to Model and Effort and `←`/`→` pick one for this session (`--model`, `--effort`): both start at default, which leaves Claude's own (and any `--model` in `extra_args`) as it is. The models offered are `models` under `[claude]` (`fable`, `opus`, `sonnet` and `haiku` by default; Claude's aliases or full model names), the efforts are `low` to `max`.
 
 ### Chat
 

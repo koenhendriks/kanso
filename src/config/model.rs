@@ -235,6 +235,8 @@ impl Default for WorktreeConfig {
 pub struct ClaudeConfig {
     pub binary: String,
     pub extra_args: Vec<String>,
+    /// What `C` offers for `--model`, after Claude's own default.
+    pub models: Vec<String>,
     /// Superseded by `prompts/ticket.md`; a customised value only seeds
     /// that file when it does not exist yet.
     pub initial_prompt: String,
@@ -246,6 +248,9 @@ impl Default for ClaudeConfig {
         Self {
             binary: "claude".into(),
             extra_args: vec![],
+            models: ["fable", "opus", "sonnet", "haiku"]
+                .map(str::to_owned)
+                .into(),
             initial_prompt: "We're working on {key}: {summary}. The ticket is in your system \
                 prompt. Check the current state of this branch, then propose a plan before \
                 changing code."

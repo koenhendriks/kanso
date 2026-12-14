@@ -270,6 +270,11 @@ pub enum Modal {
         /// Kanso picks it as `c` does.
         dir: TextField,
         suggested: String,
+        /// What `C` passes as `--model` and `--effort`: 0 for Claude's own
+        /// default, else one past the index into `State::claude_models` or
+        /// `claude::task::EFFORTS`.
+        model: usize,
+        effort: usize,
         field: PromptField,
     },
     Launch(LaunchProgress),
@@ -318,6 +323,8 @@ pub enum PromptField {
     #[default]
     Prompt,
     Directory,
+    Model,
+    Effort,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2024,6 +2031,8 @@ pub struct State {
     pub team_only: bool,
     /// Configured name of the team's backlog sprint.
     pub backlog_name: Option<String>,
+    /// `[claude] models`, what `C` offers.
+    pub claude_models: Vec<String>,
     /// That sprint as found on the board by the last sync.
     pub backlog: Option<Sprint>,
     pub lane_prefs: LanePrefs,
@@ -2101,6 +2110,7 @@ impl State {
             team: None,
             team_only: true,
             backlog_name: None,
+            claude_models: crate::config::ClaudeConfig::default().models,
             backlog: None,
             lane_prefs: LanePrefs::default(),
             board: BoardView::default(),

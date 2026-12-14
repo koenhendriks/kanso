@@ -19,7 +19,13 @@ pub struct Task {
     /// A directory typed in `C`'s field: Claude starts there, as a new
     /// session, and no worktree is made.
     pub cwd: Option<std::path::PathBuf>,
+    /// `--model` and `--effort` as picked in `C`; `None` leaves Claude's own.
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
+
+/// What `--effort` accepts, lowest first.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Subject {

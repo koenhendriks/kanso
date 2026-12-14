@@ -1693,6 +1693,8 @@ pub fn task(state: &State) -> Result<Task, String> {
         vars,
         prompt: None,
         cwd: None,
+        model: None,
+        effort: None,
         ..base
     })
 }

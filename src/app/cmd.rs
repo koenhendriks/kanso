@@ -716,6 +716,8 @@ impl Executor {
                         context_file: &context,
                         cwd: &session.cwd,
                         prompt: "",
+                        model: None,
+                        effort: None,
                     },
                 );
                 self.start_claude(spec);

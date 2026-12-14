@@ -250,6 +250,15 @@ pub const FIELDS: &[Field] = &[
     ),
     field(
         "Claude",
+        ("claude", "models"),
+        "Models to pick",
+        Kind::List,
+        "fable, opus, sonnet, haiku",
+        "What C offers for --model, after Claude's own default",
+        Restart,
+    ),
+    field(
+        "Claude",
         ("claude", "context_budget_chars"),
         "Context size",
         Kind::Number,

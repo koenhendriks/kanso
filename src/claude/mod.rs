@@ -141,6 +141,8 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
         context_file: &context_file,
         cwd: &workspace.cwd,
         prompt: &prompt,
+        model: req.task.model.as_deref(),
+        effort: req.task.effort.as_deref(),
     };
     let spec = match req.intent {
         Intent::Chat => launch::chat_spec(&req.claude, input),

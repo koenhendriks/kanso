@@ -94,6 +94,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         OthersConfig::Hidden => state::Others::Hidden,
     };
     state.backlog_name = config.jira.backlog_sprint();
+    state.claude_models = config.claude.models.clone();
     if let Some(store) = &store {
         match store.load_lane_prefs().await {
             Ok(prefs) => {

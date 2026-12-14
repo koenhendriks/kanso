@@ -1044,7 +1044,7 @@ mod tests {
         state.lane_prefs.collapsed_people = vec!["ada".into()];
         state.rebuild_board();
         state.board.cursor = crate::app::state::BoardCursor::Lane("person:ada".into());
-        assert_snapshot!(render(&state, 90, 20));
+        assert_snapshot!(render(&state, 100, 20));
     }
 
     #[test]
@@ -1365,6 +1365,8 @@ mod tests {
                 },
                 prompt: None,
                 cwd: None,
+                model: None,
+                effort: None,
             }),
             editor: TextArea::new(
                 "We're working on KAN-1: Allow exporting invoices as CSV. Propose a plan first.\n\nAlso run the tests.",
@@ -1373,9 +1375,11 @@ mod tests {
                 "/code/shop.worktrees/KAN-1".into(),
             )),
             suggested: "/code/shop.worktrees/KAN-1".into(),
+            model: 2,
+            effort: 0,
             field: crate::app::state::PromptField::Prompt,
         });
-        assert_snapshot!(render(&state, 70, 14));
+        assert_snapshot!(render(&state, 100, 20));
     }
 
     #[test]

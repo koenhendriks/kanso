@@ -89,8 +89,16 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             editor,
             dir,
             field,
+            model,
+            effort,
             ..
-        } => render_prompt(frame, task, editor, (dir, *field)),
+        } => render_prompt(
+            frame,
+            task,
+            editor,
+            (dir, *field),
+            (&state.claude_models, *model, *effort),
+        ),
         Modal::Reply { target, editor } => {
             let screen = frame.area();
             let width = (screen.width * 3 / 5).clamp(40.min(screen.width), screen.width);
@@ -454,23 +462,29 @@ fn render_prompt(
     task: &Task,
     editor: &TextArea,
     (dir, field): (&TextField, PromptField),
+    (models, model, effort): (&[String], usize, usize),
 ) {
     let screen = frame.area();
     let width = (screen.width * 4 / 5).clamp(40.min(screen.width), screen.width);
-    let height = (screen.height * 7 / 10).clamp(13.min(screen.height), screen.height);
+    let height = (screen.height * 7 / 10).clamp(17.min(screen.height), screen.height);
     let rect = centered(screen, width, height);
-    let [dir_rect, prompt_rect] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(rect);
+    let [dir_rect, choices_rect, prompt_rect] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(4),
+        Constraint::Min(3),
+    ])
+    .areas(rect);
     render_editor(
         frame,
         prompt_rect,
         &format!("Claude prompt for {}", task.label),
         &format!(
-            "from prompts/{} · ctrl-d clear · tab directory · ctrl-s start · esc cancel",
+            "prompts/{} · ctrl-d clear · tab next · ctrl-s start · esc cancel",
             task.kind.file_name()
         ),
         editor,
     );
+    render_choices(frame, choices_rect, field, (models, model, effort));
     // Drawn after the prompt, so its cursor wins while it has the keys.
     let in_dir = field == PromptField::Directory;
     let block = Block::bordered()
@@ -505,6 +519,77 @@ fn render_prompt(
         false,
         "Where c starts it: the worktree, or the repository",
     );
+}
+
+/// `C`'s model and effort: every option on its line, the picked one
+/// highlighted, Claude's own default first.
+fn render_choices(
+    frame: &mut Frame,
+    rect: Rect,
+    field: PromptField,
+    (models, model, effort): (&[String], usize, usize),
+) {
+    let focused = matches!(field, PromptField::Model | PromptField::Effort);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(if focused {
+            Style::new().fg(theme::accent())
+        } else {
+            theme::border()
+        })
+        .title(Line::styled(" Model and effort ", theme::bold()))
+        .title_bottom(
+            Line::styled(
+                if focused {
+                    " ←/→ choose · tab next · ⏎ back to the prompt "
+                } else {
+                    ""
+                },
+                theme::muted(),
+            )
+            .right_aligned(),
+        );
+    let row = |name: &str, options: Vec<&str>, picked: usize, active: bool| {
+        let mut spans = vec![Span::styled(
+            format!("{name:<8}"),
+            if active {
+                theme::bold().fg(theme::accent())
+            } else {
+                theme::muted()
+            },
+        )];
+        for (i, option) in std::iter::once("default").chain(options).enumerate() {
+            let style = match (i == picked, active) {
+                (true, true) => Style::new()
+                    .fg(theme::on_accent())
+                    .bg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+                (true, false) => theme::bold().fg(theme::accent()),
+                (false, _) => theme::muted(),
+            };
+            spans.push(Span::styled(format!(" {option} "), style));
+            spans.push(Span::raw(" "));
+        }
+        Line::from(spans)
+    };
+    let lines = vec![
+        row(
+            "Model",
+            models.iter().map(String::as_str).collect(),
+            model,
+            field == PromptField::Model,
+        ),
+        row(
+            "Effort",
+            crate::claude::task::EFFORTS.to_vec(),
+            effort,
+            field == PromptField::Effort,
+        ),
+    ];
+    let inner = block.inner(rect).inner(ratatui::layout::Margin::new(1, 0));
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// A bordered multi-line editor filling `rect`, its lines wrapped and

@@ -13,7 +13,7 @@ use super::state::{
 };
 use super::textarea::TextArea;
 use crate::claude::Intent;
-use crate::claude::task::{Subject, Task};
+use crate::claude::task::{EFFORTS, Subject, Task};
 use crate::config::{RepoConfig, RepoMatch};
 use crate::domain::repo::candidates;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
@@ -56,39 +56,86 @@ pub fn prompt_loaded(state: &mut State, task: Box<Task>, text: String) -> Vec<Cm
         editor: TextArea::new(&text),
         dir: TextField(Input::new(suggested.clone())),
         suggested,
+        model: 0,
+        effort: 0,
         field: PromptField::Prompt,
     });
     vec![]
 }
 
+/// How many choices `field` has, Claude's own default first.
+fn choices(state: &State, field: PromptField) -> usize {
+    match field {
+        PromptField::Model => state.claude_models.len() + 1,
+        PromptField::Effort => EFFORTS.len() + 1,
+        PromptField::Prompt | PromptField::Directory => 1,
+    }
+}
+
 /// Keys of the prompt editor: Ctrl-S starts Claude with the edited
 /// prompt, Esc drops it, Ctrl-D empties the field with the keys. Tab goes
-/// to the directory field and back; in it, Tab completes a path first.
+/// on to the directory, the model and the effort (in the directory it
+/// completes a path first), Shift-Tab back; `←`/`→` change a choice.
 pub fn prompt_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let counts = (
+        choices(state, PromptField::Model),
+        choices(state, PromptField::Effort),
+    );
     let Some(Modal::Prompt {
-        editor, dir, field, ..
+        editor,
+        dir,
+        field,
+        model,
+        effort,
+        ..
     }) = &mut state.modal
     else {
         return vec![];
     };
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let next = |field: PromptField| match field {
+        PromptField::Prompt => PromptField::Directory,
+        PromptField::Directory => PromptField::Model,
+        PromptField::Model => PromptField::Effort,
+        PromptField::Effort => PromptField::Prompt,
+    };
+    let previous = |field: PromptField| match field {
+        PromptField::Prompt => PromptField::Effort,
+        PromptField::Directory => PromptField::Prompt,
+        PromptField::Model => PromptField::Directory,
+        PromptField::Effort => PromptField::Model,
+    };
     match (key.code, *field) {
         (KeyCode::Esc, _) => state.modal = None,
         (KeyCode::Char('c'), _) if ctrl => state.modal = None,
         (KeyCode::Char('s'), _) if ctrl => return start_edited(state),
         (KeyCode::Char('d'), PromptField::Prompt) if ctrl => *editor = TextArea::new(""),
         (KeyCode::Char('d'), PromptField::Directory) if ctrl => dir.0 = Input::default(),
-        (KeyCode::BackTab, _) | (KeyCode::Tab, PromptField::Prompt) => {
-            *field = match field {
-                PromptField::Prompt => PromptField::Directory,
-                PromptField::Directory => PromptField::Prompt,
-            };
-        }
+        (KeyCode::BackTab, _) => *field = previous(*field),
         (KeyCode::Tab, PromptField::Directory) => match complete_dir(dir.0.value()) {
             Some(completed) if completed != dir.0.value() => dir.0 = Input::new(completed),
-            _ => *field = PromptField::Prompt,
+            _ => *field = next(*field),
         },
-        (KeyCode::Enter, PromptField::Directory) => *field = PromptField::Prompt,
+        (KeyCode::Tab, _) => *field = next(*field),
+        (KeyCode::Enter, PromptField::Directory | PromptField::Model | PromptField::Effort) => {
+            *field = PromptField::Prompt
+        }
+        (code, PromptField::Model | PromptField::Effort) => {
+            let (choice, count) = if *field == PromptField::Model {
+                (model, counts.0)
+            } else {
+                (effort, counts.1)
+            };
+            match code {
+                KeyCode::Right | KeyCode::Char('l' | ' ') | KeyCode::Down | KeyCode::Char('j') => {
+                    *choice = (*choice + 1) % count
+                }
+                KeyCode::Left | KeyCode::Char('h') | KeyCode::Up | KeyCode::Char('k') => {
+                    *choice = (*choice + count - 1) % count
+                }
+                _ => {}
+            }
+        }
         (_, PromptField::Directory) => {
             if let Some(request) = ui::input::request(key) {
                 dir.0.handle(request);
@@ -107,6 +154,8 @@ fn start_edited(state: &mut State) -> Vec<Cmd> {
         editor,
         dir,
         suggested,
+        model,
+        effort,
         field,
     }) = state.modal.take()
     else {
@@ -120,11 +169,21 @@ fn start_edited(state: &mut State) -> Vec<Cmd> {
             editor,
             dir,
             suggested,
+            model,
+            effort,
             field,
         });
         return vec![];
     }
     task.prompt = Some(prompt);
+    task.model = model
+        .checked_sub(1)
+        .and_then(|i| state.claude_models.get(i))
+        .cloned();
+    task.effort = effort
+        .checked_sub(1)
+        .and_then(|i| EFFORTS.get(i))
+        .map(|e| (*e).to_owned());
     let typed = dir.0.value().trim();
     if !typed.is_empty() && typed != suggested.trim() {
         let typed = match typed.trim_end_matches('/') {

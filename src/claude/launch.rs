@@ -40,6 +40,19 @@ pub struct SpecInput<'a> {
     pub cwd: &'a Path,
     /// The first message of a new session; a resumed one gets none.
     pub prompt: &'a str,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+}
+
+/// `--model` and `--effort` as picked, after `extra_args` so they win over
+/// a model set there.
+fn choices(args: &mut Vec<String>, input: &SpecInput) {
+    if let Some(model) = input.model {
+        args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(effort) = input.effort {
+        args.extend(["--effort".to_owned(), effort.to_owned()]);
+    }
 }
 
 /// The chat's process: `claude -p` reading and writing stream-json, in
@@ -71,6 +84,7 @@ pub fn chat_spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
     args.push("--append-system-prompt-file".into());
     args.push(input.context_file.to_string_lossy().into_owned());
     args.extend(config.extra_args.iter().cloned());
+    choices(&mut args, &input);
     LaunchSpec {
         key: input.key.clone(),
         session_id: input.mode.id().to_owned(),
@@ -98,6 +112,7 @@ pub fn spec(config: &ClaudeConfig, input: SpecInput) -> LaunchSpec {
     args.push("--append-system-prompt-file".into());
     args.push(input.context_file.to_string_lossy().into_owned());
     args.extend(config.extra_args.iter().cloned());
+    choices(&mut args, &input);
     // Without a prompt Claude waits for the first message.
     if let SessionMode::New(_) = input.mode
         && !input.prompt.is_empty()
@@ -134,7 +149,33 @@ mod tests {
             context_file: Path::new("/cache/KAN-1/context.md"),
             cwd: Path::new("/code/api.worktrees/KAN-1"),
             prompt,
+            model: None,
+            effort: None,
         }
+    }
+
+    #[test]
+    fn a_model_and_effort_picked_win_over_extra_args() {
+        let key = IssueKey::from("KAN-1");
+        let config = ClaudeConfig {
+            extra_args: vec!["--model".into(), "opus".into()],
+            ..ClaudeConfig::default()
+        };
+        let mode = SessionMode::New("uuid-1".into());
+        let spec = spec(
+            &config,
+            SpecInput {
+                model: Some("fable"),
+                effort: Some("high"),
+                ..input(&key, &mode, "Go")
+            },
+        );
+        assert_eq!(
+            spec.args[6..],
+            [
+                "--model", "opus", "--model", "fable", "--effort", "high", "Go"
+            ]
+        );
     }
 
     #[test]
