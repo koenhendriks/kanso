@@ -2,6 +2,12 @@
 
 What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
 
+## 0.3.0 (2026-12-14)
+
+- Show each Claude session's model and effort in the Claude view
+- Focus the window that shows Kanso instead of taking it over
+- Pick the model and effort in C's editor
+
 ## 0.2.0 (2026-12-11)
 
 - Release with one command and keep a changelog of every release
