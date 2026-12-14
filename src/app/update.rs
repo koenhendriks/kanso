@@ -75,6 +75,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::AddRepo { .. })) {
                 return launch::add_repo_key(state, key);
             }
+            if matches!(state.modal, Some(Modal::PickRepo { .. })) {
+                return launch::pick_repo_key(state, key);
+            }
             if matches!(state.modal, Some(Modal::Actions(_))) {
                 return menu::key(state, key);
             }
@@ -209,6 +212,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::Prompt { .. })) {
                 launch::prompt_paste(state, &text);
+                state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::PickRepo { .. })) {
+                launch::pick_repo_paste(state, &text);
                 state.dirty = true;
             }
             if matches!(state.modal, Some(Modal::Reply { .. })) {

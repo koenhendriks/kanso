@@ -298,7 +298,11 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
             all
         }
     };
-    if let [only] = options.as_slice() {
+    // A chat about nothing asks even with one repo, so another directory
+    // can be typed.
+    if let [only] = options.as_slice()
+        && task.subject != Subject::Unlinked
+    {
         let repo = state.repos[*only].name.clone();
         return launch(state, task, repo, intent);
     }
@@ -314,6 +318,8 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
         options,
         cursor: 0,
         intent,
+        dir: TextField::default(),
+        error: None,
     });
     vec![]
 }
@@ -427,6 +433,80 @@ pub fn add_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     vec![]
 }
 
+/// Keys of the repo picker. On the directory row below the repos, keys
+/// type the path (Tab completes it, `↑` goes back to the repos); on a repo,
+/// they choose as in any modal.
+pub fn pick_repo_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::PickRepo {
+        options,
+        cursor,
+        dir,
+        error,
+        ..
+    }) = &mut state.modal
+    else {
+        return vec![];
+    };
+    if *cursor < options.len() {
+        return super::keymap::modal_action(key)
+            .map(|action| modal_key(state, action))
+            .unwrap_or_default();
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    match key.code {
+        KeyCode::Esc => return modal_key(state, ModalAction::Cancel),
+        KeyCode::Char('c') if ctrl => return modal_key(state, ModalAction::Cancel),
+        KeyCode::Up | KeyCode::BackTab => return modal_key(state, ModalAction::Up),
+        KeyCode::Down => return modal_key(state, ModalAction::Down),
+        KeyCode::Enter => return modal_key(state, ModalAction::Confirm),
+        KeyCode::Tab => {
+            if let Some(completed) = complete_dir(dir.0.value()) {
+                dir.0 = Input::new(completed);
+                *error = None;
+            }
+        }
+        _ => {
+            if let Some(request) = ui::input::request(key) {
+                dir.0.handle(request);
+                *error = None;
+            }
+        }
+    }
+    vec![]
+}
+
+pub fn pick_repo_paste(state: &mut State, text: &str) {
+    if let Some(Modal::PickRepo {
+        options,
+        cursor,
+        dir,
+        error,
+        ..
+    }) = &mut state.modal
+        && *cursor == options.len()
+    {
+        ui::input::paste(&mut dir.0, text);
+        *error = None;
+    }
+}
+
+/// The typed directory as Claude's working directory, or why it cannot be.
+fn typed_dir(typed: &str) -> Result<std::path::PathBuf, String> {
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return Err("Type a directory".to_owned());
+    }
+    let path = crate::config::expand_tilde(match typed.trim_end_matches('/') {
+        "" => "/",
+        path => path,
+    });
+    if path.is_dir() {
+        Ok(path)
+    } else {
+        Err(format!("{} is not a directory", path.display()))
+    }
+}
+
 pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
     let Some(modal) = state.modal.take() else {
         return vec![];
@@ -434,13 +514,33 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
     match (modal, action) {
         (
             Modal::PickRepo {
-                task,
+                mut task,
                 options,
                 cursor,
                 intent,
+                dir,
+                error,
             },
             action,
         ) => match action {
+            ModalAction::Confirm if cursor == options.len() => match typed_dir(dir.0.value()) {
+                Ok(path) => {
+                    tracing::debug!(key = %task.key, cwd = %path.display(), "Claude in a typed directory");
+                    task.cwd = Some(path);
+                    choose_repo(state, *task, intent)
+                }
+                Err(error) => {
+                    state.modal = Some(Modal::PickRepo {
+                        task,
+                        options,
+                        cursor,
+                        intent,
+                        dir,
+                        error: Some(error),
+                    });
+                    vec![]
+                }
+            },
             ModalAction::Confirm => {
                 let repo = state.repos[options[cursor]].name.clone();
                 launch(state, *task, repo, intent)
@@ -450,7 +550,7 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                 vec![]
             }
             ModalAction::Up | ModalAction::Down => {
-                let len = options.len();
+                let len = options.len() + 1;
                 let cursor = if action == ModalAction::Up {
                     (cursor + len - 1) % len
                 } else {
@@ -461,6 +561,8 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                     options,
                     cursor,
                     intent,
+                    dir,
+                    error,
                 });
                 vec![]
             }
@@ -470,6 +572,8 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
                     options,
                     cursor,
                     intent,
+                    dir,
+                    error,
                 });
                 vec![]
             }
@@ -676,6 +780,47 @@ mod tests {
         for c in text.chars() {
             add_repo_key(state, KeyEvent::from(KeyCode::Char(c)));
         }
+    }
+
+    #[test]
+    fn a_new_chat_can_open_in_a_typed_directory() {
+        use crate::app::msg::Msg;
+        use crate::app::update::update;
+
+        let base = std::env::temp_dir().join(format!("kanso-typed-dir-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("notes-site")).unwrap();
+        let mut state = state(&["api"]);
+        state.view = View::Claude;
+        let key = |state: &mut State, code| update(state, Msg::Key(KeyEvent::from(code)));
+
+        // One repo, still asked: the directory row is below it.
+        key(&mut state, KeyCode::Enter);
+        key(&mut state, KeyCode::Down);
+        for c in format!("{}/notes-s", base.display()).chars() {
+            key(&mut state, KeyCode::Char(c));
+        }
+        key(&mut state, KeyCode::Tab);
+        let Some(Modal::PickRepo { dir, cursor: 1, .. }) = &state.modal else {
+            panic!("typing a directory: {:?}", state.modal);
+        };
+        assert_eq!(dir.0.value(), format!("{}/notes-site/", base.display()));
+
+        // A path that is not a directory is refused, and says why.
+        key(&mut state, KeyCode::Char('x'));
+        assert!(key(&mut state, KeyCode::Enter).is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PickRepo { error: Some(_), .. })
+        ));
+        key(&mut state, KeyCode::Backspace);
+
+        let cmds = key(&mut state, KeyCode::Enter);
+        let [Cmd::Launch { task, repo, .. }] = cmds.as_slice() else {
+            panic!("launches: {cmds:?}");
+        };
+        assert_eq!(task.cwd.as_deref(), Some(base.join("notes-site").as_path()));
+        assert_eq!(repo, "api", "named by the default repo");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

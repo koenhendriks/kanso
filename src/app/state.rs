@@ -256,8 +256,12 @@ pub enum Modal {
         task: Box<Task>,
         /// Indices into `State::repos`.
         options: Vec<usize>,
+        /// At `options.len()`: the row to type a directory in.
         cursor: usize,
         intent: Intent,
+        dir: TextField,
+        /// Why the typed directory was refused.
+        error: Option<String>,
     },
     ResumeOrNew {
         task: Box<Task>,

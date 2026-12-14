@@ -1,0 +1,20 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 90, 16)"
+---
+" kanso   1 2 Board   3 4 5 6 7  │ Board · All · 4 issues                               Me "
+"──────────────────────────────────────────────────────────────────────────────────────────"
+"To Do 2                       Doing 1                        Done 1                       "
+"┏ KAN-1 ━━━━━━━━━━━━━━━ Bug ┓ ╭ KAN-3 ────────────── Story ╮ ╭ KAN-4 ───────────── Story ╮"
+"┃Allow exporti╭ Open chat in ──────────────────────────────────────────────╮-4           │"
+"┃CSV so financ│                                                            │             │"
+"┗━━━━━━━━━━━━━│   shop  ~/Code/shop                                        │───────── MM ╯"
+"╭ KAN-2 ──────│   api  ~/Code/api                                          │              "
+"│Summary of KA│ ▸ Directory  ~/Code/notes                                  │              "
+"│             │   ⚠ /home/me/Code/notes is not a directory                 │              "
+"╰─────────────│                                                            │              "
+"              ╰────────────── tab complete · ⏎ open · ↑ repos · esc cancel ╯              "
+"                                                                                          "
+"                                                                                          "
+"                                                                                          "
+" ⏎ menu  / filter  H/L move  c/C claude  s sessions  O mr  A assign m synced 14 Nov 22:13 "

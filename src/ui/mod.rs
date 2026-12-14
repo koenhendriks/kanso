@@ -1390,6 +1390,44 @@ mod tests {
     }
 
     #[test]
+    fn the_repo_picker_offers_a_directory_to_type() {
+        use crate::app::state::{Modal, TextField};
+        use crate::claude::prompt::PromptKind;
+        use crate::claude::task::{Subject, Task};
+
+        let repo = |name: &str, path: &str| crate::config::RepoConfig {
+            name: name.into(),
+            path: path.into(),
+            matches: Default::default(),
+            default: false,
+            strategy: None,
+            post_worktree: vec![],
+            aliases: vec![],
+        };
+        let mut state = state();
+        state.repos = vec![repo("api", "~/Code/api"), repo("shop", "~/Code/shop")];
+        state.modal = Some(Modal::PickRepo {
+            task: Box::new(Task {
+                key: "chat".into(),
+                label: "chat".into(),
+                kind: PromptKind::Chat,
+                vars: vec![],
+                subject: Subject::Unlinked,
+                prompt: None,
+                cwd: None,
+                model: None,
+                effort: None,
+            }),
+            options: vec![1, 0],
+            cursor: 2,
+            intent: crate::claude::Intent::Claude { resume: false },
+            dir: TextField(tui_input::Input::new("~/Code/notes".into())),
+            error: Some("/home/me/Code/notes is not a directory".into()),
+        });
+        assert_snapshot!(render(&state, 90, 16));
+    }
+
+    #[test]
     fn j_and_k_scroll_through_a_long_description() {
         use crate::app::msg::Msg;
         use crate::app::state::{DetailState, MrPane, PanelRow, PanelSection};

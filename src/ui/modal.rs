@@ -27,6 +27,8 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             task,
             options,
             cursor,
+            dir,
+            error,
             ..
         } => {
             let mut lines = vec![Line::default()];
@@ -44,14 +46,48 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
                     Span::styled(format!("  {}", repo.path), theme::muted()),
                 ]));
             }
+            let typing = *cursor == options.len();
+            let dir_row = lines.len() as u16;
+            const DIR_LABEL: &str = "Directory  ";
+            // Room to type a path, however short the repos' rows are.
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!(" {}{DIR_LABEL}", if typing { "▸ " } else { "  " }),
+                    if typing {
+                        theme::bold().fg(theme::accent())
+                    } else {
+                        Style::new()
+                    },
+                ),
+                Span::raw(" ".repeat(44)),
+            ]));
+            if let Some(error) = error {
+                lines.push(Line::styled(
+                    format!("   ⚠ {error}"),
+                    Style::new().fg(theme::error()),
+                ));
+            }
             lines.push(Line::default());
-            popup(
+            let footer = if typing {
+                " tab complete · ⏎ open · ↑ repos · esc cancel "
+            } else {
+                " j/k choose · ⏎ open · esc cancel "
+            };
+            let inner = popup(
                 frame,
                 &format!("Open {} in", task.label),
                 lines,
-                " j/k choose · ⏎ open · esc cancel ",
+                footer,
                 false,
             );
+            let x = 3 + DIR_LABEL.len() as u16;
+            let field = Rect {
+                x: inner.x + x,
+                y: inner.y + dir_row,
+                width: inner.width.saturating_sub(x + 1),
+                height: 1,
+            };
+            super::input::render(frame, field, &dir.0, typing, false, "type a path");
         }
         Modal::ResumeOrNew { task } => {
             let key = &task.key;
