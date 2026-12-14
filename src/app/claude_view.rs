@@ -597,6 +597,16 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     }
     match &state.claude_view.pane {
         ClaudePane::Shown { screen, .. } => {
+            // `←` at the start of Claude's input opens its agents view; here
+            // it goes to the list instead, as Ctrl-] does. Anywhere else in
+            // the input it still moves the cursor.
+            if key.code == KeyCode::Left
+                && key.modifiers.is_empty()
+                && at_input_start(screen.lock().screen())
+            {
+                state.claude_view.pane.focus(Side::Sidebar);
+                return vec![];
+            }
             let application_cursor = screen.lock().screen().application_cursor();
             let bytes = keys::bytes(key, application_cursor);
             if bytes.is_empty() {
@@ -606,6 +616,15 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         }
         ClaudePane::Opening { .. } | ClaudePane::List => vec![],
     }
+}
+
+/// Whether the cursor is right after Claude's prompt marker (`❯ `, `> ` in
+/// older versions), with nothing typed before it on its row; a suggestion
+/// Claude shows after the cursor does not count.
+fn at_input_start(screen: &tui_term::vt100::Screen) -> bool {
+    let (row, col) = screen.cursor_position();
+    let before = screen.contents_between(row, 0, row, col);
+    matches!(before.trim(), "❯" | ">")
 }
 
 pub fn paste(state: &mut State, text: &str) -> Vec<Cmd> {
@@ -943,6 +962,32 @@ mod tests {
             screen: Screen::new((80, 24)),
             side: Side::Session,
         }
+    }
+
+    #[test]
+    fn left_at_the_start_of_claudes_input_goes_to_the_list() {
+        let mut state = state(Timestamp::now());
+        state.claude_view.pane = shown("job");
+        let ClaudePane::Shown { screen, .. } = &state.claude_view.pane else {
+            unreachable!()
+        };
+        let screen = screen.clone();
+        let left = || press(KeyCode::Left, KeyModifiers::NONE);
+
+        // Typed text: `←` moves Claude's cursor.
+        screen
+            .lock()
+            .process("\x1b[2J\x1b[20;1H❯ fix the export".as_bytes());
+        let cmds = update(&mut state, left());
+        assert!(matches!(cmds.as_slice(), [Cmd::TermInput(_)]));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+
+        // Nothing typed, a suggestion shown after the cursor: the list.
+        screen
+            .lock()
+            .process("\x1b[2J\x1b[20;1H❯ draft a reply\x1b[20;3H".as_bytes());
+        assert!(update(&mut state, left()).is_empty());
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
     }
 
     #[test]
