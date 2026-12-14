@@ -2,6 +2,13 @@
 
 What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
 
+## 0.4.0 (2026-12-14)
+
+- Pick the model and effort when opening a chat in a repo
+- Type a directory to open a new chat in
+- Open the palette with Ctrl+K from a Claude session
+- Go back to the sidebar with left at the start of Claude's input
+
 ## 0.3.0 (2026-12-14)
 
 - Show each Claude session's model and effort in the Claude view
