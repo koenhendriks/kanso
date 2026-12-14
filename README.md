@@ -146,7 +146,7 @@ A first character narrows the search: `>` commands, `#` tickets, `!` merge reque
 
 The commands include going to each view, refreshing, the board's scope, team, lanes and preview, grouping merge requests by project, help, suspending and quitting, and creating Jira tickets: a "Create epic", "Create story", "Create bug" and so on for every issue type of the board's project. Typing `bug Coupons ignore case` (with or without `create` in front) puts that type first with the rest as the summary. Its form asks for the summary, a Markdown description, labels, whether to assign it to you and the sprint (the team's backlog, its active sprint or none); `Tab` moves between them and `Ctrl-S` creates the ticket, after which the board refreshes and its detail opens. When the issue type requires fields the form does not have, the form names them and `Ctrl-O` opens Jira's own create screen.
 
-While Claude has the keys in the Claude view, or a text field does, `Ctrl+K` is theirs; `Ctrl-]` first reaches the palette from a Claude session.
+`Ctrl+K` opens it from a Claude session in the Claude view too (Claude's own `Ctrl+K`, delete to the end of the line, is not available there); while a text field has the keys, `Ctrl+K` is the field's.
 
 ## Slack
 

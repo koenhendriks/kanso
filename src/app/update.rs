@@ -139,10 +139,16 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 return slack_view::write_key(state, key);
             }
             // A shown Claude session takes every key but Alt+number, which
-            // still switches views.
+            // still switches views, and the palette's (Ctrl+K, so Claude
+            // loses its kill-to-end-of-line). A palette key moved to a plain
+            // letter stays Claude's, or it could not be typed.
             let alt_number = key.modifiers.contains(KeyModifiers::ALT)
                 && matches!(key.code, KeyCode::Char(c) if c.is_ascii_digit());
-            if state.focus() == Focus::Claude(ClaudeFocus::Session) && !alt_number {
+            let palette = key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && state.keymap.action(state.view, state.mode(), key) == Some(Action::Palette);
+            if state.focus() == Focus::Claude(ClaudeFocus::Session) && !alt_number && !palette {
                 return claude_view::key(state, key);
             }
             if state.focus() == Focus::Claude(ClaudeFocus::Sidebar)

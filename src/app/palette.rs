@@ -2105,7 +2105,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_k_is_claudes_while_claude_has_the_keys() {
+    fn ctrl_k_opens_the_palette_over_claude_and_esc_gives_claude_the_keys_back() {
         let mut state = state();
         state.view = View::Claude;
         state.claude_view.pane = ClaudePane::Shown {
@@ -2114,12 +2114,15 @@ mod tests {
             side: Side::Session,
         };
         let cmds = ctrl(&mut state, 'k');
-        assert!(matches!(cmds.as_slice(), [Cmd::TermInput(bytes)] if bytes == &[0x0b]));
-        assert_eq!(state.modal, None);
-
-        state.claude_view.pane.focus(Side::Sidebar);
-        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
-        ctrl(&mut state, 'k');
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Cmd::TermInput(_))),
+            "not sent to Claude"
+        );
         assert!(matches!(state.modal, Some(Modal::Palette(_))));
+        press(&mut state, KeyCode::Esc);
+        assert_eq!(state.modal, None);
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+        let cmds = press(&mut state, KeyCode::Char('a'));
+        assert!(matches!(cmds.as_slice(), [Cmd::TermInput(_)]));
     }
 }

@@ -226,6 +226,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Claude(ClaudeFocus::Session) => &[
             ("ctrl-]", "sessions"),
+            ("ctrl-k", "palette"),
             ("alt+1..7", "views"),
             ("", "other keys go to Claude"),
         ],
