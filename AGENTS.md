@@ -19,7 +19,7 @@ Start here to find where a change goes. User-facing behavior is documented in `R
 - `jira/` and `gitlab/` are the API clients: `client.rs` (HTTP), `dto.rs` (wire types), `mod.rs` (map to `domain`, and the read/write calls).
 - `claude/` launches and tracks sessions: `launch.rs`, `tmux.rs` (the `tmux -L kanso` server), `task.rs`/`prompt.rs`/`context.rs` (what Claude is told), `transcript.rs` (working or waiting), `processes.rs` (sessions Kanso did not start).
 - `term/` is the terminal and the embedded Claude: `tui.rs` (raw mode, alt screen, mouse and kitty keys), `input.rs` (crossterm events to `Msg`), `keys.rs` (crossterm key and mouse to the bytes a pty expects), `embed.rs` (the pty and its `vt100` screen).
-- Top level: `singleton.rs` (the one-instance `tmux -L kanso-ui`), `config/`, `store/` (SQLite cache), `sync/` (poll loops), `setup/` (first-run wizard), `doctor.rs`, `demo.rs`, `cli.rs`, `paths.rs`.
+- Top level: `sound.rs` (notification sounds: Kanso's own built in from `notifications/`, the user's in `sounds/` beside the config, played by the first of `pw-play`, `paplay`, `mpv`, `ffplay`), `singleton.rs` (the one-instance `tmux -L kanso-ui`), `config/`, `store/` (SQLite cache), `sync/` (poll loops), `setup/` (first-run wizard), `doctor.rs`, `demo.rs`, `cli.rs`, `paths.rs`.
 
 ## State machines
 

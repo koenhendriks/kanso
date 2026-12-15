@@ -316,7 +316,18 @@ async fn check_notifications(config: Option<&Config>) -> Check {
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
-                Check::ok("notify", format!("{name} shows desktop notifications"))
+                match crate::sound::player() {
+                    Some(player) => Check::ok(
+                        "notify",
+                        format!("{name} shows desktop notifications, {player} plays their sound"),
+                    ),
+                    None => Check::warn(
+                        "notify",
+                        format!(
+                            "{name} shows desktop notifications, but no player is found for their sound (pw-play, paplay, mpv or ffplay)"
+                        ),
+                    ),
+                }
             }
             Ok(Err(err)) => Check::warn(
                 "notify",

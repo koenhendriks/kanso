@@ -161,3 +161,17 @@ events = [
   "no_merge_request",       # a ticket of yours is in progress without a merge request
   "meeting"                 # a meeting in your Outlook calendar starts soon
 ]
+# Played with each notification: Kanso's "default", "pling", "reverb" or
+# "wooiewoo", one of yours by name (a file in sounds/ beside this config),
+# the path of a file, or "off".
+sound = "default"
+# 0 to 100.
+volume = 100
+
+# A notification's own sound or volume, in place of the ones above.
+[notifications.sounds]
+meeting = "pling"
+claude_done = "off"
+
+[notifications.volumes]
+pipeline_failed = 80

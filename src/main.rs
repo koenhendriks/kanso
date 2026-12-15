@@ -14,6 +14,7 @@ mod paths;
 mod setup;
 mod singleton;
 mod slack;
+mod sound;
 mod store;
 mod sync;
 mod term;

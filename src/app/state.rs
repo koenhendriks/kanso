@@ -1019,6 +1019,12 @@ pub enum SettingsFocus {
     RemoveRepo,
     /// Moving through the settings of one repo.
     Repo,
+    /// Moving through one notification's settings.
+    Event,
+    /// Picking a notification sound from the list.
+    Sound,
+    /// Typing the path of a sound file.
+    SoundFile,
     /// Typing a repo's Jira projects, components or labels, with what Jira
     /// has to pick from.
     Search,
@@ -1045,6 +1051,9 @@ impl SettingsRow {
         use crate::config::settings::FIELDS;
         let mut rows = Vec::new();
         for (index, field) in FIELDS.iter().enumerate() {
+            if !field.kind.listed() {
+                continue;
+            }
             rows.push(Self::Field(index));
             let last_of_section = FIELDS
                 .get(index + 1)
@@ -1117,6 +1126,8 @@ pub struct SettingsView {
     /// What Jira listed for a repo's match rules, by field and, for
     /// components, the projects asked about; kept while the screen is.
     pub match_values: HashMap<(RepoField, Vec<String>), Loadable<Vec<MatchValue>>>,
+    /// The user's own notification sounds, by name.
+    pub user_sounds: Vec<String>,
 }
 
 /// A Jira project, component or label to match tickets on.
@@ -1139,6 +1150,7 @@ impl SettingsView {
             test: None,
             filter: ListFilter::Off,
             match_values: HashMap::new(),
+            user_sounds: Vec::new(),
         }
     }
 
@@ -1266,6 +1278,39 @@ pub enum SettingsPane {
         input: TextField,
         pick: Option<usize>,
     },
+    /// One notification's settings beside the list, with `field` selected.
+    Event {
+        kind: crate::domain::notify::EventKind,
+        field: EventField,
+    },
+    Sound(Box<SoundPicker>),
+}
+
+/// What `⏎` on a notification changes beside the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventField {
+    Show,
+    Sound,
+    Volume,
+}
+
+impl EventField {
+    pub const ALL: [Self; 3] = [Self::Show, Self::Sound, Self::Volume];
+}
+
+/// The sounds to pick for field `field` (an index into
+/// `config::settings::FIELDS`), each moved to played; `cursor` at
+/// `options.len()` is the row to type a file in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundPicker {
+    pub field: usize,
+    /// Values as written; empty is "the sound for all", offered only for a
+    /// notification's own.
+    pub options: Vec<String>,
+    pub cursor: usize,
+    pub path: TextField,
+    /// Why the typed file was refused.
+    pub error: Option<String>,
 }
 
 impl SettingsPane {
@@ -1281,6 +1326,11 @@ impl SettingsPane {
             Self::Repo { .. } => SettingsFocus::Repo,
             Self::RepoEdit { field, .. } if field.listed_by_jira() => SettingsFocus::Search,
             Self::RepoEdit { .. } => SettingsFocus::Editing,
+            Self::Event { .. } => SettingsFocus::Event,
+            Self::Sound(picker) if picker.cursor == picker.options.len() => {
+                SettingsFocus::SoundFile
+            }
+            Self::Sound(_) => SettingsFocus::Sound,
         }
     }
 }

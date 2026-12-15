@@ -154,8 +154,14 @@ impl ConfigDoc {
 
     /// A value as the settings screen shows it: strings as they are,
     /// numbers and booleans written out, arrays joined with ", ".
+    /// A key's value as text; `table` may be nested (`notifications.sounds`).
     pub fn text(&self, table: &str, key: &str) -> Option<String> {
-        let value = self.doc.get(table)?.get(key)?.as_value()?;
+        let mut parts = table.split('.');
+        let mut item = self.doc.get(parts.next()?)?;
+        for part in parts {
+            item = item.get(part)?;
+        }
+        let value = item.get(key)?.as_value()?;
         Some(match value {
             toml_edit::Value::String(s) => s.value().clone(),
             toml_edit::Value::Integer(i) => i.value().to_string(),
@@ -190,9 +196,25 @@ impl ConfigDoc {
     }
 
     /// Back to the default by leaving the key out.
+    /// Removes a key, and a nested table it leaves empty.
     pub fn remove(&mut self, table: &str, key: &str) {
-        if let Some(table) = self.doc.get_mut(table).and_then(Item::as_table_like_mut) {
-            table.remove(key);
+        let (parent, nested) = match table.split_once('.') {
+            Some((parent, nested)) => (parent, Some(nested)),
+            None => (table, None),
+        };
+        let Some(outer) = self.doc.get_mut(parent).and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        let Some(nested) = nested else {
+            outer.remove(key);
+            return;
+        };
+        let Some(inner) = outer.get_mut(nested).and_then(Item::as_table_like_mut) else {
+            return;
+        };
+        inner.remove(key);
+        if inner.is_empty() {
+            outer.remove(nested);
         }
     }
 
@@ -364,7 +386,8 @@ impl ConfigDoc {
 
     fn table(&mut self, name: &str) -> &mut dyn TableLike {
         let is_new = self.is_new && self.doc.is_empty();
-        let item = self.doc.entry(name).or_insert_with(|| {
+        let first = name.split('.').next().unwrap_or(name);
+        let item = self.doc.entry(first).or_insert_with(|| {
             let mut table = Table::new();
             if is_new {
                 table.decor_mut().set_prefix(HEADER);
@@ -374,7 +397,18 @@ impl ConfigDoc {
         if item.as_table_like().is_none() {
             *item = Item::Table(Table::new());
         }
-        item.as_table_like_mut().expect("just ensured a table")
+        let mut table = item.as_table_like_mut().expect("just ensured a table");
+        // A nested table (`notifications.sounds`) is made under its parent.
+        for part in name.split('.').skip(1) {
+            if table.get(part).and_then(Item::as_table_like).is_none() {
+                table.insert(part, Item::Table(Table::new()));
+            }
+            table = table
+                .get_mut(part)
+                .and_then(Item::as_table_like_mut)
+                .expect("just ensured a table");
+        }
+        table
     }
 
     /// Writes atomically with owner-only permissions, since the file may hold a token.

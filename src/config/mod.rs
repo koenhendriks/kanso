@@ -78,6 +78,15 @@ pub(crate) fn validate(config: &Config) -> Result<(), ConfigError> {
             "sync.jira_interval_secs must be at least 10".into(),
         ));
     }
+    let notifications = &config.notifications;
+    if std::iter::once(&notifications.volume)
+        .chain(notifications.volumes.values())
+        .any(|volume| *volume > 100)
+    {
+        return Err(ConfigError::Invalid(
+            "notifications volumes go from 0 to 100".into(),
+        ));
+    }
     if config.sync.outlook_interval_secs < 30 {
         return Err(ConfigError::Invalid(
             "sync.outlook_interval_secs must be at least 30".into(),
@@ -115,6 +124,14 @@ mod tests {
             config.notifications.events,
             crate::domain::notify::EventKind::ALL,
             "the example lists every kind"
+        );
+        use crate::domain::notify::EventKind;
+        let notifications = &config.notifications;
+        assert_eq!(notifications.sound(EventKind::Meeting), ("pling", 100));
+        assert_eq!(notifications.sound(EventKind::ClaudeDone), ("off", 100));
+        assert_eq!(
+            notifications.sound(EventKind::PipelineFailed),
+            ("default", 80)
         );
     }
 

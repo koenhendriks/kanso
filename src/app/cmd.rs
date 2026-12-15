@@ -53,6 +53,11 @@ pub enum Cmd {
     ChatClose(IssueKey),
     /// Desktop notifications, each shown once and only when configured.
     Notify(Vec<Notification>),
+    /// A notification sound tried in the settings, at a volume of 0 to 100.
+    PlaySound {
+        sound: String,
+        volume: u8,
+    },
     /// Renders the task's prompt file for editing before the launch (`C`).
     LoadPrompt(Box<Task>),
     /// `Ctrl-z`; handled by the app loop, which owns the terminal.
@@ -308,6 +313,7 @@ pub struct Executor {
     pub chats: HashMap<IssueKey, ChatProcess>,
     /// Config file of Kanso's tmux server.
     pub tmux_config: PathBuf,
+    pub sounds: crate::sound::Sounds,
     /// The Claude session shown in the Claude view.
     pub embedded: Option<Embedded>,
     /// Columns and rows of the Claude view's terminal, kept by the app loop.
@@ -646,6 +652,7 @@ impl Executor {
                     return;
                 }
                 let store = self.store.clone();
+                let (sounds, settings) = (self.sounds.clone(), settings.clone());
                 tokio::spawn(async move {
                     let ids: Vec<String> = wanted.iter().map(|n| n.id.clone()).collect();
                     // Without the cache there is no memory of what was shown;
@@ -657,7 +664,21 @@ impl Executor {
                         }),
                         None => ids,
                     };
-                    for notification in wanted.into_iter().filter(|n| fresh.contains(&n.id)) {
+                    let shown: Vec<Notification> = wanted
+                        .into_iter()
+                        .filter(|n| fresh.contains(&n.id))
+                        .collect();
+                    // Several at once ring once, with the first one's sound.
+                    if let Some(first) = shown.first() {
+                        let (sound, volume) = settings.sound(first.kind);
+                        let (sound, kind) = (sound.to_owned(), first.kind);
+                        tokio::task::spawn_blocking(move || {
+                            if let Err(err) = sounds.play(&sound, volume) {
+                                tracing::warn!(?kind, %sound, %err, "could not play the notification sound");
+                            }
+                        });
+                    }
+                    for notification in shown {
                         tokio::task::spawn_blocking(move || show_notification(&notification));
                     }
                 });
@@ -1595,6 +1616,7 @@ impl Executor {
             }
             Cmd::LoadSettings => {
                 let (path, tx) = (self.config_path.clone(), self.tx.clone());
+                let sounds = self.sounds.clone();
                 tokio::task::spawn_blocking(move || {
                     let result = ConfigDoc::open(&path)
                         .map(|doc| settings::read(&doc))
@@ -1603,6 +1625,18 @@ impl Executor {
                         tracing::warn!(path = %path.display(), %err, "could not read the config for the settings");
                     }
                     let _ = tx.send(Msg::Settings(SettingsEvent::Loaded(result)));
+                    // After Loaded, which makes the screen they go on.
+                    let _ = tx.send(Msg::Settings(SettingsEvent::Sounds(sounds.user_names())));
+                });
+            }
+            Cmd::PlaySound { sound, volume } => {
+                let (sounds, tx) = (self.sounds.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let result = sounds.play(&sound, volume);
+                    if let Err(err) = &result {
+                        tracing::warn!(%sound, %err, "could not play a sound from the settings");
+                    }
+                    let _ = tx.send(Msg::Settings(SettingsEvent::Played(result)));
                 });
             }
             // Written here, not in a task, so the config the executor holds

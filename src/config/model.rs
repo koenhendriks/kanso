@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -38,6 +39,15 @@ pub struct NotificationsConfig {
     pub enabled: bool,
     /// Which kinds to show; leave one out to silence it.
     pub events: Vec<EventKind>,
+    /// Played with a notification: one of Kanso's sounds or the user's (in
+    /// `sounds/` beside this file) by name, a file, or `off`.
+    pub sound: String,
+    /// 0 to 100.
+    pub volume: u8,
+    /// A kind's own sound, in place of `sound`.
+    pub sounds: HashMap<EventKind, String>,
+    /// A kind's own volume, in place of `volume`.
+    pub volumes: HashMap<EventKind, u8>,
 }
 
 impl Default for NotificationsConfig {
@@ -45,6 +55,10 @@ impl Default for NotificationsConfig {
         Self {
             enabled: true,
             events: EventKind::ALL.to_vec(),
+            sound: crate::sound::DEFAULT.to_owned(),
+            volume: 100,
+            sounds: HashMap::new(),
+            volumes: HashMap::new(),
         }
     }
 }
@@ -52,6 +66,14 @@ impl Default for NotificationsConfig {
 impl NotificationsConfig {
     pub fn wants(&self, kind: EventKind) -> bool {
         self.enabled && self.events.contains(&kind)
+    }
+
+    /// The sound a notification of `kind` plays, and its volume.
+    pub fn sound(&self, kind: EventKind) -> (&str, u8) {
+        (
+            self.sounds.get(&kind).unwrap_or(&self.sound),
+            *self.volumes.get(&kind).unwrap_or(&self.volume),
+        )
     }
 }
 

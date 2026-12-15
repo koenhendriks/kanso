@@ -53,6 +53,15 @@ impl Paths {
 /// Completes to the longest common prefix of matching directories; a unique
 /// match gets a trailing slash. Hidden directories only match a leading dot.
 pub fn complete_dir(input: &str) -> Option<String> {
+    complete(input, true)
+}
+
+/// As `complete_dir`, with files too; a unique file gets no slash.
+pub fn complete_path(input: &str) -> Option<String> {
+    complete(input, false)
+}
+
+fn complete(input: &str, dirs_only: bool) -> Option<String> {
     let (head, tail) = match input.rfind('/') {
         Some(at) => input.split_at(at + 1),
         None if input == "~" => return Some("~/".into()),
@@ -66,17 +75,24 @@ pub fn complete_dir(input: &str) -> Option<String> {
     let mut matches: Vec<String> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|name| name.starts_with(tail) && (tail.starts_with('.') || !name.starts_with('.')))
+        .filter(|e| !dirs_only || e.path().is_dir())
+        .filter_map(|e| {
+            let dir = e.path().is_dir();
+            Some((e.file_name().into_string().ok()?, dir))
+        })
+        .filter(|(name, _)| {
+            name.starts_with(tail) && (tail.starts_with('.') || !name.starts_with('.'))
+        })
+        .map(|(name, dir)| if dir { format!("{name}/") } else { name })
         .collect();
     matches.sort();
-    let first = matches.first()?;
     if let [only] = matches.as_slice() {
-        return Some(format!("{head}{only}/"));
+        return Some(format!("{head}{only}"));
     }
-    let mut common = first.as_str();
-    for name in &matches[1..] {
+    // A shared prefix stops before a directory's slash.
+    let names: Vec<&str> = matches.iter().map(|m| m.trim_end_matches('/')).collect();
+    let mut common = *names.first()?;
+    for name in &names[1..] {
         while !name.starts_with(common) {
             let cut = common.char_indices().last().map_or(0, |(i, _)| i);
             common = &common[..cut];
@@ -140,6 +156,14 @@ mod tests {
             Some(format!("{root}.hidden/"))
         );
         assert_eq!(complete_dir(&format!("{root}zzz")), None);
+
+        // With files: a unique file gets no slash, the prefix stops short of
+        // the directories'.
+        assert_eq!(
+            complete_path(&format!("{root}kf")),
+            Some(format!("{root}kfile"))
+        );
+        assert_eq!(complete_path(&format!("{root}k")), Some(format!("{root}k")));
     }
 
     #[test]

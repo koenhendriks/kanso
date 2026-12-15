@@ -127,6 +127,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                         | SettingsFocus::AddRepo
                         | SettingsFocus::RemoveRepo
                         | SettingsFocus::Repo
+                        | SettingsFocus::Event
+                        | SettingsFocus::Sound
+                        | SettingsFocus::SoundFile
                         | SettingsFocus::Search
                 )
             ) {
@@ -6343,6 +6346,61 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_gets_its_own_sound_and_volume_tried_as_picked() {
+        use crate::config::settings::{Kind, index_of};
+        use crate::domain::notify::EventKind;
+
+        let mut state = settings_state();
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::Sounds(vec!["ding".into()])),
+        );
+        let played = |cmds: &[Cmd]| match cmds {
+            [Cmd::PlaySound { sound, volume }] => Some((sound.clone(), *volume)),
+            _ => None,
+        };
+
+        // The sound for all: moving through the list plays each.
+        go_to(&mut state, "Sound");
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Sound));
+        let cmds = update(&mut state, press(KeyCode::Down));
+        assert_eq!(played(&cmds), Some(("pling".into(), 100)));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(settings(&state).value(index_of(Kind::Sound)), Some("pling"));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
+
+        // A meeting: quieter, with the user's own sound.
+        go_to(&mut state, "Meeting soon");
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, press(KeyCode::Down));
+        update(&mut state, press(KeyCode::Down));
+        update(&mut state, press(KeyCode::Left));
+        update(&mut state, press(KeyCode::Left));
+        let meeting_volume = index_of(Kind::EventVolume(EventKind::Meeting));
+        assert_eq!(settings(&state).value(meeting_volume), Some("80"));
+        update(&mut state, press(KeyCode::Up));
+        update(&mut state, press(KeyCode::Enter));
+        // Options: as for all, off, Kanso's four, then the user's.
+        let cmds = update(&mut state, key('G'));
+        assert!(played(&cmds).is_none(), "the file row plays nothing");
+        let cmds = update(&mut state, press(KeyCode::Up));
+        assert_eq!(played(&cmds), Some(("ding".into(), 80)));
+        update(&mut state, press(KeyCode::Enter));
+        let meeting_sound = index_of(Kind::EventSound(EventKind::Meeting));
+        assert_eq!(settings(&state).value(meeting_sound), Some("ding"));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Event));
+        let cmds = update(&mut state, key('p'));
+        assert_eq!(played(&cmds), Some(("ding".into(), 80)));
+
+        // x goes back to the ones for all.
+        update(&mut state, key('x'));
+        assert_eq!(settings(&state).value(meeting_sound), None);
+        let cmds = update(&mut state, key('p'));
+        assert_eq!(played(&cmds), Some(("pling".into(), 80)));
+    }
+
+    #[test]
     fn settings_change_on_screen_and_save_together() {
         let mut state = settings_state();
         assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
@@ -6355,7 +6413,10 @@ mod tests {
             "checkout comes after worktree"
         );
 
+        // A notification opens its pane, where Enter turns it off and on.
         go_to(&mut state, "Pipeline passed");
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::Event));
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(
             settings(&state).value(field("Pipeline passed")),
@@ -6368,6 +6429,8 @@ mod tests {
                 .contains_key(&field("Pipeline passed")),
             "back to what the file says is no change"
         );
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Settings(SettingsFocus::List));
 
         go_to(&mut state, "Context size");
         update(&mut state, press(KeyCode::Enter));

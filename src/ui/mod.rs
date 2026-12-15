@@ -310,6 +310,45 @@ mod tests {
     }
 
     #[test]
+    fn a_notification_shows_its_own_sound_and_volume_and_the_sounds_to_pick() {
+        use crate::app::state::{EventField, Loadable, SettingsPane, SettingsRow, SoundPicker};
+        use crate::config::settings::{Kind, index_of};
+        use crate::domain::notify::EventKind;
+
+        let mut state = settings_state();
+        let Loadable::Ready(settings) = &mut state.settings else {
+            unreachable!()
+        };
+        settings.test = None;
+        settings.user_sounds = vec!["gong".into()];
+        settings.set(index_of(Kind::Volume), Some("70".into()));
+        settings.set(
+            index_of(Kind::EventSound(EventKind::Meeting)),
+            Some("gong".into()),
+        );
+        settings.cursor = SettingsRow::Field(index_of(Kind::Event(EventKind::Meeting)));
+        settings.pane = SettingsPane::Event {
+            kind: EventKind::Meeting,
+            field: EventField::Sound,
+        };
+        assert_snapshot!("settings_event_pane", render(&state, 110, 18));
+
+        let Loadable::Ready(settings) = &mut state.settings else {
+            unreachable!()
+        };
+        settings.pane = SettingsPane::Sound(Box::new(SoundPicker {
+            field: index_of(Kind::EventSound(EventKind::Meeting)),
+            options: ["", "off", "default", "pling", "reverb", "wooiewoo", "gong"]
+                .map(String::from)
+                .to_vec(),
+            cursor: 6,
+            path: Default::default(),
+            error: None,
+        }));
+        assert_snapshot!("settings_sound_picker", render(&state, 110, 18));
+    }
+
+    #[test]
     fn settings_list_the_prompt_files_last() {
         use crate::app::state::{Loadable, SettingsRow};
         let mut state = settings_state();

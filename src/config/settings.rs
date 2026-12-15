@@ -18,6 +18,23 @@ pub enum Kind {
     Secret,
     /// Whether this kind is in `[notifications] events`.
     Event(EventKind),
+    /// A notification sound: one of Kanso's or the user's by name, a file,
+    /// or `off`; picked from a list.
+    Sound,
+    /// 0 to 100.
+    Volume,
+    /// A kind's own sound and volume, in `[notifications.sounds]` and
+    /// `[notifications.volumes]`; changed beside the kind's row, so they
+    /// have none of their own.
+    EventSound(EventKind),
+    EventVolume(EventKind),
+}
+
+impl Kind {
+    /// Whether the field has a row in the settings list.
+    pub fn listed(self) -> bool {
+        !matches!(self, Self::EventSound(_) | Self::EventVolume(_))
+    }
 }
 
 /// When a change takes effect: what is read per use applies right away,
@@ -76,7 +93,42 @@ const fn event(kind: EventKind, label: &'static str, help: &'static str) -> Fiel
 
 use Applies::{Now, Restart};
 
-pub const FIELDS: &[Field] = &[
+/// Every field: the listed ones, then each notification kind's sound and
+/// volume.
+pub static FIELDS: std::sync::LazyLock<Vec<Field>> = std::sync::LazyLock::new(|| {
+    let mut fields = LISTED.to_vec();
+    for kind in EventKind::ALL {
+        fields.push(field(
+            "Notifications",
+            ("notifications.sounds", event_name(kind)),
+            "Sound",
+            Kind::EventSound(kind),
+            "",
+            "This notification's own sound; unset plays the one for all",
+            Now,
+        ));
+        fields.push(field(
+            "Notifications",
+            ("notifications.volumes", event_name(kind)),
+            "Volume",
+            Kind::EventVolume(kind),
+            "",
+            "This notification's own volume, 0 to 100; unset uses the one for all",
+            Now,
+        ));
+    }
+    fields
+});
+
+/// The index in `FIELDS` of the field of `kind`.
+pub fn index_of(kind: Kind) -> usize {
+    FIELDS
+        .iter()
+        .position(|field| field.kind == kind)
+        .expect("every kind used has a field")
+}
+
+const LISTED: &[Field] = &[
     field(
         "Jira",
         ("jira", "host"),
@@ -300,6 +352,24 @@ pub const FIELDS: &[Field] = &[
         Kind::Toggle,
         "true",
         "Desktop notifications about your work",
+        Now,
+    ),
+    field(
+        "Notifications",
+        ("notifications", "sound"),
+        "Sound",
+        Kind::Sound,
+        "default",
+        "Played with each notification: one of Kanso's, one of yours in sounds/ beside the config, a file, or off",
+        Now,
+    ),
+    field(
+        "Notifications",
+        ("notifications", "volume"),
+        "Volume",
+        Kind::Volume,
+        "100",
+        "0 to 100, for each notification without its own (⏎ on a notification sets that)",
         Now,
     ),
     event(
@@ -623,6 +693,21 @@ pub fn apply(doc: &mut ConfigDoc, changes: &[(usize, Option<String>)]) -> Result
                 doc.set_int(table, key, number);
             }
             Kind::Toggle => doc.set_bool(table, key, text == "true"),
+            Kind::Sound | Kind::EventSound(_) => {
+                if text.is_empty() {
+                    return Err(format!("{}: a sound's name, a file, or off", field.label));
+                }
+                doc.set_str(table, key, text);
+            }
+            Kind::Volume | Kind::EventVolume(_) => {
+                let volume = text
+                    .trim_end_matches('%')
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|v| *v <= 100)
+                    .ok_or_else(|| format!("{}: 0 to 100, not {text:?}", field.label))?;
+                doc.set_int(table, key, i64::from(volume));
+            }
             Kind::Choice(options) => {
                 if !options.contains(&text) {
                     return Err(format!("{}: one of {}", field.label, options.join(", ")));
@@ -713,7 +798,7 @@ fn parse_secret(text: &str) -> SecretSource {
     }
 }
 
-fn event_name(kind: EventKind) -> &'static str {
+pub const fn event_name(kind: EventKind) -> &'static str {
     match kind {
         EventKind::PipelineFailed => "pipeline_failed",
         EventKind::PipelinePassed => "pipeline_passed",
@@ -853,6 +938,49 @@ jira_interval_secs = 120
         );
         assert!(text.contains(r#"token = { keyring = "jira-token" }"#));
         assert!(text.contains(r#"strategy = "checkout""#));
+    }
+
+    #[test]
+    fn a_notifications_own_sound_and_volume_go_in_tables_of_their_own() {
+        let (_dir, mut doc) = doc();
+        let meeting_sound = index_of(Kind::EventSound(EventKind::Meeting));
+        let meeting_volume = index_of(Kind::EventVolume(EventKind::Meeting));
+        let config = apply(
+            &mut doc,
+            &[
+                (index_of(Kind::Sound), Some("reverb".into())),
+                (index_of(Kind::Volume), Some("70".into())),
+                (meeting_sound, Some("~/Music/gong.ogg".into())),
+                (meeting_volume, Some("100".into())),
+            ],
+        )
+        .unwrap();
+        let notifications = &config.notifications;
+        assert_eq!(
+            notifications.sound(EventKind::Meeting),
+            ("~/Music/gong.ogg", 100)
+        );
+        assert_eq!(notifications.sound(EventKind::Conflicts), ("reverb", 70));
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(doc.path()).unwrap();
+        assert!(
+            text.contains("[notifications.sounds]\nmeeting = \"~/Music/gong.ogg\""),
+            "{text}"
+        );
+        let values = read(&doc);
+        assert_eq!(values[meeting_volume].as_deref(), Some("100"));
+
+        assert!(
+            apply(&mut doc, &[(meeting_volume, Some("120".into()))])
+                .unwrap_err()
+                .contains("0 to 100")
+        );
+        // Back to the ones for all: the tables go with their last key.
+        apply(&mut doc, &[(meeting_sound, None), (meeting_volume, None)]).unwrap();
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(doc.path()).unwrap();
+        assert!(!text.contains("[notifications.sounds]"), "{text}");
+        assert!(!text.contains("[notifications.volumes]"), "{text}");
     }
 
     #[test]

@@ -274,6 +274,23 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("x", "clear"),
             ("esc", "back"),
         ],
+        Focus::Settings(SettingsFocus::Event) => &[
+            ("j/k", "move"),
+            ("⏎", "change"),
+            ("←/→", "volume"),
+            ("p", "play"),
+            ("x", "as for all"),
+            ("esc", "back"),
+        ],
+        Focus::Settings(SettingsFocus::Sound) => {
+            &[("j/k", "choose and play"), ("⏎", "pick"), ("esc", "back")]
+        }
+        Focus::Settings(SettingsFocus::SoundFile) => &[
+            ("tab", "complete"),
+            ("⏎", "pick"),
+            ("↑", "sounds"),
+            ("esc", "back"),
+        ],
         Focus::Slack(SlackFocus::List) => &[
             ("j/k", "move"),
             ("/", "filter"),
@@ -434,6 +451,9 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
             | SettingsFocus::AddRepo
             | SettingsFocus::RemoveRepo
             | SettingsFocus::Repo
+            | SettingsFocus::Event
+            | SettingsFocus::Sound
+            | SettingsFocus::SoundFile
             | SettingsFocus::Search,
         )
         | Focus::Slack(SlackFocus::Writing)

@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: "render(&state, 110, 18)"
+---
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Slack   6 Outlook   7 Settings            Me "
+"──────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+" │   Pipeline passed        on                                │ ╭ Sound for Meeting soon ────────────────────╮"
+" │   Approved               on                                │ │                                            │"
+" │   New thread             on                                │ │   as for all  default                      │"
+" │   Review asked           on                                │ │   off         no sound                     │"
+" │   Assigned to you        on                                │ │   default     Kanso's                      │"
+" │   Moved by someone       on                                │ │   pling       Kanso's                      │"
+" │   Claude is done         on                                │ │   reverb      Kanso's                      │"
+" │   Reply wanted           on                                │ │   wooiewoo    Kanso's                      │"
+" │   Conflicts              on                                │ │ ▸ gong        yours                        │"
+" │   Ready to merge         on                                │ │   A file  ~/Music/ding.ogg                 │"
+" │   Draft is green         on                                │ │                                            │"
+" │   Team review            on                                │ │ Your own: audio files in sounds/ beside    │"
+" │   No merge request       on                                │ │ config.toml, listed by name.               │"
+" │ ▸ Meeting soon           on  ♪ gong                        │ │                                            │"
+" ╰────────────────────────────────────────────────────────────╯ ╰────────────────────────────────────────────╯"
+" j/k choose and play  ⏎ pick  esc back                                                    synced 14 Nov 22:13 "

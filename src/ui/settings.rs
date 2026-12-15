@@ -5,10 +5,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, input, sections, theme};
-use crate::app::state::{Loadable, SettingsPane, SettingsRow, SettingsView, State};
+use crate::app::settings::{own_sound, own_volume, sound_for_all, volume_for_all};
+use crate::app::state::{
+    EventField, Loadable, SettingsPane, SettingsRow, SettingsView, SoundPicker, State,
+};
 use crate::claude::prompt::PromptKind;
-use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind, RepoField};
+use crate::config::settings::{Applies, FIELDS, HIDDEN, Kind, RepoField, index_of};
 use crate::doctor::{Check, Verdict};
+use crate::domain::notify::EventKind;
 
 /// Width of the label column, cursor marker included.
 const LABEL: usize = 26;
@@ -58,6 +62,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
     match (&settings.pane, settings.cursor) {
         (SettingsPane::Boards { boards, cursor }, _) => {
             render_boards(frame, side, boards, *cursor, state.spinner);
+        }
+        (SettingsPane::Sound(picker), _) => render_sounds(frame, side, settings, picker),
+        (pane, SettingsRow::Field(index)) if matches!(FIELDS[index].kind, Kind::Event(_)) => {
+            if let Kind::Event(kind) = FIELDS[index].kind {
+                render_event(frame, side, settings, kind, pane);
+            }
         }
         (_, SettingsRow::Ignored) => render_ignored(frame, side, state, &settings.pane),
         (pane, SettingsRow::Repo(index)) => render_repo(frame, side, state, index, pane),
@@ -192,8 +202,29 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, state: &S
 fn value(settings: &SettingsView, index: usize) -> Vec<Span<'static>> {
     let field = &FIELDS[index];
     let text = settings.value(index);
+    if let Kind::Event(kind) = field.kind {
+        let mut spans = vec![match text {
+            Some("off") => Span::styled("off", theme::muted()),
+            Some(text) => Span::raw(text.to_owned()),
+            None => Span::styled("on", theme::muted()),
+        }];
+        // Its own sound or volume, when it has them.
+        let own = [
+            own_sound(settings, kind).map(str::to_owned),
+            own_volume(settings, kind).map(|v| format!("{v}%")),
+        ];
+        let own: Vec<String> = own.into_iter().flatten().collect();
+        if !own.is_empty() {
+            spans.push(Span::styled(
+                format!("  ♪ {}", own.join(" ")),
+                theme::muted(),
+            ));
+        }
+        return spans;
+    }
     let shown = match (field.kind, text) {
         (Kind::Toggle, Some(text)) => if text == "true" { "on" } else { "off" }.to_owned(),
+        (Kind::Volume, Some(text)) => format!("{}%", text.trim_end_matches('%')),
         (Kind::Secret, Some(text))
             if !["env:", "cmd:", "keyring:"]
                 .iter()
@@ -205,12 +236,13 @@ fn value(settings: &SettingsView, index: usize) -> Vec<Span<'static>> {
         (_, Some(text)) => text.to_owned(),
         (_, None) => {
             let default = match (field.kind, field.default) {
-                (Kind::Toggle, "true") => "on",
-                (Kind::Toggle, _) => "off",
-                (_, "") => "not set",
-                (_, default) => default,
+                (Kind::Toggle, "true") => "on".to_owned(),
+                (Kind::Toggle, _) => "off".to_owned(),
+                (Kind::Volume, default) => format!("{default}%"),
+                (_, "") => "not set".to_owned(),
+                (_, default) => default.to_owned(),
             };
-            return vec![Span::styled(default.to_owned(), theme::muted())];
+            return vec![Span::styled(default, theme::muted())];
         }
     };
     let style = match (field.kind, shown.as_str()) {
@@ -270,6 +302,150 @@ fn side_block(frame: &mut Frame, area: Rect, title: &str, focused: bool) -> Rect
     let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 1));
     frame.render_widget(block, area);
     inner
+}
+
+/// One notification: whether it shows, and its sound and volume, its own or
+/// the ones for all; with a cursor once `⏎` moved into them.
+fn render_event(
+    frame: &mut Frame,
+    area: Rect,
+    settings: &SettingsView,
+    kind: EventKind,
+    pane: &SettingsPane,
+) {
+    let field = &FIELDS[index_of(Kind::Event(kind))];
+    let selected = match pane {
+        SettingsPane::Event { kind: open, field } if *open == kind => Some(*field),
+        _ => None,
+    };
+    let inner = side_block(frame, area, field.label, selected.is_some());
+    let shows = settings.value(index_of(Kind::Event(kind))).unwrap_or("on") == "on";
+    let own_or = |own: Option<String>, all: String| match own {
+        Some(own) => Span::raw(own),
+        None => Span::styled(format!("as for all ({all})"), theme::muted()),
+    };
+    let rows = [
+        (
+            EventField::Show,
+            "Show",
+            if shows {
+                Span::raw("on")
+            } else {
+                Span::styled("off", theme::muted())
+            },
+        ),
+        (
+            EventField::Sound,
+            "Sound",
+            own_or(
+                own_sound(settings, kind).map(str::to_owned),
+                sound_for_all(settings),
+            ),
+        ),
+        (
+            EventField::Volume,
+            "Volume",
+            own_or(
+                own_volume(settings, kind).map(|v| format!("{v}%")),
+                format!("{}%", volume_for_all(settings)),
+            ),
+        ),
+    ];
+    let mut lines = vec![Line::raw(field.help), Line::default()];
+    for (row, label, value) in rows {
+        let on = selected == Some(row);
+        let (marker, style) = if on {
+            ("▸ ", theme::bold().fg(theme::accent()))
+        } else {
+            ("  ", theme::muted())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker, theme::bold().fg(theme::accent())),
+            Span::styled(format!("{label:<8}"), style),
+            value,
+        ]));
+    }
+    lines.push(Line::default());
+    let enter = if super::glyphs::ascii() {
+        "enter"
+    } else {
+        "⏎"
+    };
+    lines.push(Line::styled(
+        match selected {
+            None => format!("{enter} changes these."),
+            Some(EventField::Show) => format!("{enter} turns it on or off."),
+            Some(EventField::Sound) => {
+                format!("{enter} picks its sound, x uses the one for all, p plays it.")
+            }
+            Some(EventField::Volume) => {
+                "←/→ change it by 10, x uses the one for all, p plays it.".to_owned()
+            }
+        },
+        theme::muted(),
+    ));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+/// The sounds to pick from, the one under the cursor played; the last row
+/// takes the path of a file.
+fn render_sounds(frame: &mut Frame, area: Rect, settings: &SettingsView, picker: &SoundPicker) {
+    const FILE: &str = "A file  ";
+    let title = match FIELDS[picker.field].kind {
+        Kind::EventSound(kind) => {
+            format!("Sound for {}", FIELDS[index_of(Kind::Event(kind))].label)
+        }
+        _ => "Sound for every notification".to_owned(),
+    };
+    let inner = side_block(frame, area, &title, true);
+    let mut lines = Vec::new();
+    let marked = |on: bool| {
+        if on {
+            ("▸ ", theme::bold().fg(theme::accent()))
+        } else {
+            ("  ", Style::new())
+        }
+    };
+    for (i, option) in picker.options.iter().enumerate() {
+        let (marker, style) = marked(i == picker.cursor);
+        let (name, whose) = match option.as_str() {
+            "" => ("as for all".to_owned(), sound_for_all(settings)),
+            crate::sound::OFF => ("off".to_owned(), "no sound".to_owned()),
+            name if settings.user_sounds.iter().any(|s| s == name) => {
+                (name.to_owned(), "yours".to_owned())
+            }
+            name => (name.to_owned(), "Kanso's".to_owned()),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker, theme::bold().fg(theme::accent())),
+            Span::styled(format!("{name:<12}"), style),
+            Span::styled(whose, theme::muted()),
+        ]));
+    }
+    let typing = picker.cursor == picker.options.len();
+    let file_row = lines.len() as u16;
+    let (marker, style) = marked(typing);
+    lines.push(Line::from(vec![
+        Span::styled(marker, theme::bold().fg(theme::accent())),
+        Span::styled(FILE, style),
+    ]));
+    if let Some(error) = &picker.error {
+        lines.push(Line::styled(
+            format!("  ⚠ {error}"),
+            Style::new().fg(theme::error()),
+        ));
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled(
+        "Your own: audio files in sounds/ beside config.toml, listed by name.",
+        theme::muted(),
+    ));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    let x = (2 + FILE.len()) as u16;
+    if file_row < inner.height && x + 1 < inner.width {
+        let at = Rect::new(inner.x + x, inner.y + file_row, inner.width - x, 1);
+        input::render(frame, at, &picker.path.0, typing, false, "~/Music/ding.ogg");
+    }
 }
 
 /// Width of the repo panel's label column.

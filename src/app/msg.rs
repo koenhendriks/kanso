@@ -327,6 +327,10 @@ pub enum SettingsEvent {
         kind: crate::claude::prompt::PromptKind,
         result: Result<(), String>,
     },
+    /// The user's own notification sounds, by name.
+    Sounds(Vec<String>),
+    /// A sound played from the settings, or why it was not.
+    Played(Result<(), String>),
 }
 
 #[derive(Debug)]

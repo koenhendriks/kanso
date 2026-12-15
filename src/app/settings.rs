@@ -8,13 +8,16 @@ use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SettingsEvent;
 use super::state::{
-    Loadable, MatchValue, Notice, SettingsPane, SettingsRow, SettingsView, State, TextField, View,
+    EventField, Loadable, MatchValue, Notice, SettingsPane, SettingsRow, SettingsView, SoundPicker,
+    State, TextField, View,
 };
 use super::textarea::TextArea;
-use crate::config::settings::{FIELDS, HIDDEN, Kind, RepoField};
+use crate::config::settings::{FIELDS, HIDDEN, Kind, RepoField, index_of};
 use crate::config::{RepoConfig, RepoMatch, expand_tilde};
 use crate::domain::ignored::Target;
-use crate::paths::{check_repo_dir, complete_dir, repo_name};
+use crate::domain::notify::EventKind;
+use crate::paths::{check_repo_dir, complete_dir, complete_path, repo_name};
+use crate::sound;
 
 /// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
 const PAGE: usize = 10;
@@ -157,10 +160,15 @@ fn change(settings: &mut SettingsView, index: usize) -> Vec<Cmd> {
             let flipped = if current == "true" { "false" } else { "true" };
             settings.set(index, Some(flipped.to_owned()));
         }
-        Kind::Event(_) => {
-            let flipped = if current == "on" { "off" } else { "on" };
-            settings.set(index, Some(flipped.to_owned()));
+        Kind::Event(kind) => {
+            settings.pane = SettingsPane::Event {
+                kind,
+                field: EventField::Show,
+            };
         }
+        Kind::Sound => return open_sounds(settings, index),
+        // Changed in their notification's pane, having no row of their own.
+        Kind::EventSound(_) | Kind::EventVolume(_) => {}
         Kind::Choice(options) => {
             let next = options
                 .iter()
@@ -175,7 +183,7 @@ fn change(settings: &mut SettingsView, index: usize) -> Vec<Cmd> {
             };
             return vec![Cmd::FetchBoards(settings.change_list())];
         }
-        Kind::Text | Kind::Number | Kind::List | Kind::Secret => {
+        Kind::Text | Kind::Number | Kind::List | Kind::Secret | Kind::Volume => {
             // A token in the file is not shown, so it is typed anew.
             let text = settings
                 .value(index)
@@ -186,6 +194,245 @@ fn change(settings: &mut SettingsView, index: usize) -> Vec<Cmd> {
         }
     }
     vec![]
+}
+
+/// The sound every notification plays without one of its own.
+pub fn sound_for_all(settings: &SettingsView) -> String {
+    settings
+        .value(index_of(Kind::Sound))
+        .filter(|s| !s.is_empty())
+        .unwrap_or(sound::DEFAULT)
+        .to_owned()
+}
+
+pub fn volume_for_all(settings: &SettingsView) -> u8 {
+    settings
+        .value(index_of(Kind::Volume))
+        .and_then(|v| v.trim_end_matches('%').parse().ok())
+        .unwrap_or(100)
+}
+
+/// A notification's own sound or volume, when it has one.
+pub fn own_sound(settings: &SettingsView, kind: EventKind) -> Option<&str> {
+    settings
+        .value(index_of(Kind::EventSound(kind)))
+        .filter(|s| !s.is_empty())
+}
+
+pub fn own_volume(settings: &SettingsView, kind: EventKind) -> Option<u8> {
+    settings
+        .value(index_of(Kind::EventVolume(kind)))
+        .and_then(|v| v.parse().ok())
+}
+
+/// The sound a notification of `kind` plays as the settings stand, and at
+/// what volume.
+pub fn sound_of(settings: &SettingsView, kind: EventKind) -> (String, u8) {
+    (
+        own_sound(settings, kind).map_or_else(|| sound_for_all(settings), str::to_owned),
+        own_volume(settings, kind).unwrap_or_else(|| volume_for_all(settings)),
+    )
+}
+
+/// The list of sounds for field `index`: "the one for all" first for a
+/// notification's own, then off, Kanso's, the user's, and a row to type a
+/// file in, where the cursor starts when the value is a file.
+fn open_sounds(settings: &mut SettingsView, index: usize) -> Vec<Cmd> {
+    let own = matches!(FIELDS[index].kind, Kind::EventSound(_));
+    let mut options: Vec<String> = Vec::new();
+    if own {
+        options.push(String::new());
+    }
+    options.push(sound::OFF.to_owned());
+    for name in sound::BUNDLED
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .chain(settings.user_sounds.iter().cloned())
+    {
+        if !options.contains(&name) {
+            options.push(name);
+        }
+    }
+    let current = settings.value(index).map(str::to_owned).unwrap_or_else(|| {
+        if own {
+            String::new()
+        } else {
+            sound::DEFAULT.to_owned()
+        }
+    });
+    let (cursor, path) = match options.iter().position(|o| *o == current) {
+        Some(at) => (at, String::new()),
+        None => (options.len(), current),
+    };
+    settings.pane = SettingsPane::Sound(Box::new(SoundPicker {
+        field: index,
+        options,
+        cursor,
+        path: TextField(tui_input::Input::new(path)),
+        error: None,
+    }));
+    vec![]
+}
+
+/// Where picking a sound returns to: its notification's pane, or the list.
+fn back_from_sounds(field: usize) -> SettingsPane {
+    match FIELDS[field].kind {
+        Kind::EventSound(kind) => SettingsPane::Event {
+            kind,
+            field: EventField::Sound,
+        },
+        _ => SettingsPane::List,
+    }
+}
+
+/// Plays `value` as field `field` would: "the one for all" is that sound,
+/// at the volume the field's notification has.
+fn play(settings: &SettingsView, field: usize, value: &str) -> Cmd {
+    let (sound, volume) = match FIELDS[field].kind {
+        Kind::EventSound(kind) => {
+            let volume = sound_of(settings, kind).1;
+            match value {
+                "" => (sound_for_all(settings), volume),
+                value => (value.to_owned(), volume),
+            }
+        }
+        _ => (value.to_owned(), volume_for_all(settings)),
+    };
+    Cmd::PlaySound { sound, volume }
+}
+
+/// Keys of a notification's pane: `j`/`k` move, `⏎` flips whether it shows
+/// or picks its sound, `←`/`→` change its volume, `x` goes back to the one
+/// for all, `p` plays it.
+fn event_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let SettingsPane::Event { kind, field } = &mut settings.pane else {
+        return vec![];
+    };
+    let (kind, at) = (
+        *kind,
+        EventField::ALL.iter().position(|f| f == field).unwrap_or(0),
+    );
+    let last = EventField::ALL.len() - 1;
+    let show = index_of(Kind::Event(kind));
+    let volume_field = index_of(Kind::EventVolume(kind));
+    match (key.code, *field) {
+        (KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab, _) => {
+            *field = EventField::ALL[(at + 1).min(last)];
+        }
+        (KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab, _) => {
+            *field = EventField::ALL[at.saturating_sub(1)];
+        }
+        (KeyCode::Enter | KeyCode::Char(' '), EventField::Show) => {
+            let on = settings.value(show).unwrap_or("on") == "on";
+            settings.set(show, Some(if on { "off" } else { "on" }.to_owned()));
+        }
+        (KeyCode::Enter | KeyCode::Char(' '), EventField::Sound) => {
+            return open_sounds(settings, index_of(Kind::EventSound(kind)));
+        }
+        (
+            KeyCode::Left | KeyCode::Right | KeyCode::Char('h' | 'l' | '-' | '+'),
+            EventField::Volume,
+        ) => {
+            let louder = matches!(key.code, KeyCode::Right | KeyCode::Char('l' | '+'));
+            let now = sound_of(settings, kind).1;
+            // In tens, from wherever it is.
+            let next = if louder {
+                (now / 10 * 10 + 10).min(100)
+            } else {
+                now.saturating_sub(1) / 10 * 10
+            };
+            settings.set(volume_field, Some(next.to_string()));
+        }
+        (KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace, field) => {
+            let index = match field {
+                EventField::Show => show,
+                EventField::Sound => index_of(Kind::EventSound(kind)),
+                EventField::Volume => volume_field,
+            };
+            settings.set(index, None);
+        }
+        (KeyCode::Char('p'), _) => {
+            let (sound, volume) = sound_of(settings, kind);
+            return vec![Cmd::PlaySound { sound, volume }];
+        }
+        _ => {}
+    }
+    vec![]
+}
+
+/// Keys of the sound list: moving plays the sound under the cursor, `⏎`
+/// picks it. On the last row a file's path is typed, `tab` completing it.
+fn sound_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Loadable::Ready(settings) = &mut state.settings else {
+        return vec![];
+    };
+    let SettingsPane::Sound(picker) = &mut settings.pane else {
+        return vec![];
+    };
+    let count = picker.options.len();
+    let typing = picker.cursor == count;
+    let field = picker.field;
+    let moved =
+        |picker: &SoundPicker, settings: &SettingsView| match picker.options.get(picker.cursor) {
+            Some(value) => vec![play(settings, field, value)],
+            None => vec![],
+        };
+    match key.code {
+        KeyCode::Down | KeyCode::Tab if !typing => {
+            picker.cursor += 1;
+        }
+        KeyCode::Char('j') if !typing => picker.cursor += 1,
+        KeyCode::Up | KeyCode::BackTab => {
+            picker.cursor = picker.cursor.saturating_sub(1);
+        }
+        KeyCode::Char('k') if !typing => picker.cursor = picker.cursor.saturating_sub(1),
+        KeyCode::Char('g') | KeyCode::Home if !typing => picker.cursor = 0,
+        KeyCode::Char('G') | KeyCode::End if !typing => picker.cursor = count,
+        KeyCode::Char('p') if !typing => {}
+        KeyCode::Tab => {
+            if let Some(completed) = complete_path(picker.path.0.value()) {
+                picker.path.0 = tui_input::Input::new(completed);
+                picker.error = None;
+            }
+            return vec![];
+        }
+        KeyCode::Enter if typing => {
+            let typed = picker.path.0.value().trim().to_owned();
+            if !expand_tilde(&typed).is_file() || typed.is_empty() {
+                picker.error = Some(if typed.is_empty() {
+                    "Type the path of a sound file".to_owned()
+                } else {
+                    format!("{typed} is not a file")
+                });
+                return vec![];
+            }
+            settings.set(field, Some(typed));
+            settings.pane = back_from_sounds(field);
+            return vec![];
+        }
+        KeyCode::Enter => {
+            let value = picker.options[picker.cursor].clone();
+            settings.set(field, (!value.is_empty()).then_some(value));
+            settings.pane = back_from_sounds(field);
+            return vec![];
+        }
+        _ if typing => {
+            if let Some(request) = crate::ui::input::request(key) {
+                picker.path.0.handle(request);
+                picker.error = None;
+            }
+            return vec![];
+        }
+        _ => return vec![],
+    }
+    picker.cursor = picker.cursor.min(count);
+    let SettingsPane::Sound(picker) = &settings.pane else {
+        return vec![];
+    };
+    moved(picker, settings)
 }
 
 /// Keys while typing a value or picking a board.
@@ -199,11 +446,14 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         settings.pane = match std::mem::take(&mut settings.pane) {
             // Typing a repo's field goes back to its other fields.
             SettingsPane::RepoEdit { name, field, .. } => SettingsPane::Repo { name, field },
+            SettingsPane::Sound(picker) => back_from_sounds(picker.field),
             _ => SettingsPane::List,
         };
         return vec![];
     }
     match &settings.pane {
+        SettingsPane::Event { .. } => return event_key(state, key),
+        SettingsPane::Sound(_) => return sound_key(state, key),
         SettingsPane::Ignored { .. } => return ignored_key(state, key),
         SettingsPane::AddRepo { .. } => return add_repo_key(state, key),
         SettingsPane::RemoveRepo { .. } => return remove_repo_key(state, key),
@@ -794,6 +1044,11 @@ pub fn paste(state: &mut State, text: &str) {
                 crate::ui::input::paste(&mut input.0, text);
                 *pick = None;
             }
+            SettingsPane::Sound(picker) if picker.cursor == picker.options.len() => {
+                crate::ui::input::paste(&mut picker.path.0, text);
+                picker.error = None;
+            }
+            SettingsPane::Sound(_) | SettingsPane::Event { .. } => {}
             SettingsPane::List
             | SettingsPane::Boards { .. }
             | SettingsPane::RemoveRepo { .. }
@@ -834,6 +1089,12 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
                 Err(error) => state.notice = Some(Notice::error(format!("Not saved: {error}"))),
             }
         }
+        SettingsEvent::Sounds(names) => match &mut state.settings {
+            Loadable::Ready(settings) => settings.user_sounds = names,
+            _ => tracing::debug!("sounds listed without a settings screen"),
+        },
+        SettingsEvent::Played(Ok(())) => {}
+        SettingsEvent::Played(Err(error)) => state.notice = Some(Notice::error(error)),
         SettingsEvent::Tested(result) => match &mut state.settings {
             Loadable::Ready(settings) => {
                 settings.test = Some(match result {
