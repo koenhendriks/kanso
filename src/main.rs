@@ -18,6 +18,7 @@ mod sound;
 mod store;
 mod sync;
 mod term;
+mod tray;
 mod ui;
 
 use clap::Parser;
@@ -111,7 +112,12 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             let config = config::load(&paths.config)?;
-            app::run(config, &paths).await
+            if app::run(config, &paths).await? == app::Exit::Restart {
+                tracing::info!("restarting");
+                drop(_log_guard);
+                return Err(singleton::restart()).wrap_err("restarting Kanso");
+            }
+            Ok(())
         }
     }
 }

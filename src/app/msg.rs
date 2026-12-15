@@ -20,6 +20,8 @@ pub enum Msg {
     Paste(String),
     Tick,
     Quit,
+    /// Quit, then start again in the same place (`singleton::restart`).
+    Restart,
     Sync(SyncEvent),
     Gitlab(GitlabEvent),
     Slack(SlackEvent),

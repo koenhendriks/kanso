@@ -53,7 +53,14 @@ const SLACK_TICK: Duration = Duration::from_secs(5);
 const PROCESS_SCAN_EVERY: u64 = 3;
 const THEME_POLL: Duration = Duration::from_secs(2);
 
-pub async fn run(config: Config, paths: &Paths) -> Result<()> {
+/// How `run` ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    Quit,
+    Restart,
+}
+
+pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
     let config = Arc::new(config);
     let token = config.jira.token.resolve().wrap_err("jira.token")?;
     let client = JiraClient::new(&config.jira.host, &config.jira.email, token)?;
@@ -199,6 +206,11 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         spawn_outlook_tick(tx.clone(), config.sync.outlook_interval_secs);
     }
     spawn_signal_handler(tx.clone())?;
+    // Only the Kanso in its own session: one icon, for the one that a
+    // terminal can be brought to.
+    if config.ui.tray && crate::singleton::inside() {
+        crate::tray::spawn(tx.clone()).await;
+    }
     // Kanso's own tmux server runs the Claude sessions, in tmux or not.
     spawn_tmux_poll(
         tx.clone(),
@@ -313,7 +325,13 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
     }
     jira_sync.abort();
     tui::shutdown(terminal);
-    result
+    result.map(|()| {
+        if state.restart {
+            Exit::Restart
+        } else {
+            Exit::Quit
+        }
+    })
 }
 
 /// How long the cached Slack directory is used before it is fetched again.

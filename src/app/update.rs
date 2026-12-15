@@ -294,6 +294,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.quit = true;
             vec![]
         }
+        Msg::Restart => {
+            state.quit = true;
+            state.restart = true;
+            vec![]
+        }
         Msg::Sync(event) => {
             state.dirty = true;
             sync(state, event)

@@ -102,7 +102,7 @@ pub fn enter(config_file: &Path, take: bool) -> std::io::Result<()> {
         eprintln!("Kanso is open in another window; focused it (kanso --take shows it here).");
         std::process::exit(0);
     }
-    let program = std::env::current_exe()?;
+    let program = program()?;
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let outer = std::env::var("TMUX").unwrap_or_default();
     let error = tmux()
@@ -151,6 +151,83 @@ pub fn detach() {
     if let Err(err) = result {
         tracing::warn!(%err, "could not leave Kanso's tmux session");
     }
+}
+
+/// This program's file. After `cargo install` or an upgrade replaced it,
+/// Linux names the running one `<path> (deleted)`; the new file is at the
+/// path, which is what a restart wants.
+pub fn program() -> std::io::Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(
+        match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(path) => path.into(),
+            None => exe,
+        },
+    )
+}
+
+/// Whether a terminal shows Kanso's session.
+pub fn shown() -> bool {
+    tmux()
+        .args(["list-clients", "-t", SESSION])
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+}
+
+/// Brings Kanso to the front: the window that shows it, else a new
+/// terminal running `kanso`, which attaches to the running one.
+pub fn show() {
+    if focus_shown() {
+        return;
+    }
+    let Ok(program) = program() else {
+        tracing::warn!("could not find Kanso's own program to open it");
+        return;
+    };
+    // Omarchy and most desktops name the user's terminal through
+    // xdg-terminal-exec; $TERMINAL is the older convention.
+    let terminal = std::env::var("TERMINAL").ok();
+    let mut tries = vec![Command::new("xdg-terminal-exec")];
+    if let Some(terminal) = terminal.filter(|t| !t.is_empty()) {
+        let mut command = Command::new(terminal);
+        command.arg("-e");
+        tries.push(command);
+    }
+    for mut command in tries {
+        command
+            .arg(&program)
+            // The new terminal is not inside Kanso's session, whatever this
+            // process inherited.
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        match command.spawn() {
+            Ok(_) => {
+                tracing::info!(terminal = ?command.get_program(), "opened Kanso in a terminal");
+                return;
+            }
+            Err(err) => {
+                tracing::debug!(terminal = ?command.get_program(), %err, "could not open a terminal");
+            }
+        }
+    }
+    tracing::warn!("no terminal to open Kanso in: set TERMINAL or install xdg-terminal-exec");
+}
+
+/// Runs Kanso again in this process, with the same arguments: in its tmux
+/// session the terminal that shows it stays. Returns only on failure.
+pub fn restart() -> std::io::Error {
+    let program = match program() {
+        Ok(program) => program,
+        Err(err) => return err,
+    };
+    Command::new(program)
+        .args(std::env::args_os().skip(1))
+        .exec()
 }
 
 /// Focuses the Hyprland window whose terminal shows Kanso's session, when

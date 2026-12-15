@@ -123,6 +123,9 @@ ascii = false
 # Claude sessions Kanso did not start, in the Claude view: folded under their
 # title (Enter on it unfolds them), open, or hidden
 other_claude_sessions = "folded"
+# An icon in the desktop's tray (Waybar and most panels show one): a click
+# brings Kanso up, its menu opens, restarts or quits it
+tray = true
 
 [keys]
 # Give an action another key; its own keys then stop doing it. Keys are

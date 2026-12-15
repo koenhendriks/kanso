@@ -355,7 +355,7 @@ impl Default for SyncConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub default_scope: ScopeConfig,
@@ -364,6 +364,20 @@ pub struct UiConfig {
     pub ascii: bool,
     /// How the Claude view starts its section of sessions Kanso did not start.
     pub other_claude_sessions: OthersConfig,
+    /// An icon in the desktop's tray to bring Kanso up, restart or quit it.
+    pub tray: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            default_scope: ScopeConfig::default(),
+            theme: ThemeConfig::default(),
+            ascii: false,
+            other_claude_sessions: OthersConfig::default(),
+            tray: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

@@ -98,11 +98,12 @@ pub enum Command {
     GroupByProject,
     Help,
     Suspend,
+    Restart,
     Quit,
 }
 
 impl Command {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -121,6 +122,7 @@ impl Command {
         Self::GroupByProject,
         Self::Help,
         Self::Suspend,
+        Self::Restart,
         Self::Quit,
     ];
 
@@ -144,6 +146,7 @@ impl Command {
             Self::GroupByProject => "Merge requests: group by project",
             Self::Help => "Show the keys of this screen",
             Self::Suspend => "Suspend Kanso",
+            Self::Restart => "Restart Kanso",
             Self::Quit => "Quit Kanso",
         }
     }
@@ -169,6 +172,7 @@ impl Command {
             Self::GroupByProject => "p",
             Self::Help => "?",
             Self::Suspend => "ctrl-z",
+            Self::Restart => "",
             Self::Quit => "q",
         }
     }
@@ -1657,6 +1661,14 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
             vec![]
         }
         Command::Suspend => vec![Cmd::Suspend],
+        Command::Restart => {
+            // Unsaved settings stop it as they stop quitting.
+            if !super::settings::stop_quit(state) {
+                state.quit = true;
+                state.restart = true;
+            }
+            vec![]
+        }
         Command::Quit => update::act(state, Action::Quit),
     }
 }

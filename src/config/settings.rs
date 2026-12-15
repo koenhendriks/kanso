@@ -497,6 +497,15 @@ const LISTED: &[Field] = &[
         "Claude sessions Kanso did not start, in the Claude view: folded under their title, open, or not listed",
         Restart,
     ),
+    field(
+        "Interface",
+        ("ui", "tray"),
+        "Tray icon",
+        Kind::Toggle,
+        "true",
+        "An icon in the desktop's tray: a click brings Kanso up, its menu restarts or quits it",
+        Restart,
+    ),
 ];
 
 /// What the settings can change of one `[[repos]]` entry. Changes are

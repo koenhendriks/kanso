@@ -2198,6 +2198,8 @@ pub struct State {
     pub spinner: usize,
     pub dirty: bool,
     pub quit: bool,
+    /// With `quit`: start again once quit.
+    pub restart: bool,
 }
 
 impl State {
@@ -2255,6 +2257,7 @@ impl State {
             spinner: 0,
             dirty: true,
             quit: false,
+            restart: false,
         }
     }
 
