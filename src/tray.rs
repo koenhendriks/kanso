@@ -106,7 +106,7 @@ pub async fn spawn(tx: UnboundedSender<Msg>) {
     let tray = KansoTray {
         tx,
         shown: singleton::shown(),
-        icon: [22, 32, 48, 64]
+        icon: [16, 22, 24, 32, 48, 64]
             .into_iter()
             .map(|size| icon(size, accent, on_accent))
             .collect(),
@@ -125,46 +125,76 @@ fn rgb(color: Color, fallback: (u8, u8, u8)) -> (u8, u8, u8) {
     }
 }
 
-/// A lowercase k, five by seven.
-const GLYPH: [&str; 7] = [
-    "X....", "X....", "X..X.", "X.X..", "XX...", "X.X..", "X..X.",
+/// The k's strokes, from and to, on a square of side 1: the stem, the arm
+/// up to the right, the leg down from the arm.
+const STROKES: [((f32, f32), (f32, f32)); 3] = [
+    ((0.36, 0.22), (0.36, 0.78)),
+    ((0.38, 0.60), (0.66, 0.40)),
+    ((0.48, 0.53), (0.67, 0.78)),
 ];
+const STROKE_WIDTH: f32 = 0.14;
+const CORNER_RADIUS: f32 = 0.24;
+/// Samples per pixel along each axis: edges are blended by how much of a
+/// pixel they cover, so the mark stays legible at the 16 to 24 pixels a
+/// panel draws it at.
+const SAMPLES: i32 = 4;
 
 /// Kanso's mark as in its title bar: a k on the accent color, in a square
 /// with rounded corners. ARGB, a byte each, as the tray protocol wants.
 fn icon(size: i32, accent: (u8, u8, u8), on_accent: (u8, u8, u8)) -> Icon {
-    let n = size;
-    let radius = n / 5;
-    let scale = (n * 3 / 5 / 7).max(1);
-    let (glyph_w, glyph_h) = (5 * scale, 7 * scale);
-    // The k's stem and arms take its left four columns; centre those.
-    let left = (n - 4 * scale) / 2;
-    let top = (n - glyph_h) / 2;
-    let mut data = Vec::with_capacity((n * n * 4) as usize);
-    for y in 0..n {
-        for x in 0..n {
-            let inside = {
-                let cx = x.clamp(radius, n - 1 - radius);
-                let cy = y.clamp(radius, n - 1 - radius);
-                (x - cx).pow(2) + (y - cy).pow(2) <= radius.pow(2)
+    let n = size as f32;
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (mut square, mut ink) = (0, 0);
+            for sy in 0..SAMPLES {
+                for sx in 0..SAMPLES {
+                    let px = (x as f32 + (sx as f32 + 0.5) / SAMPLES as f32) / n;
+                    let py = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) / n;
+                    if in_square(px, py) {
+                        square += 1;
+                        if STROKES
+                            .iter()
+                            .any(|&(a, b)| distance_to(px, py, a, b) <= STROKE_WIDTH / 2.0)
+                        {
+                            ink += 1;
+                        }
+                    }
+                }
+            }
+            let all = SAMPLES * SAMPLES;
+            let alpha = (square * 255 / all) as u8;
+            let mix = |a: u8, b: u8| {
+                if square == 0 {
+                    return 0;
+                }
+                ((i32::from(a) * (square - ink) + i32::from(b) * ink) / square) as u8
             };
-            let (gx, gy) = (x - left, y - top);
-            let ink = (0..glyph_w).contains(&gx)
-                && (0..glyph_h).contains(&gy)
-                && GLYPH[(gy / scale) as usize].as_bytes()[(gx / scale) as usize] == b'X';
-            let (alpha, (r, g, b)) = match (inside, ink) {
-                (false, _) => (0, (0, 0, 0)),
-                (true, true) => (0xff, on_accent),
-                (true, false) => (0xff, accent),
-            };
-            data.extend([alpha, r, g, b]);
+            data.extend([
+                alpha,
+                mix(accent.0, on_accent.0),
+                mix(accent.1, on_accent.1),
+                mix(accent.2, on_accent.2),
+            ]);
         }
     }
     Icon {
-        width: n,
-        height: n,
+        width: size,
+        height: size,
         data,
     }
+}
+
+fn in_square(x: f32, y: f32) -> bool {
+    let r = CORNER_RADIUS;
+    let (cx, cy) = (x.clamp(r, 1.0 - r), y.clamp(r, 1.0 - r));
+    (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+}
+
+fn distance_to(x: f32, y: f32, (ax, ay): (f32, f32), (bx, by): (f32, f32)) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let t = (((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    ((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2)).sqrt()
 }
 
 #[cfg(test)]
@@ -206,10 +236,28 @@ mod tests {
             )
         };
         assert_eq!(pixel(0, 0).0, 0, "corners are rounded off");
+        assert_eq!(pixel(31, 16), (0xff, accent), "the edge is solid");
         assert_eq!(pixel(16, 2), (0xff, accent));
         let inked = (0..32 * 32)
             .filter(|i| pixel(i % 32, i / 32).1 == ink)
             .count();
         assert!(inked > 30, "the k shows: {inked}");
+    }
+
+    /// `KANSO_ICON_PREVIEW=<dir>` writes the icon's sizes there as raw
+    /// RGBA, to look at with `magick -size 32x32 -depth 8 rgba:32.rgba`.
+    #[test]
+    #[ignore = "writes files"]
+    fn preview() {
+        let dir = std::env::var("KANSO_ICON_PREVIEW").unwrap();
+        for size in [16, 22, 32, 64] {
+            let icon = icon(size, (0xe0, 0x8f, 0x3c), (0x1a, 0x1a, 0x1a));
+            let rgba: Vec<u8> = icon
+                .data
+                .chunks(4)
+                .flat_map(|p| [p[1], p[2], p[3], p[0]])
+                .collect();
+            std::fs::write(format!("{dir}/{size}.rgba"), rgba).unwrap();
+        }
     }
 }
