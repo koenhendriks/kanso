@@ -26,6 +26,7 @@ pub enum Msg {
     Gitlab(GitlabEvent),
     Slack(SlackEvent),
     Outlook(OutlookEvent),
+    Sentry(SentryEvent),
     /// `updated_at`, `updated` and `status` below say which version a
     /// request was made for; an answer for an older one is dropped, so a
     /// slow reply never overwrites a newer one.
@@ -312,6 +313,25 @@ pub enum OutlookEvent {
     Tick,
     /// A new minute began: the line marking the present moves.
     Minute,
+}
+
+#[derive(Debug)]
+pub enum SentryEvent {
+    Listed(Result<crate::domain::sentry::SentryList, String>),
+    /// An issue with its latest event; the issue comes back too, as fresh
+    /// as the list's.
+    Detail {
+        short_id: String,
+        result: Result<
+            Box<(
+                crate::domain::sentry::SentryIssue,
+                crate::domain::sentry::SentryDetail,
+            )>,
+            String,
+        >,
+    },
+    /// The poll: list again.
+    Tick,
 }
 
 #[derive(Debug)]

@@ -23,10 +23,12 @@ pub enum PromptKind {
     Chat,
     /// A Slack thread or conversation, from the Slack view.
     SlackThread,
+    /// A Sentry issue, from the Sentry view.
+    Sentry,
 }
 
 impl PromptKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Ticket,
         Self::Review,
         Self::Feedback,
@@ -34,6 +36,7 @@ impl PromptKind {
         Self::ThreadReview,
         Self::FailedJob,
         Self::SlackThread,
+        Self::Sentry,
         Self::Chat,
     ];
 
@@ -47,6 +50,7 @@ impl PromptKind {
             Self::FailedJob => "failed-job.md",
             Self::Chat => "chat.md",
             Self::SlackThread => "slack.md",
+            Self::Sentry => "sentry.md",
         }
     }
 
@@ -60,6 +64,7 @@ impl PromptKind {
             Self::FailedJob => "Failed job",
             Self::Chat => "New chat",
             Self::SlackThread => "Slack thread",
+            Self::Sentry => "Sentry issue",
         }
     }
 
@@ -74,6 +79,7 @@ impl PromptKind {
             Self::FailedJob => "fixing a failed pipeline job",
             Self::Chat => "chatting",
             Self::SlackThread => "following up a Slack thread",
+            Self::Sentry => "looking into a Sentry issue",
         }
     }
 
@@ -100,6 +106,7 @@ impl PromptKind {
             Self::SlackThread => {
                 "Used when c starts Claude in the Slack view, on a thread or a conversation."
             }
+            Self::Sentry => "Used when c starts Claude in the Sentry view, on an issue.",
         }
     }
 
@@ -113,6 +120,7 @@ impl PromptKind {
             Self::FailedJob => include_str!("../../prompts/failed-job.md"),
             Self::Chat => include_str!("../../prompts/chat.md"),
             Self::SlackThread => include_str!("../../prompts/slack.md"),
+            Self::Sentry => include_str!("../../prompts/sentry.md"),
         }
     }
 }

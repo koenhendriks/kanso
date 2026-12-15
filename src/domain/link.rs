@@ -104,6 +104,7 @@ pub(crate) mod tests {
             updated_at: Timestamp::from_second(iid as i64).unwrap(),
             merged_at: None,
             mentions: vec![],
+            sentry_refs: vec![],
             authored_by_me: true,
             review_requested: false,
             partial: false,

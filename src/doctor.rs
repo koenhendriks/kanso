@@ -74,6 +74,7 @@ pub async fn run(paths: &Paths) -> Vec<Check> {
         checks.push(check_gitlab(config).await);
         checks.push(check_slack(config).await);
         checks.push(check_outlook(config).await);
+        checks.push(check_sentry(config).await);
         checks.extend(check_repos(config).await);
     }
     checks.push(check_git().await);
@@ -180,6 +181,18 @@ pub(crate) async fn check_outlook(config: &Config) -> Check {
             format!("calendar feed reachable, {count} events"),
         ),
         Err(err) => Check::fail("outlook", err.to_string()),
+    }
+}
+
+async fn check_sentry(config: &Config) -> Check {
+    let client = match crate::sentry::client(&config.sentry) {
+        Ok(Some(client)) => client,
+        Ok(None) => return Check::ok("sentry", "turned off"),
+        Err(err) => return Check::warn("sentry", format!("{err}, or turn sentry off")),
+    };
+    match client.whoami().await {
+        Ok(who) => Check::ok("sentry", format!("signed in as {who}")),
+        Err(err) => Check::fail("sentry", err),
     }
 }
 

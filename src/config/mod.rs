@@ -87,6 +87,11 @@ pub(crate) fn validate(config: &Config) -> Result<(), ConfigError> {
             "notifications volumes go from 0 to 100".into(),
         ));
     }
+    if config.sync.sentry_interval_secs < 60 {
+        return Err(ConfigError::Invalid(
+            "sync.sentry_interval_secs must be at least 60".into(),
+        ));
+    }
     if config.sync.outlook_interval_secs < 30 {
         return Err(ConfigError::Invalid(
             "sync.outlook_interval_secs must be at least 30".into(),

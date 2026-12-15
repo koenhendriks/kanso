@@ -15,6 +15,7 @@ mod outlook;
 mod outlook_grid;
 mod palette;
 mod sections;
+mod sentry;
 mod settings;
 mod share;
 mod slack;
@@ -54,6 +55,8 @@ pub struct Drawn {
     pub slack_scroll: Option<u16>,
     /// How far the open Outlook meeting's description is scrolled.
     pub outlook_scroll: Option<u16>,
+    /// How far the Sentry issue's details are scrolled.
+    pub sentry_scroll: Option<u16>,
 }
 
 pub fn view(frame: &mut Frame, state: &State) -> Drawn {
@@ -61,12 +64,14 @@ pub fn view(frame: &mut Frame, state: &State) -> Drawn {
     claude::take_session_rect();
     slack::take_scroll();
     outlook::take_scroll();
+    sentry::take_scroll();
     draw(frame, state);
     Drawn {
         panel_rooms: merge_requests::take_panel_rooms(),
         claude_session: claude::take_session_rect().map(|r| (r.x, r.y, r.width, r.height)),
         slack_scroll: slack::take_scroll(),
         outlook_scroll: outlook::take_scroll(),
+        sentry_scroll: sentry::take_scroll(),
     }
 }
 
@@ -104,6 +109,10 @@ fn draw(frame: &mut Frame, state: &State) {
         }
         View::Outlook => {
             outlook::render(frame, main, state);
+            None
+        }
+        View::Sentry => {
+            sentry::render(frame, main, state);
             None
         }
     };
@@ -622,6 +631,31 @@ mod tests {
         state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
         assert_snapshot!("outlook_meeting_beside_the_week", render(&state, 120, 20));
         assert_snapshot!("outlook_meeting_narrow", render(&state, 80, 20));
+    }
+
+    #[test]
+    fn sentry_lists_the_issues_with_the_selected_ones_details_beside() {
+        use crate::app::state::SentryPane;
+
+        // Midday, so the dates read the same in any time zone.
+        let now = Timestamp::from_second(1_765_800_000).unwrap();
+        let mut state = state();
+        state.view = View::Sentry;
+        state.sentry = crate::demo::sentry_for_tests(now);
+        let ticket = state.issues.get_mut(&"KAN-3".into()).unwrap();
+        ticket.description_md = "Customers lose renewals: STOREFRONT-3K".into();
+        crate::app::sentry_view::reselect(&mut state);
+        let draw = |state: &State, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| sentry::render_at(frame, frame.area(), state, now))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        assert_snapshot!("sentry_list_and_details", draw(&state, 130, 34));
+
+        state.sentry_view.pane = SentryPane::Detail { scroll: 0 };
+        assert_snapshot!("sentry_details_narrow", draw(&state, 80, 34));
     }
 
     #[test]

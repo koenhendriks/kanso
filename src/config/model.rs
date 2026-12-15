@@ -27,9 +27,38 @@ pub struct Config {
     pub slack: SlackConfig,
     #[serde(default)]
     pub outlook: OutlookConfig,
+    #[serde(default)]
+    pub sentry: SentryConfig,
     /// Action name to key, replacing the action's own keys.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, String>,
+}
+
+/// Sentry issues, read with the `sentry` CLI and its own sign-in.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SentryConfig {
+    pub enabled: bool,
+    /// The CLI to run.
+    pub program: String,
+    /// What to list: `org/` (every project), `org/project`, or empty for
+    /// the one organization the CLI is signed in to.
+    pub target: String,
+    /// In Sentry's search syntax.
+    pub query: String,
+    pub limit: u32,
+}
+
+impl Default for SentryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            program: "sentry".to_owned(),
+            target: String::new(),
+            query: "is:unresolved".to_owned(),
+            limit: 100,
+        }
+    }
 }
 
 /// Desktop notifications about my tickets and merge requests.
@@ -342,6 +371,8 @@ pub struct SyncConfig {
     pub gitlab_active_interval_secs: u64,
     /// Calendars change slowly, so this polls far less often than the rest.
     pub outlook_interval_secs: u64,
+    /// Each listing runs the sentry CLI, which takes seconds.
+    pub sentry_interval_secs: u64,
 }
 
 impl Default for SyncConfig {
@@ -351,6 +382,7 @@ impl Default for SyncConfig {
             gitlab_interval_secs: 30,
             gitlab_active_interval_secs: 10,
             outlook_interval_secs: 120,
+            sentry_interval_secs: 300,
         }
     }
 }

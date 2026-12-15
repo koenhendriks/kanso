@@ -9,8 +9,8 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::msg::{
-    CreateFailure, Created, LaunchEvent, Msg, OutlookEvent, Saved, SettingsEvent, SlackEvent,
-    TermEvent,
+    CreateFailure, Created, LaunchEvent, Msg, OutlookEvent, Saved, SentryEvent, SettingsEvent,
+    SlackEvent, TermEvent,
 };
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::LaunchSpec;
@@ -170,6 +170,10 @@ pub enum Cmd {
     JoinMeeting(String),
     /// The current week's events, for the view to open on next time.
     SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
+    SentryList,
+    /// An issue's latest event, by its short id.
+    SentryDetail(String),
+    SaveSentry(Box<crate::domain::sentry::SentryList>),
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     /// `projects` are the GitLab projects Kanso knows, where a bare merge
@@ -306,6 +310,7 @@ pub const SLACK_RECENTS_KEY: &str = "slack.recents";
 pub const SLACK_SHARES_KEY: &str = "slack.shares";
 pub const SLACK_FOLDS_KEY: &str = "slack.folded";
 pub const OUTLOOK_WEEK_KEY: &str = "outlook.week";
+pub const SENTRY_KEY: &str = "sentry.issues";
 
 pub struct Executor {
     pub store: Option<Store>,
@@ -320,6 +325,7 @@ pub struct Executor {
     pub gitlab: Option<GitlabClient>,
     pub slack: Option<crate::slack::SlackClient>,
     pub outlook: Option<crate::outlook::OutlookClient>,
+    pub sentry: Option<crate::sentry::SentryClient>,
     pub jira: JiraClient,
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
     /// Running chat processes, by the key of their session.
@@ -1427,6 +1433,50 @@ impl Executor {
                 tokio::spawn(async move {
                     if let Err(err) = store.save_value(SLACK_FOLDS_KEY, folded).await {
                         tracing::warn!(%err, "could not save which Slack sections are folded");
+                    }
+                });
+            }
+            Cmd::SentryList => {
+                let tx = self.tx.clone();
+                let Some(client) = self.sentry.clone() else {
+                    tracing::debug!("Sentry list without a client");
+                    let _ = tx.send(Msg::Sentry(SentryEvent::Listed(Err(
+                        "Sentry is turned off".into(),
+                    ))));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::start("Sentry issues".to_owned());
+                    let result = request.finish(client.issues().await);
+                    let result = result.map(|issues| crate::domain::sentry::SentryList {
+                        issues,
+                        at: jiff::Timestamp::now(),
+                    });
+                    let _ = tx.send(Msg::Sentry(SentryEvent::Listed(result)));
+                });
+            }
+            Cmd::SentryDetail(short_id) => {
+                let tx = self.tx.clone();
+                let Some(client) = self.sentry.clone() else {
+                    let _ = tx.send(Msg::Sentry(SentryEvent::Detail {
+                        short_id,
+                        result: Err("Sentry is turned off".into()),
+                    }));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::start(format!("Sentry issue {short_id}"));
+                    let result = request.finish(client.detail(&short_id).await).map(Box::new);
+                    let _ = tx.send(Msg::Sentry(SentryEvent::Detail { short_id, result }));
+                });
+            }
+            Cmd::SaveSentry(list) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(SENTRY_KEY, *list).await {
+                        tracing::warn!(%err, "could not cache the Sentry issues");
                     }
                 });
             }

@@ -502,6 +502,89 @@ impl Slack {
     }
 }
 
+/// Sentry issues, listed with the `sentry` CLI.
+#[derive(Debug, Default)]
+pub enum Sentry {
+    /// Turned off in the config.
+    #[default]
+    Off,
+    /// On, but the CLI cannot run.
+    Broken(String),
+    On(Box<SentryOn>),
+}
+
+#[derive(Debug)]
+pub struct SentryOn {
+    /// Loading until the first listing, or the one cached last run, is in.
+    pub issues: Loadable<Vec<crate::domain::sentry::SentryIssue>>,
+    /// When the shown list was fetched.
+    pub at: Option<Timestamp>,
+    pub fetching: bool,
+    /// Why the last refresh failed, while an older list still shows.
+    pub error: Option<String>,
+    /// Each issue's latest event, by short id.
+    pub details: HashMap<String, Loadable<crate::domain::sentry::SentryDetail>>,
+    /// The one detail being fetched: each runs the CLI for about a second,
+    /// so moving down the list asks for one at a time, the selected last.
+    pub detail_fetching: Option<String>,
+}
+
+impl SentryOn {
+    pub fn new() -> Self {
+        Self {
+            issues: Loadable::Loading,
+            at: None,
+            fetching: false,
+            error: None,
+            details: HashMap::new(),
+            detail_fetching: None,
+        }
+    }
+
+    pub fn issues(&self) -> &[crate::domain::sentry::SentryIssue] {
+        match &self.issues {
+            Loadable::Ready(issues) => issues,
+            _ => &[],
+        }
+    }
+}
+
+impl Sentry {
+    pub fn on(&self) -> Option<&SentryOn> {
+        match self {
+            Self::On(on) => Some(&**on),
+            Self::Off | Self::Broken(_) => None,
+        }
+    }
+
+    pub fn on_mut(&mut self) -> Option<&mut SentryOn> {
+        match self {
+            Self::On(on) => Some(&mut **on),
+            Self::Off | Self::Broken(_) => None,
+        }
+    }
+
+    pub fn issue(&self, short_id: &str) -> Option<&crate::domain::sentry::SentryIssue> {
+        self.on()?.issues().iter().find(|i| i.short_id == short_id)
+    }
+}
+
+/// The Sentry view's cursor, kept by short id so it survives a refresh.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SentryView {
+    pub filter: ListFilter,
+    pub selected: Option<String>,
+    pub pane: SentryPane,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SentryPane {
+    #[default]
+    List,
+    /// The selected issue's details have the keys, scrolled this far.
+    Detail { scroll: u16 },
+}
+
 /// The Outlook calendar as the app knows it. Read-only, from a published ICS
 /// feed (see `docs/OUTLOOK.md`).
 #[derive(Debug, Default)]
@@ -648,6 +731,7 @@ pub enum View {
     Slack,
     Settings,
     Outlook,
+    Sentry,
 }
 
 impl View {
@@ -662,18 +746,20 @@ impl View {
             Self::Slack => Focus::Slack(SlackFocus::List),
             Self::Settings => Focus::Settings(SettingsFocus::List),
             Self::Outlook => Focus::Outlook(OutlookFocus::List),
+            Self::Sentry => Focus::Sentry(SentryFocus::List),
         }
     }
 
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
         Self::Claude,
         Self::Slack,
         Self::Outlook,
+        Self::Sentry,
         Self::Settings,
     ];
 
@@ -686,6 +772,7 @@ impl View {
             Self::Slack => "Slack",
             Self::Settings => "Settings",
             Self::Outlook => "Outlook",
+            Self::Sentry => "Sentry",
         }
     }
 
@@ -726,6 +813,13 @@ pub enum Focus {
     Slack(SlackFocus),
     Settings(SettingsFocus),
     Outlook(OutlookFocus),
+    Sentry(SentryFocus),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentryFocus {
+    List,
+    Detail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2192,6 +2286,8 @@ pub struct State {
     pub slack_view: SlackView,
     pub outlook: Outlook,
     pub outlook_view: OutlookView,
+    pub sentry: Sentry,
+    pub sentry_view: SentryView,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
     pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
@@ -2253,6 +2349,8 @@ impl State {
             slack_view: SlackView::default(),
             outlook: Outlook::Off,
             outlook_view: OutlookView::default(),
+            sentry: Sentry::Off,
+            sentry_view: SentryView::default(),
             create_types: None,
             spinner: 0,
             dirty: true,
@@ -2315,6 +2413,10 @@ impl State {
                 OutlookPane::List => OutlookFocus::List,
                 OutlookPane::Event { .. } => OutlookFocus::Event,
             }),
+            (View::Sentry, _) => Focus::Sentry(match self.sentry_view.pane {
+                SentryPane::List => SentryFocus::List,
+                SentryPane::Detail { .. } => SentryFocus::Detail,
+            }),
             (View::Board, Some(detail)) => Focus::Ticket(detail.pane),
             (View::Board, None) => Focus::Board,
         }
@@ -2343,6 +2445,10 @@ impl State {
             },
             Focus::Board | Focus::Ticket(_) => self.selected_key().cloned(),
             Focus::Slack(_) => super::slack_view::ticket_in_view(self),
+            Focus::Sentry(_) => {
+                let issue = super::sentry_view::selected(self)?;
+                Some(self.sentry_tickets(issue).first()?.key.clone())
+            }
             Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
                 use super::claude_view::{Row, cursor, rows};
                 let rows = rows(self, jiff::Timestamp::now());
@@ -2395,6 +2501,10 @@ impl State {
             },
             Focus::Board => first_of(self.selected_key()?),
             Focus::Slack(_) => super::slack_view::mr_in_view(self),
+            Focus::Sentry(_) => {
+                let issue = super::sentry_view::selected(self)?;
+                self.sentry_mrs(issue).into_iter().next()
+            }
             Focus::Ticket(pane) => {
                 let key = self.selected_key()?;
                 let index = match pane {
@@ -2439,6 +2549,9 @@ impl State {
                 (self.slack_view.pane == SlackPane::List).then_some(&self.slack_view.filter)
             }
             View::Outlook => Some(&self.outlook_view.filter),
+            View::Sentry => {
+                (self.sentry_view.pane == SentryPane::List).then_some(&self.sentry_view.filter)
+            }
             View::Settings => match &self.settings {
                 Loadable::Ready(settings) if settings.pane == SettingsPane::List => {
                     Some(&settings.filter)
@@ -2457,11 +2570,62 @@ impl State {
             View::Claude => &mut self.claude_view.filter,
             View::Slack => &mut self.slack_view.filter,
             View::Outlook => &mut self.outlook_view.filter,
+            View::Sentry => &mut self.sentry_view.filter,
             View::Settings => match &mut self.settings {
                 Loadable::Ready(settings) => &mut settings.filter,
                 _ => return None,
             },
         })
+    }
+
+    /// Tickets that mention a Sentry issue: in their summary, description
+    /// or loaded comments.
+    pub fn sentry_tickets(&self, issue: &crate::domain::sentry::SentryIssue) -> Vec<&Issue> {
+        let mut found: Vec<&Issue> = self
+            .issues
+            .values()
+            .filter(|ticket| {
+                issue.mentioned_in(&ticket.summary)
+                    || issue.mentioned_in(&ticket.description_md)
+                    || matches!(
+                        self.comments.get(&ticket.key),
+                        Some((_, Loadable::Ready(comments)))
+                            if comments.latest.iter().any(|c| issue.mentioned_in(&c.body_md))
+                    )
+            })
+            .collect();
+        found.sort_by_key(|ticket| std::cmp::Reverse(ticket.updated));
+        found
+    }
+
+    /// Merge requests that name a Sentry issue in their title, branch or
+    /// description, open ones first; and the merge requests of the tickets
+    /// that do.
+    pub fn sentry_mrs(&self, issue: &crate::domain::sentry::SentryIssue) -> Vec<&MergeRequest> {
+        let mut found: Vec<&MergeRequest> = self
+            .gitlab
+            .mrs
+            .values()
+            .filter(|mr| {
+                issue.mentioned_in(&mr.title)
+                    || issue.mentioned_in(&mr.source_branch)
+                    || issue.named_by(&mr.sentry_refs)
+            })
+            .collect();
+        for ticket in self.sentry_tickets(issue) {
+            for mr in self.linked_mrs(&ticket.key) {
+                if !found.iter().any(|m| m.id == mr.id) {
+                    found.push(mr);
+                }
+            }
+        }
+        found.sort_by_key(|mr| {
+            (
+                mr.state != MrState::Opened,
+                std::cmp::Reverse(mr.updated_at),
+            )
+        });
+        found
     }
 
     /// See `DashboardView::panel`.
@@ -2843,6 +3007,10 @@ impl State {
                 )
             || self.gitlab.sync.in_flight
             || self.outlook.on().is_some_and(|on| !on.fetching.is_empty())
+            || self
+                .sentry
+                .on()
+                .is_some_and(|on| on.fetching || on.detail_fetching.is_some())
             || self.gitlab.merged_loading
             || self.sync.in_flight
             || self

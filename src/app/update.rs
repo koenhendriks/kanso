@@ -15,14 +15,15 @@ use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::outlook_view;
 use super::palette;
 use super::review;
+use super::sentry_view;
 use super::settings;
 use super::share;
 use super::slack_view;
 use super::state::{
     ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
     Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, OutlookPane, PanelRow, PanelSection,
-    ReviewItem, Selection, SettingsFocus, SlackFocus, SlackPane, State, TextField, TicketPane,
-    TicketRow, View,
+    ReviewItem, Selection, SentryPane, SettingsFocus, SlackFocus, SlackPane, State, TextField,
+    TicketPane, TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -275,6 +276,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             {
                 reading.scroll = Some(scroll);
             }
+            if let Some(scroll) = drawn.sentry_scroll
+                && let SentryPane::Detail { .. } = state.sentry_view.pane
+            {
+                state.sentry_view.pane = SentryPane::Detail { scroll };
+            }
             if let Some(scroll) = drawn.outlook_scroll
                 && let OutlookPane::Event { .. } = state.outlook_view.pane
             {
@@ -310,6 +316,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Slack(event) => {
             state.dirty = true;
             slack_view::event(state, event)
+        }
+        Msg::Sentry(event) => {
+            state.dirty = true;
+            sentry_view::event(state, event)
         }
         Msg::Outlook(event) => {
             // A new minute changes nothing off screen.
@@ -728,6 +738,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
         };
     }
+    if action == Action::CopyLink && state.view == View::Sentry {
+        return sentry_view::act(state, action);
+    }
     // `y` in Slack copies the message's own link.
     if action == Action::CopyLink && state.view == View::Slack {
         return match slack_view::link_in_view(state) {
@@ -807,6 +820,18 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     // Elsewhere `J` joins the meeting under way or next (Dashboard, palette).
     if action == Action::JoinMeeting && state.view != View::Outlook {
         return outlook_view::join_upcoming(state);
+    }
+    if state.view == View::Sentry {
+        return match action {
+            Action::GoToTicket => match state.ticket_in_view() {
+                Some(key) => open_ticket(state, &key),
+                None => {
+                    state.notice = Some(Notice::info("No ticket mentions this issue"));
+                    vec![]
+                }
+            },
+            _ => sentry_view::act(state, action),
+        };
     }
     if state.view == View::Outlook {
         return match action {
@@ -1694,6 +1719,7 @@ fn shown(state: &mut State) -> Vec<Cmd> {
         View::Dashboard => dashboard::shown(state),
         View::Slack => slack_view::shown(state),
         View::Outlook => outlook_view::shown(state),
+        View::Sentry => sentry_view::shown(state),
         View::Board | View::Claude => vec![],
     }
 }
@@ -1918,6 +1944,7 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
         }
         View::Slack => slack_view::reselect(state),
         View::Outlook => outlook_view::reselect(state),
+        View::Sentry => sentry_view::reselect(state),
         View::Dashboard | View::Claude => {}
     }
 }
@@ -5406,6 +5433,154 @@ mod tests {
             super::super::claude_task::current(&state).is_err(),
             "Claude does not work on calendar events"
         );
+
+        // A Sentry issue a merge request names: in that work, about the issue.
+        state.sentry = sentry_on(vec![sentry_issue("API-7", "77")]);
+        state
+            .gitlab
+            .mrs
+            .get_mut(&MrId::new("group/api", 4))
+            .unwrap()
+            .sentry_refs = vec!["API-7".into()];
+        update(&mut state, alt('7'));
+        assert_eq!(state.view, View::Sentry);
+        let task = super::super::claude_task::current(&state).unwrap();
+        assert_eq!(task.kind, PromptKind::Sentry);
+        assert_eq!(task.label, "sentry API-7");
+        assert_eq!(var(&task, "issue"), "API-7");
+        assert_eq!(
+            var(&task, "title"),
+            "Boom in API-7",
+            "the issue's, not the MR's"
+        );
+        assert_eq!(var(&task, "mr"), "group/api!4");
+        assert!(var(&task, "details").contains("API-7: Boom in API-7"));
+    }
+
+    fn sentry_issue(short_id: &str, id: &str) -> crate::domain::sentry::SentryIssue {
+        crate::domain::sentry::SentryIssue {
+            id: id.into(),
+            short_id: short_id.into(),
+            title: format!("Boom in {short_id}"),
+            culprit: "app/Boom.php".into(),
+            project: "api".into(),
+            level: "error".into(),
+            status: "unresolved".into(),
+            substatus: None,
+            priority: None,
+            count: 3,
+            users: 1,
+            first_seen: None,
+            last_seen: None,
+            permalink: format!("https://sentry.example.com/organizations/acme/issues/{id}/"),
+            assignee: None,
+            unhandled: false,
+            annotations: vec![],
+        }
+    }
+
+    fn sentry_on(issues: Vec<crate::domain::sentry::SentryIssue>) -> crate::app::state::Sentry {
+        let mut on = crate::app::state::SentryOn::new();
+        on.issues = Loadable::Ready(issues);
+        on.at = Some(Timestamp::now());
+        crate::app::state::Sentry::On(Box::new(on))
+    }
+
+    fn sentry_listed(issues: Vec<crate::domain::sentry::SentryIssue>) -> Msg {
+        Msg::Sentry(super::super::msg::SentryEvent::Listed(Ok(
+            crate::domain::sentry::SentryList {
+                issues,
+                at: Timestamp::now(),
+            },
+        )))
+    }
+
+    #[test]
+    fn sentry_keeps_its_cursor_and_fetches_one_issue_at_a_time() {
+        use super::super::msg::SentryEvent;
+        use crate::domain::sentry::SentryDetail;
+
+        let mut state = board_state();
+        state.sentry = crate::app::state::Sentry::On(Box::new(crate::app::state::SentryOn::new()));
+        let cmds = update(&mut state, alt('7'));
+        assert!(matches!(cmds.as_slice(), [Cmd::SentryList]), "{cmds:?}");
+        assert!(
+            update(&mut state, key('r')).is_empty(),
+            "one listing at a time"
+        );
+
+        let issues = vec![
+            sentry_issue("API-1", "1"),
+            sentry_issue("API-2", "2"),
+            sentry_issue("API-3", "3"),
+        ];
+        let cmds = update(&mut state, sentry_listed(issues.clone()));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::SaveSentry(_), Cmd::SentryDetail(id)] if id == "API-1")
+        );
+        assert!(
+            update(&mut state, key('j')).is_empty(),
+            "the next waits for the one under way"
+        );
+        assert_eq!(state.sentry_view.selected.as_deref(), Some("API-2"));
+        let cmds = update(
+            &mut state,
+            Msg::Sentry(SentryEvent::Detail {
+                short_id: "API-1".into(),
+                result: Ok(Box::new((issues[0].clone(), SentryDetail::default()))),
+            }),
+        );
+        assert!(matches!(cmds.as_slice(), [Cmd::SentryDetail(id)] if id == "API-2"));
+
+        let cmds = update(&mut state, key('o'));
+        assert!(matches!(cmds.as_slice(), [Cmd::OpenUrl(url)] if url.ends_with("/issues/2/")));
+        let cmds = update(&mut state, key('y'));
+        assert!(
+            matches!(cmds.as_slice(), [Cmd::Copy { text, .. }] if text.ends_with("/issues/2/"))
+        );
+
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(
+            state.focus(),
+            Focus::Sentry(crate::app::state::SentryFocus::Detail)
+        );
+        update(&mut state, key('j'));
+        assert_eq!(
+            state.sentry_view.selected.as_deref(),
+            Some("API-2"),
+            "j scrolls here"
+        );
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(
+            state.focus(),
+            Focus::Sentry(crate::app::state::SentryFocus::List)
+        );
+
+        // A new listing keeps the cursor on its issue, wherever it went.
+        update(&mut state, key('r'));
+        update(
+            &mut state,
+            sentry_listed(vec![issues[2].clone(), issues[1].clone()]),
+        );
+        assert_eq!(state.sentry_view.selected.as_deref(), Some("API-2"));
+        // One that fails keeps the list and says why.
+        update(&mut state, key('r'));
+        update(
+            &mut state,
+            Msg::Sentry(SentryEvent::Listed(Err("Sentry: not signed in".into()))),
+        );
+        let on = state.sentry.on().unwrap();
+        assert_eq!(on.issues().len(), 2);
+        assert_eq!(on.error.as_deref(), Some("Sentry: not signed in"));
+
+        // `\` goes to the ticket that names the issue.
+        assert_eq!(state.ticket_in_view(), None);
+        let key_of = state.issues.keys().min().unwrap().clone();
+        state.issues.get_mut(&key_of).unwrap().summary = "Fix API-2".into();
+        assert_eq!(state.ticket_in_view(), Some(key_of.clone()));
+        update(&mut state, key('\\'));
+        assert_eq!(state.view, View::Board);
+        assert_eq!(state.selected_key(), Some(&key_of));
     }
 
     #[test]
@@ -6370,7 +6545,7 @@ mod tests {
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('7'));
+        update(&mut state, alt('8'));
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -6394,7 +6569,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('7'));
+        let cmds = update(&mut state, alt('8'));
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -6593,7 +6768,7 @@ mod tests {
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('7')).is_empty(),
+            update(&mut state, alt('8')).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));
@@ -6869,9 +7044,9 @@ mod tests {
             SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
-        update(&mut state, key('k'));
-        update(&mut state, key('k'));
-        update(&mut state, key('k'));
+        for _ in 0..4 {
+            update(&mut state, key('k'));
+        }
         let cmds = update(&mut state, press(KeyCode::Enter));
         assert!(matches!(
             cmds.as_slice(),

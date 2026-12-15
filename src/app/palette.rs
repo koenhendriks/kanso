@@ -75,6 +75,9 @@ pub enum Target {
     Slack {
         id: String,
     },
+    Sentry {
+        short_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +90,7 @@ pub enum Command {
     Slack,
     Outlook,
     JoinMeeting,
+    Sentry,
     Settings,
     Refresh,
     Scope,
@@ -103,7 +107,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -111,6 +115,7 @@ impl Command {
         Self::Slack,
         Self::Outlook,
         Self::JoinMeeting,
+        Self::Sentry,
         Self::Settings,
         Self::Refresh,
         Self::Scope,
@@ -135,6 +140,7 @@ impl Command {
             Self::Slack => "Go to Slack",
             Self::Settings => "Go to Settings",
             Self::Outlook => "Go to Outlook",
+            Self::Sentry => "Go to Sentry",
             Self::JoinMeeting => "Join the meeting under way or next",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
@@ -160,7 +166,8 @@ impl Command {
             Self::Claude => "alt+4",
             Self::Slack => "alt+5",
             Self::Outlook => "alt+6",
-            Self::Settings => "alt+7",
+            Self::Sentry => "alt+7",
+            Self::Settings => "alt+8",
             Self::JoinMeeting => "J",
             Self::Refresh => "r",
             Self::Scope => "m",
@@ -193,6 +200,7 @@ pub enum Kind {
     Thread,
     Job,
     Slack,
+    Sentry,
     Setting,
     Ignored,
 }
@@ -210,6 +218,7 @@ impl Kind {
             Self::Thread => "Review threads",
             Self::Job => "Failed jobs",
             Self::Slack => "Slack",
+            Self::Sentry => "Sentry issues",
             Self::Setting => "Settings",
             Self::Ignored => "Ignored",
         }
@@ -712,6 +721,7 @@ fn candidates(state: &State) -> Vec<Entry> {
         });
     }
     all.extend(slack_entries(state));
+    all.extend(sentry_entries(state));
     for other in &state.other_sessions {
         all.push(Entry {
             kind: Kind::Session,
@@ -852,6 +862,8 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
     }
     let is_ticket = matches!(target, Target::Ticket { .. });
     let is_mr = matches!(target, Target::Mr { .. });
+    // `y` copies its own link.
+    let own_link = is_ticket || matches!(target, Target::Sentry { .. });
     if is_ticket
         && let Target::Ticket { key } = target
         && state.issue(key).is_some_and(|issue| issue.parent.is_some())
@@ -868,7 +880,7 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
     if !is_mr && mr_of(state, target).is_some() {
         list.push((Do::OpenMr, "Its merge request", "O"));
         // On a ticket `y` copies the ticket's own link.
-        let key = if is_ticket { "m" } else { "y" };
+        let key = if own_link { "m" } else { "y" };
         list.push((Do::CopyMrLink, "Copy its merge request's link", key));
         list.push((Do::AssignMrToMe, "Assign its merge request to me", "A"));
         list.push((Do::ReviewMr, "Review its merge request", "R"));
@@ -913,10 +925,29 @@ fn share_item(
         Target::Mr { id } | Target::Thread { mr: id, .. } | Target::Job { mr: id, .. } => {
             share::of_mr_id(state, id)
         }
+        Target::Sentry { .. } => None,
         _ => ticket_of(state, target)
             .and_then(|key| share::of_ticket(state, &key))
             .or_else(|| mr_of(state, target).and_then(|id| share::of_mr_id(state, &id))),
     }
+}
+
+fn sentry_entries(state: &State) -> Vec<Entry> {
+    let Some(on) = state.sentry.on() else {
+        return vec![];
+    };
+    on.issues()
+        .iter()
+        .map(|issue| Entry {
+            kind: Kind::Sentry,
+            target: Target::Sentry {
+                short_id: issue.short_id.clone(),
+            },
+            title: issue.short_id.clone(),
+            text: issue.title.clone(),
+            detail: format!("{}, {}, {} events", issue.project, issue.level, issue.count),
+        })
+        .collect()
 }
 
 /// Channels and people to message, the latest activity first. Group
@@ -968,6 +999,13 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             (Do::Browser, "Open in the Slack app", "o"),
         ],
         Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
+        Target::Sentry { .. } => vec![
+            (Do::Open, "Open in the Sentry view", "⏎"),
+            (Do::Claude, "Start Claude", "c"),
+            (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
+            (Do::Browser, "Open in Sentry", "o"),
+            (Do::CopyLink, "Copy link", "y"),
+        ],
         Target::Ticket { key } => {
             let on_board = on_board(state, key);
             let mut list = vec![(Do::Open, "Open details", "⏎")];
@@ -1378,6 +1416,13 @@ fn in_view(state: &State) -> Vec<Target> {
             };
             targets.extend(id.map(|id| Target::Slack { id: id.to_owned() }));
         }
+        Focus::Sentry(_) => {
+            targets.extend(
+                super::sentry_view::selected(state).map(|issue| Target::Sentry {
+                    short_id: issue.short_id.clone(),
+                }),
+            );
+        }
         // The calendar is read-only and holds nothing the palette acts on.
         Focus::Outlook(_) | Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
     }
@@ -1386,6 +1431,7 @@ fn in_view(state: &State) -> Vec<Target> {
     let mut ticket = match focus {
         Focus::Board | Focus::Ticket(_) => state.selected_key().cloned(),
         Focus::Slack(_) => super::slack_view::ticket_in_view(state),
+        Focus::Sentry(_) => state.ticket_in_view(),
         Focus::Dashboard => match super::dashboard::selected(state).map(|e| e.subject) {
             Some(super::dashboard::Subject::Ticket(key)) => Some(key),
             _ => None,
@@ -1457,6 +1503,10 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
             .find(|o| o.pid == *pid)?
             .ticket
             .clone(),
+        Target::Sentry { short_id } => {
+            let issue = state.sentry.issue(short_id)?;
+            Some(state.sentry_tickets(issue).first()?.key.clone())
+        }
         Target::Command { .. }
         | Target::Setting { .. }
         | Target::Repo { .. }
@@ -1491,6 +1541,10 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
         Target::Ignored {
             target: Ignorable::Ticket(key),
         } => of_key(key),
+        Target::Sentry { short_id } => {
+            let issue = state.sentry.issue(short_id)?;
+            Some(state.sentry_mrs(issue).first()?.id.clone())
+        }
         Target::Command { .. }
         | Target::Setting { .. }
         | Target::Repo { .. }
@@ -1627,10 +1681,15 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         }
         Target::Ignored { target } => ignore::unignore(state, target.clone()),
         Target::Slack { id } => super::slack_view::from_palette(state, id, what),
+        Target::Sentry { short_id } => super::sentry_view::from_palette(state, short_id, what),
         // Opens its form above, without closing the palette.
         Target::Create { .. } => vec![],
     });
     cmds
+}
+
+fn go(state: &mut State, view: View) -> Vec<Cmd> {
+    update::act(state, Action::SwitchView(view.number()))
 }
 
 fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
@@ -1640,13 +1699,14 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
         update::act(state, action)
     };
     match command {
-        Command::Dashboard => update::act(state, Action::SwitchView(1)),
-        Command::Board => update::act(state, Action::SwitchView(2)),
-        Command::MergeRequests => update::act(state, Action::SwitchView(3)),
-        Command::Claude => update::act(state, Action::SwitchView(4)),
-        Command::Slack => update::act(state, Action::SwitchView(5)),
-        Command::Outlook => update::act(state, Action::SwitchView(6)),
-        Command::Settings => update::act(state, Action::SwitchView(7)),
+        Command::Dashboard => go(state, View::Dashboard),
+        Command::Board => go(state, View::Board),
+        Command::MergeRequests => go(state, View::MergeRequests),
+        Command::Claude => go(state, View::Claude),
+        Command::Slack => go(state, View::Slack),
+        Command::Outlook => go(state, View::Outlook),
+        Command::Sentry => go(state, View::Sentry),
+        Command::Settings => go(state, View::Settings),
         Command::JoinMeeting => super::outlook_view::join_upcoming(state),
         Command::Refresh => vec![Cmd::Refresh],
         Command::Scope => board(state, Action::ToggleScope),

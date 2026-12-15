@@ -636,6 +636,11 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         updated_at: raw.updated_at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
         merged_at: raw.merged_at.and_then(|t| t.parse().ok()),
         mentions: raw.description.as_deref().map(keys_in).unwrap_or_default(),
+        sentry_refs: raw
+            .description
+            .as_deref()
+            .map(crate::domain::sentry::references)
+            .unwrap_or_default(),
         review_requested: false,
         partial: false,
     }
@@ -890,6 +895,11 @@ fn map_rest(raw: dto::RestMr, host: &str) -> Option<MergeRequest> {
         updated_at: raw.updated_at.parse().unwrap_or(Timestamp::UNIX_EPOCH),
         merged_at: raw.merged_at.and_then(|t| t.parse().ok()),
         mentions: raw.description.as_deref().map(keys_in).unwrap_or_default(),
+        sentry_refs: raw
+            .description
+            .as_deref()
+            .map(crate::domain::sentry::references)
+            .unwrap_or_default(),
         authored_by_me: false,
         review_requested: false,
         partial: true,

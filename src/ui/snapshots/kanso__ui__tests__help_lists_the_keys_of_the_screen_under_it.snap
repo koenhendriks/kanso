@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "render(&state, 90, 32)"
 ---
-" kanso   1 2 Board   3 4 5 6 7  │ Board · All · 4 issues                               Me "
+" kanso   1 2 Board   3 4 5 6 7 8  │ Board · All · 4 issues                             Me "
 "──╭ Keys ──────────────────────────────────────────────────────────────────────────────╮──"
 "To│                                                                                    │  "
 "┏ │ Here                                                                               │ ╮"
@@ -31,6 +31,6 @@ expression: "render(&state, 90, 32)"
 "  │   ?    help                                                                        │  "
 "  │                                                                                    │  "
 "  │ Everywhere                                                                         │  "
-"  │   alt+1..7  dashboard / board / merge requests / claude / slack / settings /       │  "
+"  │   alt+1..8  dashboard / board / merge requests / claude / slack / outlook / sentry │  "
 "  ╰──────────────────────────────────────────────────────────────────── any key closes ╯  "
 " ⏎ menu  / filter  H/L move  c/C claude  s sessions  O mr  A assign m synced 14 Nov 22:13 "

@@ -561,6 +561,36 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         };
     }
 
+    if view == View::Sentry {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('r') => Some(Refresh),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
+            KeyCode::Esc => Some(Back),
+            KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
+            KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('O') => Some(OpenMr),
+            KeyCode::Char('A') => Some(AssignMrToMe),
+            KeyCode::Char('R') => Some(ReviewMr),
+            KeyCode::Char('M') => Some(Comment),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('/') => Some(Filter),
+            KeyCode::Char('?') => Some(Help),
+            _ => None,
+        };
+    }
+
     if view == View::MergeRequests {
         return match key.code {
             KeyCode::Char('q') => Some(Quit),

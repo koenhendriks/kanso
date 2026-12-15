@@ -13,6 +13,7 @@ pub mod msg;
 pub mod outlook_view;
 pub mod palette;
 mod review;
+pub mod sentry_view;
 pub mod settings;
 pub mod share;
 pub mod slack_view;
@@ -205,6 +206,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
     if outlook.is_some() {
         spawn_outlook_tick(tx.clone(), config.sync.outlook_interval_secs);
     }
+    let sentry = start_sentry(&config, store.as_ref(), &mut state).await;
+    if sentry.is_some() {
+        spawn_sentry_tick(tx.clone(), config.sync.sentry_interval_secs);
+    }
     spawn_signal_handler(tx.clone())?;
     // Only the Kanso in its own session: one icon, for the one that a
     // terminal can be brought to.
@@ -235,6 +240,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
         gitlab,
         slack,
         outlook,
+        sentry,
         jira: client,
         referenced_mrs,
         chats: HashMap::new(),
@@ -622,6 +628,52 @@ fn spawn_slack_tick(tx: UnboundedSender<Msg>) {
         loop {
             every.tick().await;
             if tx.send(Msg::Slack(msg::SlackEvent::Tick)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Builds the Sentry client and seeds the view with the list cached last
+/// run; `None` when Sentry is turned off. The first tick lists anew.
+async fn start_sentry(
+    config: &Config,
+    store: Option<&Store>,
+    state: &mut State,
+) -> Option<crate::sentry::SentryClient> {
+    let client = match crate::sentry::client(&config.sentry) {
+        Ok(client) => client?,
+        Err(err) => {
+            tracing::warn!(%err, "Sentry is on, but its CLI cannot run");
+            state.sentry = state::Sentry::Broken(err);
+            return None;
+        }
+    };
+    let mut on = state::SentryOn::new();
+    if let Some(store) = store {
+        match store
+            .load_value::<crate::domain::sentry::SentryList>(cmd::SENTRY_KEY)
+            .await
+        {
+            Ok(Some(list)) => {
+                on.issues = state::Loadable::Ready(list.issues);
+                on.at = Some(list.at);
+            }
+            Ok(None) => {}
+            Err(err) => tracing::debug!(%err, "cached Sentry issues not read"),
+        }
+    }
+    state.sentry = state::Sentry::On(Box::new(on));
+    Some(client)
+}
+
+/// Listing runs the CLI for seconds, so it is polled in minutes.
+fn spawn_sentry_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(interval_secs.max(60)));
+        loop {
+            every.tick().await;
+            if tx.send(Msg::Sentry(msg::SentryEvent::Tick)).is_err() {
                 return;
             }
         }

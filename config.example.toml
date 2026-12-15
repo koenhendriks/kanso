@@ -71,6 +71,18 @@ ics_url = { keyring = "outlook-ics" }
 # [notifications]); 0 for none.
 remind_minutes = 5
 
+# Sentry issues, read with the sentry CLI (cli.sentry.dev) and its own
+# sign-in (`sentry auth login`); Kanso keeps no Sentry token. On when the CLI
+# is installed.
+[sentry]
+enabled = true
+program = "sentry"
+# "org/" for every project of the organization, "org/project" for one; empty
+# for the one organization the CLI is signed in to.
+target = ""
+query = "is:unresolved"
+limit = 100
+
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
 # component or label named like the repo or an alias, or named in its summary
@@ -110,6 +122,8 @@ gitlab_interval_secs = 30
 gitlab_active_interval_secs = 10
 # Calendars change slowly, so Outlook polls far less often.
 outlook_interval_secs = 120
+# Each Sentry listing runs the CLI for a few seconds.
+sentry_interval_secs = 300
 
 [ui]
 # mine-unassigned: your tickets, with unassigned tickets in a lane below them

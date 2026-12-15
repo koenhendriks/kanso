@@ -11,6 +11,7 @@ mod gitlab;
 mod jira;
 mod outlook;
 mod paths;
+mod sentry;
 mod setup;
 mod singleton;
 mod slack;

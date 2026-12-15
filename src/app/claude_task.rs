@@ -89,6 +89,7 @@ fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
             ticket(state, key)
         }
         Focus::Slack(_) => super::slack_view::task(state),
+        Focus::Sentry(_) => super::sentry_view::task(state),
     }
 }
 

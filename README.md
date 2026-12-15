@@ -194,7 +194,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 | Key | Action |
 |---|---|
-| `Alt+1` to `Alt+7` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Outlook / Settings (shown as tabs in the title bar) |
+| `Alt+1` to `Alt+8` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Outlook / Sentry / Settings (shown as tabs in the title bar) |
 | `[` / `]` | the previous / next view, wrapping around |
 | `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
@@ -232,6 +232,16 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 Any of these can be moved to another key under `[keys]` in the config, for example `refresh = "f5"`; the status bar and `?` then show the new key. `config.example.toml` lists the action names.
 
+## Sentry
+
+Alt+7 lists the issues in Sentry, the latest seen first, through the [`sentry` CLI](https://cli.sentry.dev) and its own sign-in (`sentry auth login`): Kanso keeps no Sentry token and works with sentry.io and self-hosted Sentry alike. Each row shows the level (a colored dot), the title, how many events and how long ago the last one, and under it the short id, the culprit and the ticket or merge request that names the issue. Beside the list are the selected issue's details: its status, priority, events and users, when it was first and last seen, release and environment, the request it came from, then its latest event's exceptions, cause first, with your own code's frames and the line each stopped on (library frames folded into a count), and its tags. `Enter` moves into the details to scroll them (`j`/`k`, `Ctrl-d`/`Ctrl-u`), `Esc` back; on a narrow terminal they open over the list.
+
+`/` filters by short id, title, culprit, project or level. `o` opens the issue in Sentry, `y` copies its link, `r` lists again. The list refreshes every five minutes (`sentry_interval_secs` under `[sync]`) and is cached between runs; each issue's details are fetched when it is selected, one at a time.
+
+Sentry does not link issues to Jira tickets or merge requests itself, so Kanso links what mentions the issue: a ticket whose summary, description or comments name its short id (`Fixes STOREFRONT-3K`) or its Sentry address, and a merge request whose title, branch or description does (and the merge requests of such a ticket). `\` goes to that ticket, `O` to the merge request, `Y` copies the ticket's link, `M` comments on it, `A`/`R` assign or review the merge request. `c` starts Claude on the issue with `sentry.md`: in the ticket's or merge request's worktree when one mentions it, else in the repository named like the Sentry project, with the exception, stack and tags in the prompt.
+
+`[sentry]` in the config (also on the Settings screen) sets what is listed: `target` (`org/` for all of an organization's projects, `org/project` for one, empty for the one organization the CLI is signed in to), `query` in Sentry's search syntax (default `is:unresolved`) and `limit` (100). `enabled = false` turns the view off; without the CLI installed it says so. The palette finds issues by id or title, and "Go to Sentry" opens the view.
+
 ## Claude Code sessions
 
 Pressing `c` on a ticket:
@@ -253,6 +263,7 @@ Pressing `c` on a ticket:
 | a failed job | `failed-job.md` | find out why it failed and fix it |
 | an item on the Dashboard | as for its ticket or merge request | as above; a finished session opens in the Claude view |
 | a Slack conversation or thread | `slack.md` | help you answer it; when it names a ticket or merge request Kanso knows, Claude works on that one |
+| a Sentry issue | `sentry.md` | find the cause in the code and propose a fix, without changing code yet; in the work of the ticket or merge request that mentions the issue |
 | New chat, atop the Claude view | `chat.md` | nothing: empty by default, Claude waits for your first message |
 
 Merge request work runs on the merge request's branch, with the merge request, its threads, its ticket and (for a failed job) the end of the job's log in Claude's context. Threads and failed jobs always start a new session; tickets and merge requests offer to resume the last one of the same kind. Each session keeps its own context file, so a review and a fix for a failed job of the same merge request do not mix.
@@ -271,7 +282,7 @@ Alt+4 lists every Claude session Kanso started: the running ones, then the ones 
 
 The Claude tab in the title bar carries a live count, visible from every view: a braille spinner (animated while any session runs) with how many sessions are working, and a green dot with how many have finished a turn and wait for you. A session busy with a background agent or a permission prompt counts as working.
 
-`Enter` (or `c`) opens the session in the view itself, between Kanso's title bar and status bar, with the list of sessions kept beside it as a sidebar and the open one highlighted there. Under each session's name the sidebar shows the model and effort it runs with (`opus 5.5 high`), as its transcript records them, so a model or effort changed in Claude (`/model`) shows too; the list shows them after the item's title. It is the real `claude`, and every key goes to it (including `Shift+Enter` and `Shift+Tab`, carried through with the kitty keyboard protocol) and the mouse wheel scrolls its history, except `Ctrl-]`, which moves to the sidebar (so does `←` at the start of Claude's empty input, where Claude would open its agents view; with text typed it moves the cursor as usual), and `Alt+1` to `Alt+7`, which still switch views (the session stays open, and Alt+4 brings it back). In the sidebar, `Enter` opens another session in its place, `Ctrl-]` or `l` goes back to Claude and `Esc` closes the session, leaving the list over the whole view; the session keeps running. An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and opens it here.
+`Enter` (or `c`) opens the session in the view itself, between Kanso's title bar and status bar, with the list of sessions kept beside it as a sidebar and the open one highlighted there. Under each session's name the sidebar shows the model and effort it runs with (`opus 5.5 high`), as its transcript records them, so a model or effort changed in Claude (`/model`) shows too; the list shows them after the item's title. It is the real `claude`, and every key goes to it (including `Shift+Enter` and `Shift+Tab`, carried through with the kitty keyboard protocol) and the mouse wheel scrolls its history, except `Ctrl-]`, which moves to the sidebar (so does `←` at the start of Claude's empty input, where Claude would open its agents view; with text typed it moves the cursor as usual), and `Alt+1` to `Alt+8`, which still switch views (the session stays open, and Alt+4 brings it back). In the sidebar, `Enter` opens another session in its place, `Ctrl-]` or `l` goes back to Claude and `Esc` closes the session, leaving the list over the whole view; the session keeps running. An ended session continues in the folder it worked in. `c` anywhere else starts or resumes Claude the same way and opens it here.
 
 The sessions run on Kanso's own tmux server (`tmux -L kanso`), so they keep running when you switch views or quit Kanso, and are there again when it starts; tmux is needed for this, and `kanso doctor` checks it. Sessions started before the Claude view, in a window of your own tmux, are listed too: `Enter` switches your tmux to that window, and once such a session ends it continues in the Claude view.
 
@@ -289,7 +300,7 @@ If Kanso is ever killed in a way that leaves your terminal in a strange state, r
 
 ## Doctor
 
-`kanso doctor` checks everything Kanso depends on in one go: the config, signing in to Jira, GitLab and Slack, each repository (and which GitLab project it checks out), `git`, `claude` (including the flags Kanso uses), `tmux`, the notification daemon and the cache. Each line says what is wrong and what to do; it exits non-zero when something Kanso needs does not work.
+`kanso doctor` checks everything Kanso depends on in one go: the config, signing in to Jira, GitLab, Slack and Sentry, each repository (and which GitLab project it checks out), `git`, `claude` (including the flags Kanso uses), `tmux`, the notification daemon and the cache. Each line says what is wrong and what to do; it exits non-zero when something Kanso needs does not work.
 
 ## Notifications
 
@@ -299,7 +310,7 @@ Each notification plays a sound: Kanso's `default` unless you pick another. Kans
 
 ## Settings
 
-Alt+7 shows the settings: Jira, GitLab, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, a sound from the list of sounds, a notification opens its own settings, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+Alt+8 shows the settings: Jira, GitLab, Sentry, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, a sound from the list of sounds, a notification opens its own settings, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
 
 Under Repositories, after GitLab, are the checkouts Claude works in (`[[repos]]` in the config), with the GitLab project each one checks out. `Enter` on a repository moves into its settings beside the list: its aliases (other names tickets use for it, such as `rf`), the Jira projects, components and labels whose tickets go to it, whether it is a default, its worktree strategy and the setup commands run in a new worktree. `Enter` types a list (comma-separated, the commands separated by `;`) or flips the others, `x` clears one and `Esc` goes back. While you type Jira projects, components or labels, what Jira has is listed below them, the ones on your board first, and narrowed down as you type: `↑`/`↓` pick one and `Tab` puts it in place of the word you are typing; `Enter` does the same for a word that is not one of them yet, and keeps the list once it is. Components come from the repository's Jira projects, or from the projects on your board when it has none. `Enter` on "Add a repository" types the path of another one (`Tab` completes it) and adds it once it is a git checkout not listed yet; `x` on a repository removes it from the config, after asking, and leaves the checkout itself alone. All of this is written right away, without `s`, and only the key changed is touched. Claude can start in a new repository at once; merge requests from its `origin` show after a restart.
 

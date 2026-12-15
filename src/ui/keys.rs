@@ -5,8 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::keymap::{self, Action, Keymap};
 use crate::app::state::{
-    ClaudeFocus, Focus, ItemView, Mode, MrPane, OutlookFocus, SettingsFocus, SlackFocus,
-    TicketPane, View,
+    ClaudeFocus, Focus, ItemView, Mode, MrPane, OutlookFocus, SentryFocus, SettingsFocus,
+    SlackFocus, TicketPane, View,
 };
 
 /// A key, or keys, and what it does there. An empty key is a hint without
@@ -235,7 +235,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Claude(ClaudeFocus::Session) => &[
             ("ctrl-]", "sessions"),
             ("ctrl-k", "palette"),
-            ("alt+1..7", "views"),
+            ("alt+1..8", "views"),
             ("", "other keys go to Claude"),
         ],
         Focus::Claude(ClaudeFocus::Sidebar) => &[
@@ -403,6 +403,35 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("esc", "back"),
             ("?", "help"),
         ],
+        Focus::Sentry(SentryFocus::List) => &[
+            ("j/k", "move"),
+            ("⏎", "details"),
+            ("c/C", "claude"),
+            ("o", "sentry"),
+            ("y", "copy link"),
+            ("\\", "ticket"),
+            ("O", "mr"),
+            ("Y", "copy ticket link"),
+            ("M", "comment"),
+            ("/", "filter"),
+            ("r", "refresh"),
+            ("[/]", "views"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
+        Focus::Sentry(SentryFocus::Detail) => &[
+            ("j/k", "scroll"),
+            ("ctrl-d/u", "page"),
+            ("c/C", "claude"),
+            ("o", "sentry"),
+            ("y", "copy link"),
+            ("\\", "ticket"),
+            ("O", "mr"),
+            ("Y", "copy ticket link"),
+            ("M", "comment"),
+            ("esc", "back"),
+            ("?", "help"),
+        ],
         Focus::Mr(MrPane::Image { .. }) => &[
             ("j/k", "next/previous"),
             ("c/C", "claude"),
@@ -416,8 +445,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
     (
-        "alt+1..7",
-        "dashboard / board / merge requests / claude / slack / settings / outlook",
+        "alt+1..8",
+        "dashboard / board / merge requests / claude / slack / outlook / sentry / settings",
     ),
     ("[/]", "previous / next view"),
     ("g/G", "first / last"),
@@ -476,6 +505,7 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
         Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),
         Focus::Settings(SettingsFocus::List) => Some((View::Settings, Mode::Board)),
         Focus::Outlook(_) => Some((View::Outlook, Mode::Board)),
+        Focus::Sentry(_) => Some((View::Sentry, Mode::Board)),
     };
     let ascii = super::glyphs::ascii();
     list.iter()

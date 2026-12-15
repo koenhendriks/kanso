@@ -315,6 +315,22 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             key,
             result: Ok(()),
         }),
+        Cmd::SentryList => Some(Msg::Sentry(crate::app::msg::SentryEvent::Listed(Ok(
+            crate::domain::sentry::SentryList {
+                issues: sentry_issues(Timestamp::now()),
+                at: Timestamp::now(),
+            },
+        )))),
+        Cmd::SentryDetail(short_id) => {
+            let issue = sentry_issues(Timestamp::now())
+                .into_iter()
+                .find(|i| i.short_id == short_id)?;
+            let detail = sentry_detail(&issue);
+            Some(Msg::Sentry(crate::app::msg::SentryEvent::Detail {
+                short_id,
+                result: Ok(Box::new((issue, detail))),
+            }))
+        }
         Cmd::OutlookFetch { week_start } => {
             Some(Msg::Outlook(crate::app::msg::OutlookEvent::Finished {
                 events: outlook_week(Timestamp::now(), week_start),
@@ -510,6 +526,7 @@ pub fn state(now: Timestamp) -> State {
     state.gitlab.sync.last_ok = Some(now - 12.seconds());
     state.slack = slack(now);
     state.outlook = outlook(now);
+    state.sentry = sentry(now);
 
     let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
@@ -1009,6 +1026,165 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
 
 /// A made-up week of meetings, so Alt+6 has something to show without M365.
 /// Built around `now`, so the demo always opens on the current week.
+#[cfg(test)]
+pub fn sentry_for_tests(now: Timestamp) -> crate::app::state::Sentry {
+    sentry(now)
+}
+
+fn sentry(now: Timestamp) -> crate::app::state::Sentry {
+    use crate::app::state::{Loadable, Sentry, SentryOn};
+    let mut on = SentryOn::new();
+    let issues = sentry_issues(now);
+    if let Some(first) = issues.first() {
+        on.details.insert(
+            first.short_id.clone(),
+            Loadable::Ready(sentry_detail(first)),
+        );
+    }
+    on.issues = Loadable::Ready(issues);
+    on.at = Some(now - 50.seconds());
+    Sentry::On(Box::new(on))
+}
+
+/// Made-up issues: one mentioned by a merge request (SHOP-150's), the rest
+/// linked to nothing.
+fn sentry_issues(now: Timestamp) -> Vec<crate::domain::sentry::SentryIssue> {
+    let issue = |id: &str, short: &str, title: &str, culprit: &str, level: &str| {
+        crate::domain::sentry::SentryIssue {
+            id: id.into(),
+            short_id: short.into(),
+            title: title.into(),
+            culprit: culprit.into(),
+            project: "storefront".into(),
+            level: level.into(),
+            status: "unresolved".into(),
+            substatus: Some("ongoing".into()),
+            priority: Some("high".into()),
+            count: 0,
+            users: 0,
+            first_seen: Some(now - (9 * 24).hours()),
+            last_seen: Some(now - 4.minutes()),
+            permalink: format!("https://sentry.example.com/organizations/acme/issues/{id}/"),
+            assignee: None,
+            unhandled: false,
+            annotations: vec![],
+        }
+    };
+    let mut charge = issue(
+        "4512",
+        "STOREFRONT-3K",
+        "PaymentDeclined: card_declined (soft decline) was not retried",
+        "App\\Payments\\ChargeCard::handle",
+        "error",
+    );
+    charge.count = 1_284;
+    charge.users = 312;
+    charge.unhandled = true;
+    charge.assignee = Some("Noor Bakker".into());
+    let mut total = issue(
+        "4498",
+        "STOREFRONT-3F",
+        "TypeError: Cannot read properties of undefined (reading 'total')",
+        "checkout/summary",
+        "error",
+    );
+    total.count = 87;
+    total.users = 41;
+    total.last_seen = Some(now - 2.hours());
+    let mut export = issue(
+        "4471",
+        "STOREFRONT-2Z",
+        "Slow DB Query: invoices export selects every column",
+        "/admin/invoices/export",
+        "warning",
+    );
+    export.count = 36_615;
+    export.users = 18;
+    export.last_seen = Some(now - 26.hours());
+    let mut search = issue(
+        "4402",
+        "STOREFRONT-2M",
+        "N+1 Query in search filters",
+        "/search",
+        "info",
+    );
+    search.count = 640;
+    search.users = 220;
+    search.last_seen = Some(now - 72.hours());
+    vec![charge, total, export, search]
+}
+
+fn sentry_detail(
+    issue: &crate::domain::sentry::SentryIssue,
+) -> crate::domain::sentry::SentryDetail {
+    use crate::domain::sentry::{SentryDetail, SentryException, SentryFrame};
+    let frame =
+        |file: &str, function: &str, line: u64, in_app: bool, code: Option<&str>| SentryFrame {
+            file: file.into(),
+            function: function.into(),
+            line: Some(line),
+            in_app,
+            code: code.map(str::to_owned),
+        };
+    let (kind, value) = issue.title.split_once(": ").unwrap_or((&issue.title, ""));
+    SentryDetail {
+        event_id: "d3m0".into(),
+        at: issue.last_seen,
+        message: String::new(),
+        release: Some("storefront@2.14.1".into()),
+        environment: Some("production".into()),
+        exceptions: vec![SentryException {
+            kind: kind.into(),
+            value: value.into(),
+            handled: Some(!issue.unhandled),
+            frames: vec![
+                frame(
+                    "/app/Payments/ChargeCard.php",
+                    "App\\Payments\\ChargeCard::handle",
+                    58,
+                    true,
+                    Some("throw PaymentDeclined::fromGateway($response);"),
+                ),
+                frame(
+                    "/vendor/acme/gateway/src/Client.php",
+                    "Acme\\Gateway\\Client::charge",
+                    112,
+                    false,
+                    None,
+                ),
+                frame(
+                    "/vendor/acme/gateway/src/Http.php",
+                    "Acme\\Gateway\\Http::post",
+                    40,
+                    false,
+                    None,
+                ),
+                frame(
+                    "/app/Jobs/RenewSubscription.php",
+                    "App\\Jobs\\RenewSubscription::handle",
+                    31,
+                    true,
+                    Some("$this->charge->handle($subscription->order());"),
+                ),
+                frame(
+                    "/vendor/laravel/framework/src/Queue/Worker.php",
+                    "Worker::process",
+                    410,
+                    false,
+                    None,
+                ),
+            ],
+        }],
+        tags: vec![
+            ("environment".into(), "production".into()),
+            ("release".into(), "storefront@2.14.1".into()),
+            ("runtime".into(), "php 8.4".into()),
+            ("transaction".into(), "App\\Jobs\\RenewSubscription".into()),
+        ],
+        request: None,
+    }
+}
+
 fn outlook(now: Timestamp) -> crate::app::state::Outlook {
     use crate::app::state::{Loadable, Outlook, OutlookOn};
     use crate::domain::outlook::OutlookWeek;
@@ -1328,6 +1504,7 @@ fn mr(iid: u64, branch: &str, title: &str, author: &str, now: Timestamp) -> Merg
         updated_at: now - (500 - iid as i64).minutes(),
         merged_at: None,
         mentions: vec![],
+        sentry_refs: vec![],
         authored_by_me: author == ME,
         review_requested: author != ME,
         partial: false,
@@ -1357,6 +1534,7 @@ fn gitlab(now: Timestamp) -> GitlabSnapshot {
     );
     retry.draft = true;
     retry.pipeline = Some(PipelineStatus::Running);
+    retry.sentry_refs = vec!["STOREFRONT-3K".into()];
 
     let mut vat = mr(
         476,

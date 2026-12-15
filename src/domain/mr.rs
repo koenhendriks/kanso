@@ -155,6 +155,10 @@ pub struct MergeRequest {
     /// Ticket keys its description mentions; the text itself is not kept.
     #[serde(default)]
     pub mentions: Vec<IssueKey>,
+    /// Words in its description that may name a Sentry issue
+    /// (`domain::sentry::references`).
+    #[serde(default)]
+    pub sentry_refs: Vec<String>,
     pub authored_by_me: bool,
     pub review_requested: bool,
     /// Only known from Jira's development panel: state and link, but no
@@ -252,6 +256,7 @@ impl JiraMrRef {
             updated_at: Timestamp::UNIX_EPOCH,
             merged_at: None,
             mentions: vec![],
+            sentry_refs: vec![],
             authored_by_me: false,
             review_requested: false,
             partial: true,
