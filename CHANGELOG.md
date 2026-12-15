@@ -2,6 +2,12 @@
 
 What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
 
+## 0.5.0 (2026-12-15)
+
+- Keep GitLab queries under the complexity limit
+- Comment on Jira tickets, and try a notification from the settings
+- Play a sound with notifications, picked per notification
+
 ## 0.4.0 (2026-12-14)
 
 - Pick the model and effort when opening a chat in a repo
