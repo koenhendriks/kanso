@@ -2,6 +2,15 @@
 
 What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
 
+## 0.6.0 (2026-12-15)
+
+- Resolve, archive and share Sentry issues, and show them on their work
+- Add a Sentry view
+- Draw the tray icon's k smoothly at panel sizes
+- Add a tray icon to bring Kanso up, restart or quit it
+- Turn a notification's sound off and on
+- Show news once when two sources tell it
+
 ## 0.5.1 (2026-12-15)
 
 - Give the lane with the cursor its room, and show what a lane hides
