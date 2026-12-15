@@ -667,8 +667,13 @@ fn notification(state: &State, item: &Item) -> Option<Notification> {
     // Shown once per occurrence: a Claude turn that ended, a change to the
     // merge request.
     let version = item.at.map(|at| at.to_string()).unwrap_or_default();
+    let subject = match &item.subject {
+        Subject::Ticket(key) => key.0.clone(),
+        Subject::Mr(id) => id.0.clone(),
+    };
     Some(Notification {
         id: format!("dashboard:{}:{version}", item.id()),
+        subject,
         kind,
         title,
         body: about,

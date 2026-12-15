@@ -69,11 +69,62 @@ impl EventKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notification {
     pub id: String,
+    /// What it is about (a merge request, a ticket, a meeting), so news
+    /// two sources both tell about it is shown once (`Recent`).
+    pub subject: String,
     pub kind: EventKind,
     pub title: String,
     pub body: String,
     /// Shown as critical: something of mine broke.
     pub urgent: bool,
+}
+
+impl EventKind {
+    /// Kinds that tell the same news about one subject, raised by different
+    /// sources at about the same time: a sync sees a new thread and the
+    /// dashboard then sees it waits for my reply; an approval or a passed
+    /// pipeline makes a merge request ready to merge.
+    const OVERLAPPING: [(Self, Self); 5] = [
+        (Self::NewThread, Self::AwaitingReply),
+        (Self::MrApproved, Self::ReadyToMerge),
+        (Self::PipelinePassed, Self::ReadyToMerge),
+        (Self::PipelinePassed, Self::DraftReady),
+        (Self::ReviewRequested, Self::TeamReview),
+    ];
+
+    fn overlaps(self, other: Self) -> bool {
+        Self::OVERLAPPING
+            .iter()
+            .any(|&(a, b)| (a, b) == (self, other) || (b, a) == (self, other))
+    }
+}
+
+/// The notifications shown lately, to hold back one that overlaps another
+/// kind shown about the same subject. The same kind again is news of its
+/// own (a second thread), told apart by its id.
+#[derive(Debug, Default)]
+pub struct Recent {
+    shown: Vec<(String, EventKind, i64)>,
+}
+
+impl Recent {
+    /// The second source follows within seconds (after a merge request's
+    /// details are fetched); this leaves room for a slow fetch.
+    const WINDOW_SECS: i64 = 10 * 60;
+
+    /// Whether `notification` is news, at `now` in seconds; it is
+    /// remembered when it is.
+    pub fn admit(&mut self, notification: &Notification, now: i64) -> bool {
+        self.shown.retain(|(.., at)| now - at < Self::WINDOW_SECS);
+        let told = self.shown.iter().any(|(subject, kind, _)| {
+            *subject == notification.subject && kind.overlaps(notification.kind)
+        });
+        if !told {
+            self.shown
+                .push((notification.subject.clone(), notification.kind, now));
+        }
+        !told
+    }
 }
 
 /// Merge request events between two GitLab syncs. `me` is my GitLab
@@ -99,6 +150,7 @@ pub fn gitlab_changes(
         if !mr.authored_by_me && newly_requested && !mr.approved_by.iter().any(|u| u == me) {
             out.push(Notification {
                 id: format!("review_requested:{id}"),
+                subject: id.0.clone(),
                 kind: EventKind::ReviewRequested,
                 title: format!("Review requested: {name}"),
                 body: format!("{} by {}", mr.title, mr.author.name),
@@ -117,6 +169,7 @@ pub fn gitlab_changes(
             match mr.pipeline {
                 Some(PipelineStatus::Failed) => out.push(Notification {
                     id: format!("pipeline_failed:{id}:{run}"),
+                    subject: id.0.clone(),
                     kind: EventKind::PipelineFailed,
                     title: format!("Pipeline failed: {name}"),
                     body: mr.title.clone(),
@@ -130,6 +183,7 @@ pub fn gitlab_changes(
                 {
                     out.push(Notification {
                         id: format!("pipeline_passed:{id}:{run}"),
+                        subject: id.0.clone(),
                         kind: EventKind::PipelinePassed,
                         title: format!("Pipeline passed: {name}"),
                         body: mr.title.clone(),
@@ -146,6 +200,7 @@ pub fn gitlab_changes(
         {
             out.push(Notification {
                 id: format!("mr_approved:{id}:{approver}"),
+                subject: id.0.clone(),
                 kind: EventKind::MrApproved,
                 title: format!("Approved: {name}"),
                 body: format!("{approver} approved {}", mr.title),
@@ -156,6 +211,7 @@ pub fn gitlab_changes(
             let new = mr.unresolved_threads - previous.unresolved_threads;
             out.push(Notification {
                 id: format!("new_thread:{id}:{}", mr.updated_at.as_second()),
+                subject: id.0.clone(),
                 kind: EventKind::NewThread,
                 title: format!("New review thread: {name}"),
                 body: match new {
@@ -198,6 +254,7 @@ pub fn jira_changes(
         if !mine(previous) {
             out.push(Notification {
                 id: format!("assigned_to_me:{key}:{updated}"),
+                subject: key.0.clone(),
                 kind: EventKind::AssignedToMe,
                 title: format!("Assigned to you: {key}"),
                 body: issue.summary.clone(),
@@ -206,6 +263,7 @@ pub fn jira_changes(
         } else if previous.status.id != issue.status.id {
             out.push(Notification {
                 id: format!("status_changed:{key}:{}:{updated}", issue.status.id),
+                subject: key.0.clone(),
                 kind: EventKind::StatusChangedByOther,
                 title: format!("{key} moved to {}", issue.status.name),
                 body: issue.summary.clone(),
@@ -235,6 +293,45 @@ mod tests {
 
     fn kinds(changes: &[Notification]) -> Vec<EventKind> {
         changes.iter().map(|c| c.kind).collect()
+    }
+
+    #[test]
+    fn news_two_sources_tell_about_one_merge_request_is_shown_once() {
+        let told = |subject: &str, kind, id: &str| Notification {
+            id: id.into(),
+            subject: subject.into(),
+            kind,
+            title: String::new(),
+            body: String::new(),
+            urgent: false,
+        };
+        let mut recent = Recent::default();
+        let at = 1_000_000;
+        assert!(recent.admit(&told("shop/storefront!8", EventKind::NewThread, "a"), at));
+        // The dashboard sees the same thread wait for a reply.
+        assert!(!recent.admit(
+            &told("shop/storefront!8", EventKind::AwaitingReply, "b"),
+            at + 5
+        ));
+        // Another merge request, or other news, still shows.
+        assert!(recent.admit(
+            &told("shop/storefront!9", EventKind::AwaitingReply, "c"),
+            at + 5
+        ));
+        assert!(recent.admit(
+            &told("shop/storefront!8", EventKind::PipelineFailed, "d"),
+            at + 5
+        ));
+        // A second thread is news of its own.
+        assert!(recent.admit(
+            &told("shop/storefront!8", EventKind::NewThread, "e"),
+            at + 60
+        ));
+        // Long after, it waits for a reply again.
+        assert!(recent.admit(
+            &told("shop/storefront!8", EventKind::AwaitingReply, "f"),
+            at + 60 + Recent::WINDOW_SECS
+        ));
     }
 
     #[test]

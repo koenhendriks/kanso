@@ -333,6 +333,7 @@ pub struct Executor {
     pub term_size: (u16, u16),
     /// The palette's search that waits for typing to pause, or runs.
     pub palette_search: Option<JoinHandle<()>>,
+    pub notified: Arc<std::sync::Mutex<crate::domain::notify::Recent>>,
 }
 
 /// How long typing in the palette pauses before Jira and GitLab are asked.
@@ -670,7 +671,7 @@ impl Executor {
                 if wanted.is_empty() {
                     return;
                 }
-                let store = self.store.clone();
+                let (store, recent) = (self.store.clone(), self.notified.clone());
                 let (sounds, settings) = (self.sounds.clone(), settings.clone());
                 tokio::spawn(async move {
                     let ids: Vec<String> = wanted.iter().map(|n| n.id.clone()).collect();
@@ -683,10 +684,21 @@ impl Executor {
                         }),
                         None => ids,
                     };
-                    let shown: Vec<Notification> = wanted
-                        .into_iter()
-                        .filter(|n| fresh.contains(&n.id))
-                        .collect();
+                    let now = jiff::Timestamp::now().as_second();
+                    let shown: Vec<Notification> = {
+                        let mut recent = recent.lock().unwrap_or_else(|e| e.into_inner());
+                        wanted
+                            .into_iter()
+                            .filter(|n| fresh.contains(&n.id))
+                            .filter(|n| {
+                                let news = recent.admit(n, now);
+                                if !news {
+                                    tracing::debug!(id = %n.id, "already told about it");
+                                }
+                                news
+                            })
+                            .collect()
+                    };
                     // Several at once ring once, with the first one's sound.
                     if let Some(first) = shown.first() {
                         let (sound, volume) = settings.sound(first.kind);

@@ -228,6 +228,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<()> {
         chats: HashMap::new(),
         tmux_config,
         sounds: crate::sound::Sounds::new(&paths.config, &paths.cache_dir),
+        notified: Default::default(),
         embedded: None,
         term_size: (80, 24),
         palette_search: None,
