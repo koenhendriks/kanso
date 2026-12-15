@@ -58,6 +58,14 @@ pub enum Cmd {
         sound: String,
         volume: u8,
     },
+    /// A notification shown from the settings with its sound, to see and
+    /// hear what one looks like.
+    TestNotification {
+        title: String,
+        body: String,
+        sound: String,
+        volume: u8,
+    },
     /// Renders the task's prompt file for editing before the launch (`C`).
     LoadPrompt(Box<Task>),
     /// `Ctrl-z`; handled by the app loop, which owns the terminal.
@@ -195,6 +203,11 @@ pub enum Cmd {
     },
     /// A ticket that is not on the board.
     FetchIssue(IssueKey),
+    /// Adds a comment to a ticket, written as Markdown.
+    AddComment {
+        key: IssueKey,
+        body: String,
+    },
     /// The latest comments of a ticket, for its detail, as of its `updated`.
     /// `images` resolves the attachments a comment's Markdown references.
     FetchComments {
@@ -433,19 +446,25 @@ fn teams_handler() -> Option<String> {
 
 /// Talks to the desktop's notification daemon, which can block.
 fn show_notification(notification: &Notification) {
-    let mut shown = notify_rust::Notification::new();
-    shown
-        .appname("kanso")
-        .summary(&notification.title)
-        .body(&notification.body);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if notification.urgent {
-        shown.urgency(notify_rust::Urgency::Critical);
-    }
-    match shown.show() {
-        Ok(_) => tracing::info!(id = %notification.id, "notified"),
+    match show(&notification.title, &notification.body, notification.urgent) {
+        Ok(()) => tracing::info!(id = %notification.id, "notified"),
         Err(err) => tracing::warn!(id = %notification.id, %err, "could not show a notification"),
     }
+}
+
+fn show(title: &str, body: &str, urgent: bool) -> Result<(), String> {
+    let mut shown = notify_rust::Notification::new();
+    shown.appname("kanso").summary(title).body(body);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if urgent {
+        shown.urgency(notify_rust::Urgency::Critical);
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = urgent;
+    shown
+        .show()
+        .map(|_| ())
+        .map_err(|err| format!("no notification shown: {err}"))
 }
 
 /// Each session's activity; one whose transcript is missing or unreadable
@@ -959,6 +978,15 @@ impl Executor {
                         key,
                         result: result.map(Box::new),
                     });
+                });
+            }
+            Cmd::AddComment { key, body } => {
+                let (jira, tx) = (self.jira.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let request = Request::write(format!("comment on {key}"));
+                    let adf = crate::jira::adf::from_markdown(&body);
+                    let result = request.finish(jira.add_comment(&key.0, adf).await);
+                    let _ = tx.send(Msg::CommentAdded { key, body, result });
                 });
             }
             Cmd::FetchComments {
@@ -1627,6 +1655,24 @@ impl Executor {
                     let _ = tx.send(Msg::Settings(SettingsEvent::Loaded(result)));
                     // After Loaded, which makes the screen they go on.
                     let _ = tx.send(Msg::Settings(SettingsEvent::Sounds(sounds.user_names())));
+                });
+            }
+            Cmd::TestNotification {
+                title,
+                body,
+                sound,
+                volume,
+            } => {
+                let (sounds, tx) = (self.sounds.clone(), self.tx.clone());
+                tokio::task::spawn_blocking(move || {
+                    let shown = show(&title, &body, false);
+                    let played = sounds.play(&sound, volume);
+                    let result = shown.and(played);
+                    match &result {
+                        Ok(()) => tracing::info!(%sound, volume, "test notification shown"),
+                        Err(err) => tracing::warn!(%sound, %err, "test notification"),
+                    }
+                    let _ = tx.send(Msg::Settings(SettingsEvent::Played(result)));
                 });
             }
             Cmd::PlaySound { sound, volume } => {

@@ -307,6 +307,8 @@ pub enum Do {
     Verdict,
     /// The address of the ticket it belongs to.
     CopyTicketLink,
+    /// Write a comment on it (a ticket) or on its ticket.
+    Comment,
     CopyParentLink,
     OpenMr,
     GoToTicket,
@@ -793,6 +795,12 @@ fn candidates(state: &State) -> Vec<Entry> {
                 kind.used_for().to_owned(),
                 format!("prompts/{}", kind.file_name()),
             ),
+            SettingsRow::TestNotification => (
+                None,
+                "Test notification".to_owned(),
+                "Show a notification and play its sound".to_owned(),
+                "Notifications".to_owned(),
+            ),
             SettingsRow::Ignored => (
                 None,
                 "Ignored items".to_owned(),
@@ -848,6 +856,7 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
     }
     if !is_ticket && let Some(key) = ticket_of(state, target) {
         list.push((Do::GoToTicket, "Its ticket", "\\"));
+        list.push((Do::Comment, "Comment on its ticket", "M"));
         if state.ticket_url(&key).is_some() {
             list.push((Do::CopyTicketLink, "Copy its ticket's link", ""));
         }
@@ -984,6 +993,7 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
                 (Do::Worktree, "Worktree", "w"),
             ]);
             list.extend([
+                (Do::Comment, "Comment", "M"),
                 (Do::Browser, "Open in Jira", "o"),
                 (Do::CopyLink, "Copy link", "y"),
                 (Do::Ignore, "Ignore", "i"),
@@ -1506,7 +1516,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
     let mut cmds = vec![remember(state, target)];
     if matches!(
         what,
-        Do::GoToTicket | Do::CopyTicketLink | Do::CopyParentLink
+        Do::GoToTicket | Do::CopyTicketLink | Do::CopyParentLink | Do::Comment
     ) {
         let Some(key) = ticket_of(state, target) else {
             state.notice = Some(Notice::info("No ticket is linked to this"));
@@ -1514,6 +1524,10 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         };
         cmds.extend(match what {
             Do::GoToTicket => update::open_ticket(state, &key),
+            Do::Comment => {
+                super::comment::open_for(state, key);
+                vec![]
+            }
             Do::CopyParentLink => state
                 .issue(&key)
                 .and_then(|issue| issue.parent.as_ref())

@@ -268,6 +268,16 @@ impl JiraClient {
         .await
     }
 
+    /// Adds a comment, its body in Jira's document format.
+    pub async fn add_comment(&self, key: &str, body: serde_json::Value) -> Result<(), JiraError> {
+        self.send(
+            reqwest::Method::POST,
+            &format!("/rest/api/3/issue/{key}/comment"),
+            &serde_json::json!({ "body": body }),
+        )
+        .await
+    }
+
     pub async fn transitions(&self, key: &str) -> Result<Vec<dto::Transition>, JiraError> {
         let page: dto::Transitions = self
             .get(

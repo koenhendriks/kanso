@@ -86,6 +86,18 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             (dir, *field),
             (&state.claude_models, *choices),
         ),
+        Modal::Comment { key, editor } => {
+            let screen = frame.area();
+            let width = (screen.width * 3 / 5).clamp(40.min(screen.width), screen.width);
+            let height = (screen.height * 2 / 5).clamp(8.min(screen.height), screen.height);
+            render_editor(
+                frame,
+                centered(screen, width, height),
+                &format!("Comment on {key}"),
+                "markdown · ctrl-s send · esc cancel",
+                editor,
+            );
+        }
         Modal::Reply { target, editor } => {
             let screen = frame.area();
             let width = (screen.width * 3 / 5).clamp(40.min(screen.width), screen.width);

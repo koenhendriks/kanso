@@ -87,6 +87,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Reply { .. })) {
                 return thread::reply_key(state, key);
             }
+            if matches!(state.modal, Some(Modal::Comment { .. })) {
+                return super::comment::key(state, key);
+            }
             if matches!(state.modal, Some(Modal::Palette(_))) {
                 return palette::key(state, key);
             }
@@ -219,6 +222,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::PickRepo { .. })) {
                 launch::pick_repo_paste(state, &text);
+                state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::Comment { .. })) {
+                super::comment::paste(state, &text);
                 state.dirty = true;
             }
             if matches!(state.modal, Some(Modal::Reply { .. })) {
@@ -374,6 +381,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if state.opened() == Some(&key) {
                 return fetch_details(state);
             }
+            vec![]
+        }
+        Msg::CommentAdded { key, body, result } => {
+            super::comment::added(state, key, body, result);
             vec![]
         }
         Msg::Comments {
@@ -693,6 +704,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     // a ticket on the dashboard copies its own link (dashboard::act).
     if action == Action::OpenMr && state.view != View::MergeRequests {
         return open_mr_in_view(state);
+    }
+    if action == Action::Comment {
+        return super::comment::open(state);
     }
     if action == Action::CopyTicketLink {
         let found = state
@@ -3059,6 +3073,68 @@ mod tests {
             state,
             branch: "whatever".into(),
         }
+    }
+
+    #[test]
+    fn m_comments_on_the_ticket_in_view_and_a_refused_comment_comes_back() {
+        use crate::domain::{Comment, Comments};
+
+        let mut state = kan_board();
+        let enter = || Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        update(&mut state, enter());
+        update(&mut state, enter());
+        let ticket = IssueKey::from("KAN-1");
+        let updated = state.issues[&ticket].updated;
+        update(
+            &mut state,
+            Msg::Comments {
+                key: ticket.clone(),
+                updated,
+                result: Ok(Comments {
+                    latest: vec![Comment {
+                        author: "Ada".into(),
+                        created: None,
+                        body_md: "Can we ship this?".into(),
+                    }],
+                    total: 1,
+                }),
+            },
+        );
+
+        update(&mut state, key('M'));
+        assert!(matches!(&state.modal, Some(Modal::Comment { key: k, .. }) if *k == ticket));
+        for c in "Yes, **today**".chars() {
+            update(&mut state, key(c));
+        }
+        let cmds = update(&mut state, ctrl('s'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::AddComment { key: k, body }] if *k == ticket && body == "Yes, **today**"
+        ));
+        assert_eq!(state.modal, None);
+        let shown = |state: &State| match &state.comments[&ticket].1 {
+            Loadable::Ready(comments) => comments
+                .latest
+                .iter()
+                .map(|c| c.body_md.clone())
+                .collect::<Vec<_>>(),
+            other => panic!("comments: {other:?}"),
+        };
+        assert_eq!(shown(&state), ["Yes, **today**", "Can we ship this?"]);
+
+        update(
+            &mut state,
+            Msg::CommentAdded {
+                key: ticket.clone(),
+                body: "Yes, **today**".into(),
+                result: Err("403 Forbidden".into()),
+            },
+        );
+        assert_eq!(shown(&state), ["Can we ship this?"]);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Comment { editor, .. }) if editor.text() == "Yes, **today**"
+        ));
     }
 
     fn kan_board() -> State {
@@ -6330,7 +6406,10 @@ mod tests {
     }
 
     fn go_to(state: &mut State, label: &str) {
-        let target = crate::app::state::SettingsRow::Field(field(label));
+        go_to_row(state, crate::app::state::SettingsRow::Field(field(label)));
+    }
+
+    fn go_to_row(state: &mut State, target: crate::app::state::SettingsRow) {
         update(state, key('g'));
         for _ in 0..crate::app::state::SettingsRow::all(state.repos.len()).len() {
             if settings(state).cursor == target {
@@ -6357,6 +6436,8 @@ mod tests {
         );
         let played = |cmds: &[Cmd]| match cmds {
             [Cmd::PlaySound { sound, volume }] => Some((sound.clone(), *volume)),
+            // `p` on a notification tries it whole: shown, with its sound.
+            [Cmd::TestNotification { sound, volume, .. }] => Some((sound.clone(), *volume)),
             _ => None,
         };
 
@@ -6398,6 +6479,16 @@ mod tests {
         assert_eq!(settings(&state).value(meeting_sound), None);
         let cmds = update(&mut state, key('p'));
         assert_eq!(played(&cmds), Some(("pling".into(), 80)));
+
+        // Test notification, below the notifications: shown, with the sound
+        // for all.
+        update(&mut state, press(KeyCode::Esc));
+        go_to_row(&mut state, crate::app::state::SettingsRow::TestNotification);
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::TestNotification { sound, volume: 100, .. }] if sound == "pling"
+        ));
     }
 
     #[test]

@@ -70,6 +70,15 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             }
         }
         (_, SettingsRow::Ignored) => render_ignored(frame, side, state, &settings.pane),
+        (_, SettingsRow::TestNotification) => {
+            let inner = side_block(frame, side, "Test notification", false);
+            let text = format!(
+                "Shows a notification as Kanso does, with the sound for all ({}) at {}%, as the settings stand before they are saved. p on a notification's own settings tries that one.",
+                sound_for_all(settings),
+                volume_for_all(settings)
+            );
+            frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), inner);
+        }
         (pane, SettingsRow::Repo(index)) => render_repo(frame, side, state, index, pane),
         (pane, SettingsRow::AddRepo) => render_add_repo(frame, side, pane),
         (_, SettingsRow::Prompt(kind)) => render_prompt_side(frame, side, kind),
@@ -151,6 +160,18 @@ fn render_list(frame: &mut Frame, area: Rect, settings: &SettingsView, state: &S
                 spans.extend(label(kind.title()));
                 spans.push(Span::styled(
                     format!("prompts/{}", kind.file_name()),
+                    theme::muted(),
+                ));
+            }
+            SettingsRow::TestNotification => {
+                spans.extend(label("Test notification"));
+                let enter = if super::glyphs::ascii() {
+                    "enter"
+                } else {
+                    "⏎"
+                };
+                spans.push(Span::styled(
+                    format!("{enter} shows one and plays its sound"),
                     theme::muted(),
                 ));
             }
@@ -376,10 +397,10 @@ fn render_event(
             None => format!("{enter} changes these."),
             Some(EventField::Show) => format!("{enter} turns it on or off."),
             Some(EventField::Sound) => {
-                format!("{enter} picks its sound, x uses the one for all, p plays it.")
+                format!("{enter} picks its sound, x uses the one for all, p tries it.")
             }
             Some(EventField::Volume) => {
-                "←/→ change it by 10, x uses the one for all, p plays it.".to_owned()
+                "←/→ change it by 10, x uses the one for all, p tries it.".to_owned()
             }
         },
         theme::muted(),

@@ -41,6 +41,13 @@ pub enum Msg {
         updated: Timestamp,
         result: Result<crate::domain::Comments, String>,
     },
+    /// For `Cmd::AddComment`; the body comes back to be written again when
+    /// Jira refused it.
+    CommentAdded {
+        key: IssueKey,
+        body: String,
+        result: Result<(), String>,
+    },
     Transitions {
         key: IssueKey,
         status: String,

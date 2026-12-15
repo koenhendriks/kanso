@@ -103,6 +103,14 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 };
             }
             SettingsRow::Prompt(kind) => return vec![Cmd::ReadPrompt(kind)],
+            SettingsRow::TestNotification => {
+                return vec![Cmd::TestNotification {
+                    title: "Kanso".into(),
+                    body: "A test notification, with the sound for all".into(),
+                    sound: sound_for_all(settings),
+                    volume: volume_for_all(settings),
+                }];
+            }
             SettingsRow::Ignored => {
                 settings.pane = SettingsPane::Ignored {
                     query: TextField::default(),
@@ -126,7 +134,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                     editor: TextArea::new(kind.default_text().trim_end()),
                 };
             }
-            SettingsRow::AddRepo | SettingsRow::Ignored => {}
+            SettingsRow::AddRepo | SettingsRow::Ignored | SettingsRow::TestNotification => {}
         },
         Action::Discard => {
             if !settings.changes.is_empty() {
@@ -356,7 +364,13 @@ fn event_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         }
         (KeyCode::Char('p'), _) => {
             let (sound, volume) = sound_of(settings, kind);
-            return vec![Cmd::PlaySound { sound, volume }];
+            let field = &FIELDS[show];
+            return vec![Cmd::TestNotification {
+                title: field.label.to_owned(),
+                body: format!("A test: {}", field.help),
+                sound,
+                volume,
+            }];
         }
         _ => {}
     }

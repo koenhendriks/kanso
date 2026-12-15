@@ -69,6 +69,8 @@ pub enum Action {
     /// `[` / `]`: the view left or right of this one.
     PreviousView,
     NextView,
+    /// `M`: write a comment on the ticket in view.
+    Comment,
     /// In an open review thread: write a reply (`r`) or resolve it (`x`).
     Reply,
     Resolve,
@@ -155,6 +157,7 @@ impl Action {
         ("suspend", Action::Suspend),
         ("group_by_project", Action::GroupByProject),
         ("previous_view", Action::PreviousView),
+        ("comment", Action::Comment),
         ("reply", Action::Reply),
         ("resolve", Action::Resolve),
         ("next_view", Action::NextView),
@@ -410,6 +413,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
     if view == View::Dashboard {
         return match key.code {
             KeyCode::Char('J') => Some(JoinMeeting),
+            KeyCode::Char('M') => Some(Comment),
             KeyCode::Char('q') => Some(Quit),
             KeyCode::Char('r') => Some(Refresh),
             KeyCode::Char('j') | KeyCode::Down => Some(Down),
@@ -578,6 +582,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('M') => Some(Comment),
             KeyCode::Char('d') => Some(JumpDescription),
             KeyCode::Char('t') => Some(JumpThreads),
             KeyCode::Char('i') => Some(Ignore),
@@ -615,6 +620,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('v') => Some(Verdict),
         KeyCode::Char('f') => Some(Share),
         KeyCode::Char('F') => Some(ShareEdit),
+        KeyCode::Char('M') => Some(Comment),
         _ => None,
     };
     if common.is_some() {

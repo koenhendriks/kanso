@@ -289,6 +289,11 @@ pub enum Modal {
         mr: MrId,
         cursor: usize,
     },
+    /// A comment on a Jira ticket, being written (`M`).
+    Comment {
+        key: IssueKey,
+        editor: TextArea,
+    },
     /// A reply to the open review thread, being written (`r`).
     Reply {
         target: Box<super::thread::ThreadTarget>,
@@ -1042,10 +1047,13 @@ pub enum SettingsRow {
     AddRepo,
     Prompt(PromptKind),
     Ignored,
+    /// Shows a notification and plays its sound, as the settings stand.
+    TestNotification,
 }
 
 impl SettingsRow {
     const REPOS_AFTER: &str = "GitLab";
+    const TEST_AFTER: &str = "Notifications";
 
     pub fn all(repos: usize) -> Vec<Self> {
         use crate::config::settings::FIELDS;
@@ -1062,6 +1070,9 @@ impl SettingsRow {
                 rows.extend((0..repos).map(Self::Repo));
                 rows.push(Self::AddRepo);
             }
+            if field.section == Self::TEST_AFTER && last_of_section {
+                rows.push(Self::TestNotification);
+            }
         }
         rows.extend(PromptKind::ALL.map(Self::Prompt));
         rows.push(Self::Ignored);
@@ -1074,6 +1085,7 @@ impl SettingsRow {
             Self::Repo(_) | Self::AddRepo => "Repositories",
             Self::Prompt(_) => "Prompts",
             Self::Ignored => "Ignored",
+            Self::TestNotification => "Notifications",
         }
     }
 
@@ -1092,6 +1104,7 @@ impl SettingsRow {
                 .map(|at| fields + at),
             Self::Ignored => Some(fields + prompts),
             Self::AddRepo => Some(fields + prompts + 1),
+            Self::TestNotification => Some(fields + prompts + 2),
             Self::Repo(_) => None,
         }
     }
@@ -1100,10 +1113,16 @@ impl SettingsRow {
         let fields = crate::config::settings::FIELDS.len();
         let prompts = PromptKind::ALL.len();
         match id.checked_sub(fields) {
-            None => Some(Self::Field(id)),
+            // A field without a row (a notification's own sound) has
+            // nothing to open.
+            None => crate::config::settings::FIELDS[id]
+                .kind
+                .listed()
+                .then_some(Self::Field(id)),
             Some(at) if at < prompts => Some(Self::Prompt(PromptKind::ALL[at])),
             Some(at) if at == prompts => Some(Self::Ignored),
             Some(at) if at == prompts + 1 => Some(Self::AddRepo),
+            Some(at) if at == prompts + 2 => Some(Self::TestNotification),
             Some(_) => None,
         }
     }
@@ -1208,6 +1227,9 @@ impl SettingsView {
                         format!("Prompts {} prompts/{}", kind.title(), kind.file_name())
                     }
                     SettingsRow::Ignored => "Ignored items".to_owned(),
+                    SettingsRow::TestNotification => {
+                        "Notifications Test notification sound".to_owned()
+                    }
                 };
                 filter.matches_text(&text)
             })
