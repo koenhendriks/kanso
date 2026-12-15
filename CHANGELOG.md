@@ -2,6 +2,10 @@
 
 What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
 
+## 0.5.1 (2026-12-15)
+
+- Give the lane with the cursor its room, and show what a lane hides
+
 ## 0.5.0 (2026-12-15)
 
 - Keep GitLab queries under the complexity limit
