@@ -26,7 +26,8 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) -> Option<Rect> {
     let visible = fit.min(columns.len());
     let first = window_start(state.board.col, visible, columns.len());
     let lanes = &state.board.lanes;
-    let heights = lane_heights(lanes, &columns[first..first + visible], area.height);
+    let shown = &columns[first..first + visible];
+    let heights = lane_heights(lanes, shown, area.height, current_lane(state));
 
     let areas = Layout::horizontal(vec![Constraint::Fill(1); visible])
         .spacing(COLUMN_GAP)
@@ -51,7 +52,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) -> Option<Rect> {
     // title line.
     let selected = state.board.selected_lane().map(|lane| lane.id.as_str());
     let mut y = area.y + 1;
-    for (lane, height) in lanes.iter().zip(&heights) {
+    for (index, (lane, height)) in lanes.iter().zip(&heights).enumerate() {
         if y >= area.bottom() {
             break;
         }
@@ -66,11 +67,40 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) -> Option<Rect> {
                 lane,
                 selected == Some(lane.id.as_str()),
             );
+            // What each column cannot show of this lane, on its stretch of
+            // the divider, so a squeezed lane does not look complete.
+            for (column, column_area) in shown.iter().zip(areas.iter()) {
+                let hidden = column
+                    .lane_range(index)
+                    .len()
+                    .saturating_sub(usize::from(*height / CARD_HEIGHT));
+                if hidden > 0 {
+                    let mark = Line::styled(format!(" +{hidden} more "), theme::muted());
+                    frame.render_widget(
+                        mark.right_aligned(),
+                        Rect {
+                            y,
+                            height: 1,
+                            ..*column_area
+                        },
+                    );
+                }
+            }
             y += 1;
         }
         y += height;
     }
     focused
+}
+
+/// The lane the cursor is in: its title, or the lane of the selected card.
+fn current_lane(state: &State) -> Option<usize> {
+    let board = &state.board;
+    if let Some(lane) = board.selected_lane() {
+        return board.lanes.iter().position(|l| l.id == lane.id);
+    }
+    let column = board.columns.get(board.col)?;
+    (0..board.lanes.len()).find(|lane| column.lane_range(*lane).contains(&column.row))
 }
 
 /// First index of a window of `visible` items that keeps `cursor` in view.
@@ -83,10 +113,16 @@ fn window_start(cursor: usize, visible: usize, total: usize) -> usize {
 }
 
 /// Rows per lane, shared by all columns so every divider is one straight
-/// line. Each lane gets what its fullest column needs when that fits;
-/// otherwise space is handed out a card at a time, round robin, so no
-/// expanded lane is pushed off screen by a long one above it.
-fn lane_heights(lanes: &[Lane], columns: &[ColumnView], height: u16) -> Vec<u16> {
+/// line. Each lane gets what its fullest column needs when that fits.
+/// Otherwise every lane with cards keeps one row of them, the lane the
+/// cursor is in (`current`) then gets what it needs, and what is left goes
+/// round robin, so no lane is pushed off screen by a long one above it.
+fn lane_heights(
+    lanes: &[Lane],
+    columns: &[ColumnView],
+    height: u16,
+    current: Option<usize>,
+) -> Vec<u16> {
     let dividers = lanes.iter().filter(|lane| lane.titled()).count() as u16;
     let available = height.saturating_sub(1 + dividers); // column header + dividers
     let needs: Vec<usize> = (0..lanes.len())
@@ -110,6 +146,21 @@ fn lane_heights(lanes: &[Lane], columns: &[ColumnView], height: u16) -> Vec<u16>
 
     let mut cards = vec![0usize; needs.len()];
     let mut left = usize::from(available / CARD_HEIGHT);
+    let current = current.filter(|lane| needs.get(*lane).is_some_and(|n| *n > 0));
+    let firsts = current
+        .into_iter()
+        .chain((0..needs.len()).filter(|lane| Some(*lane) != current));
+    for lane in firsts {
+        if left > 0 && needs[lane] > 0 {
+            cards[lane] = 1;
+            left -= 1;
+        }
+    }
+    if let Some(lane) = current {
+        let more = (needs[lane] - cards[lane]).min(left);
+        cards[lane] += more;
+        left -= more;
+    }
     while left > 0 {
         let mut gave = false;
         for (lane, need) in needs.iter().enumerate() {
@@ -436,6 +487,7 @@ mod tests {
             &three_lanes(),
             &[column(&[2, 1, 3]), column(&[1, 2, 0])],
             40,
+            None,
         );
         assert_eq!(heights, [8, 8, 12]);
     }
@@ -443,14 +495,24 @@ mod tests {
     #[test]
     fn crowded_lanes_share_space_a_card_at_a_time() {
         // 27 rows: 24 for cards, room for 6. Needs 10, 1 and 10.
-        let heights = lane_heights(&three_lanes(), &[column(&[10, 1, 10])], 27);
+        let heights = lane_heights(&three_lanes(), &[column(&[10, 1, 10])], 27, None);
+        assert_eq!(heights, [12, 4, 8]);
+    }
+
+    #[test]
+    fn the_lane_with_the_cursor_gets_its_cards_and_the_others_keep_one() {
+        // Room for 6 cards. Needs 10, 1 and 10; the cursor is in the last.
+        let heights = lane_heights(&three_lanes(), &[column(&[10, 1, 10])], 27, Some(2));
+        assert_eq!(heights, [4, 4, 16]);
+        // A lane needing less than it could get leaves the rest to others.
+        let heights = lane_heights(&three_lanes(), &[column(&[10, 1, 2])], 27, Some(2));
         assert_eq!(heights, [12, 4, 8]);
     }
 
     #[test]
     fn collapsed_lane_takes_no_rows() {
         // A collapsed lane has an empty range in every column.
-        let heights = lane_heights(&three_lanes(), &[column(&[2, 0, 1])], 40);
+        let heights = lane_heights(&three_lanes(), &[column(&[2, 0, 1])], 40, None);
         assert_eq!(heights, [8, 0, 4]);
     }
 

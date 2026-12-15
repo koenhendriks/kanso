@@ -78,7 +78,7 @@ When several teams share a board, their sprint names usually say which team they
 
 Each team also keeps an inactive sprint as its backlog ("Otter Backlog"). Its tickets appear in a lane at the bottom of the board, below the unassigned tickets. Kanso looks for "<team> Backlog" by default; set `backlog_sprint` under `[jira]` for a different name, or `""` to hide the lane. The setup offers the board's inactive sprints to pick from.
 
-The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers which ones you folded.
+The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers which ones you folded. When the lanes do not all fit, the lane you are in gets the room it needs and the others keep a row each; a lane's line says how many cards it hides in each column (`+3 more`).
 
 ## Tickets
 
