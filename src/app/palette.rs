@@ -336,6 +336,10 @@ pub enum Do {
     ShareEdit,
     /// A message in the Slack conversation.
     Write,
+    /// Resolve, archive or reopen a Sentry issue.
+    SentryStatus,
+    /// The Sentry issue its ticket or merge request is linked to.
+    GoToSentry,
 }
 
 /// Narrows the search to some kinds: `>` commands, `#` tickets, `!` merge
@@ -902,6 +906,9 @@ pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             list.push((Do::Verdict, "Approve or request changes", "v"));
         }
     }
+    if !matches!(target, Target::Sentry { .. }) && sentry_of(state, target).is_some() {
+        list.push((Do::GoToSentry, "Its Sentry issue", "E"));
+    }
     if state.slack.on().is_some() && share_item(state, target).is_some() {
         list.push((Do::Share, "Send to Slack…", "f"));
         list.push((Do::ShareEdit, "Send to Slack, edited…", "F"));
@@ -925,7 +932,10 @@ fn share_item(
         Target::Mr { id } | Target::Thread { mr: id, .. } | Target::Job { mr: id, .. } => {
             share::of_mr_id(state, id)
         }
-        Target::Sentry { .. } => None,
+        Target::Sentry { short_id } => state
+            .sentry
+            .issue(short_id)
+            .map(|issue| share::of_sentry(state, issue)),
         _ => ticket_of(state, target)
             .and_then(|key| share::of_ticket(state, &key))
             .or_else(|| mr_of(state, target).and_then(|id| share::of_mr_id(state, &id))),
@@ -1005,6 +1015,7 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
             (Do::Browser, "Open in Sentry", "o"),
             (Do::CopyLink, "Copy link", "y"),
+            (Do::SentryStatus, "Resolve or archive…", "x"),
         ],
         Target::Ticket { key } => {
             let on_board = on_board(state, key);
@@ -1515,6 +1526,27 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
     }
 }
 
+/// The first Sentry issue linked to an entry's ticket or merge request.
+fn sentry_of(state: &State, target: &Target) -> Option<String> {
+    let found = match target {
+        Target::Ticket { key } => state.sentry_of_ticket(key),
+        _ => {
+            let from_ticket = ticket_of(state, target)
+                .map(|key| state.sentry_of_ticket(&key))
+                .unwrap_or_default();
+            if from_ticket.is_empty() {
+                mr_of(state, target)
+                    .and_then(|id| state.gitlab.get(&id))
+                    .map(|mr| state.sentry_of_mr(mr))
+                    .unwrap_or_default()
+            } else {
+                from_ticket
+            }
+        }
+    };
+    found.first().map(|issue| issue.short_id.clone())
+}
+
 /// The merge request an entry is about, or belongs to: a ticket's first,
 /// a session's (or its ticket's first), a thread's or failed job's.
 fn mr_of(state: &State, target: &Target) -> Option<MrId> {
@@ -1604,6 +1636,15 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
                 .into_iter()
                 .collect(),
         });
+        return cmds;
+    }
+    if what == Do::GoToSentry {
+        match sentry_of(state, target) {
+            Some(short_id) => {
+                cmds.extend(super::sentry_view::from_palette(state, &short_id, Do::Open))
+            }
+            None => state.notice = Some(Notice::info("No Sentry issue is linked to this")),
+        }
         return cmds;
     }
     if matches!(what, Do::Share | Do::ShareEdit) {

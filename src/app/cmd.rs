@@ -174,6 +174,11 @@ pub enum Cmd {
     /// An issue's latest event, by its short id.
     SentryDetail(String),
     SaveSentry(Box<crate::domain::sentry::SentryList>),
+    SentryStatus {
+        short_id: String,
+        change: crate::domain::sentry::StatusChange,
+        before: String,
+    },
     /// All of Jira and GitLab, for what the palette's query finds, after a
     /// pause in typing; a newer one replaces it.
     /// `projects` are the GitLab projects Kanso knows, where a bare merge
@@ -1468,6 +1473,35 @@ impl Executor {
                     let request = Request::start(format!("Sentry issue {short_id}"));
                     let result = request.finish(client.detail(&short_id).await).map(Box::new);
                     let _ = tx.send(Msg::Sentry(SentryEvent::Detail { short_id, result }));
+                });
+            }
+            Cmd::SentryStatus {
+                short_id,
+                change,
+                before,
+            } => {
+                let tx = self.tx.clone();
+                let Some(client) = self.sentry.clone() else {
+                    let _ = tx.send(Msg::Sentry(SentryEvent::StatusSet {
+                        short_id,
+                        change,
+                        before,
+                        result: Err("Sentry is turned off".into()),
+                    }));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::write(format!(
+                        "{} Sentry issue {short_id}",
+                        change.label().to_lowercase()
+                    ));
+                    let result = request.finish(client.set_status(&short_id, change).await);
+                    let _ = tx.send(Msg::Sentry(SentryEvent::StatusSet {
+                        short_id,
+                        change,
+                        before,
+                        result,
+                    }));
                 });
             }
             Cmd::SaveSentry(list) => {

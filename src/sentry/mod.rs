@@ -50,7 +50,7 @@ impl SentryClient {
                 .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty())
-                .unwrap_or("no message");
+                .map_or("no message", |line| line.trim_start_matches("Error: "));
             tracing::debug!(code = ?output.status.code(), args = ?args.first(), "sentry CLI failed");
             // 10 to 19 are the CLI's sign-in errors.
             return Err(match output.status.code() {
@@ -112,6 +112,17 @@ impl SentryClient {
         let value = self.run(&["issue", "view", short_id, "--json"]).await?;
         let found = issue(&value).ok_or("Sentry: the issue came back without its id")?;
         Ok((found, detail(&value["event"])))
+    }
+
+    pub async fn set_status(
+        &self,
+        short_id: &str,
+        change: crate::domain::sentry::StatusChange,
+    ) -> Result<(), String> {
+        let mut args = vec!["issue"];
+        args.extend(change.args());
+        args.extend([short_id, "--json"]);
+        self.run(&args).await.map(|_| ())
     }
 
     /// For `kanso doctor`: who the CLI is signed in as.

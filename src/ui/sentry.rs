@@ -416,6 +416,49 @@ fn event_lines(lines: &mut Vec<Line<'static>>, detail: &SentryDetail) {
     }
 }
 
+/// The Sentry issues a ticket or merge request is linked to, a row each
+/// under a `Sentry` label, for their detail views.
+pub fn linked_lines(
+    issues: &[&SentryIssue],
+    label_width: usize,
+    now: jiff::Timestamp,
+) -> Vec<Line<'static>> {
+    const SHOWN: usize = 3;
+    let mut lines: Vec<Line<'static>> = issues
+        .iter()
+        .take(SHOWN)
+        .enumerate()
+        .map(|(i, issue)| {
+            let label = if i == 0 { "Sentry" } else { "" };
+            let mut about = vec![format!("{} events", count(issue.count))];
+            if let Some(at) = issue.last_seen {
+                about.push(format!("{} ago", ago(at, now)));
+            }
+            if issue.status != "unresolved" {
+                about.push(issue.status.clone());
+            }
+            Line::from(vec![
+                Span::styled(format!("{label:<label_width$}"), theme::muted()),
+                Span::styled("● ", Style::new().fg(level_color(&issue.level))),
+                Span::styled(format!("{} ", issue.short_id), theme::bold()),
+                Span::raw(issue.title.clone()),
+                Span::styled(format!("  {}", about.join(", ")), theme::muted()),
+            ])
+        })
+        .collect();
+    if issues.len() > SHOWN {
+        lines.push(Line::styled(
+            format!(
+                "{:<label_width$}and {} more; E opens them",
+                "",
+                issues.len() - SHOWN
+            ),
+            theme::muted(),
+        ));
+    }
+    lines
+}
+
 fn level_color(level: &str) -> Color {
     let theme = theme::current();
     match level {

@@ -111,6 +111,9 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
             );
         }
         Modal::Verdict { mr, cursor } => render_verdict(frame, state, mr, *cursor),
+        Modal::SentryStatus { short_id, cursor } => {
+            render_sentry_status(frame, state, short_id, *cursor)
+        }
         Modal::Help => render_help(frame, state),
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
         Modal::Send(send) => super::share::render(frame, state, send),
@@ -244,6 +247,46 @@ fn render_verdict(frame: &mut Frame, state: &State, id: &MrId, cursor: usize) {
         &format!("Review {project}{}", mr.reference()),
         lines,
         " j/k choose · ⏎ give · esc cancel ",
+        false,
+    );
+}
+
+fn render_sentry_status(frame: &mut Frame, state: &State, short_id: &str, cursor: usize) {
+    let Some(issue) = state.sentry.issue(short_id) else {
+        return;
+    };
+    let mut lines = vec![
+        Line::styled(format!(" {}", issue.title), theme::bold()),
+        Line::styled(
+            format!(" {}, {}", issue.status, issue.level),
+            theme::muted(),
+        ),
+        Line::default(),
+    ];
+    let changes = crate::app::sentry_view::status_changes(state, short_id);
+    for (i, change) in changes.iter().enumerate() {
+        let style = if i == cursor {
+            Style::new()
+                .fg(theme::on_accent())
+                .bg(theme::accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {} ", change.key()),
+                theme::bold().fg(theme::accent()),
+            ),
+            Span::styled(format!(" {} ", change.label()), style),
+        ]));
+    }
+    lines.push(Line::default());
+    popup(
+        frame,
+        short_id,
+        lines,
+        " j/k choose · ⏎ apply · esc cancel ",
         false,
     );
 }

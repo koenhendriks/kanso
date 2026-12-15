@@ -121,6 +121,18 @@ fn draw(frame: &mut Frame, state: &State) {
     glyphs::apply(frame.buffer_mut());
 }
 
+/// Under a ticket's status: where it was sent in Slack, and the Sentry
+/// issues it is linked to.
+fn ticket_facts(state: &State, issue: &crate::domain::Issue) -> Vec<ratatui::text::Line<'static>> {
+    let mut lines = share::shared_lines(state, &issue.key.0, 7);
+    lines.extend(sentry::linked_lines(
+        &state.sentry_of_ticket(&issue.key),
+        7,
+        jiff::Timestamp::now(),
+    ));
+    lines
+}
+
 fn linked<'a>(state: &'a State, issue: &crate::domain::Issue) -> Vec<detail::LinkedMr<'a>> {
     state
         .linked_mrs(&issue.key)
@@ -186,7 +198,7 @@ fn board_view(
                     comments: state.comments.get(&issue.key).map(|(_, c)| c),
                     folds: state.ticket_folds,
                     images: &state.ticket_images,
-                    shared: share::shared_lines(state, &issue.key.0, 7),
+                    shared: ticket_facts(state, issue),
                 },
                 (open.scroll, open.pane),
                 true,
@@ -211,7 +223,7 @@ fn board_view(
                             comments: None,
                             folds: state.ticket_folds,
                             images: &state.ticket_images,
-                            shared: share::shared_lines(state, &issue.key.0, 7),
+                            shared: ticket_facts(state, issue),
                         },
                         (0, crate::app::state::TicketPane::Ticket),
                         false,
@@ -656,6 +668,15 @@ mod tests {
 
         state.sentry_view.pane = SentryPane::Detail { scroll: 0 };
         assert_snapshot!("sentry_details_narrow", draw(&state, 80, 34));
+
+        // The ticket shows the issue it names, under its status.
+        state.view = View::Board;
+        state.open_detail(Some("KAN-3".into()));
+        let screen = render(&state, 140, 30);
+        assert!(
+            screen.contains("Sentry ● STOREFRONT-3K PaymentDeclined"),
+            "{screen}"
+        );
     }
 
     #[test]

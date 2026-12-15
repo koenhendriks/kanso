@@ -8,11 +8,12 @@
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::SentryEvent;
-use super::state::{Loadable, Notice, Sentry, SentryPane, State, View};
+use super::state::{Loadable, Modal, Notice, Sentry, SentryPane, State, View};
 use crate::claude::prompt::PromptKind;
 use crate::claude::task::{Subject, Task};
 use crate::domain::filter::TextFilter;
-use crate::domain::sentry::SentryIssue;
+use crate::domain::sentry::{SentryIssue, StatusChange};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// How old the list may be before opening the view lists again.
 const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
@@ -165,6 +166,13 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.sentry_view.pane = SentryPane::List;
             vec![]
         }
+        Action::Resolve => {
+            match selected(state).map(|issue| issue.short_id.clone()) {
+                Some(short_id) => open_status(state, short_id),
+                None => state.notice = Some(Notice::info("No Sentry issue selected")),
+            }
+            vec![]
+        }
         Action::OpenInBrowser => match selected(state) {
             Some(issue) if !issue.permalink.is_empty() => {
                 vec![Cmd::OpenUrl(issue.permalink.clone())]
@@ -255,7 +263,100 @@ pub fn event(state: &mut State, event: SentryEvent) -> Vec<Cmd> {
             }
             if showing { fetch_detail(state) } else { vec![] }
         }
+        SentryEvent::StatusSet {
+            short_id,
+            change,
+            before,
+            result,
+        } => {
+            state.notice = Some(match result {
+                Ok(()) => {
+                    tracing::info!(%short_id, status = change.status(), "Sentry issue status set");
+                    Notice::info(format!("{} {short_id}", change.done()))
+                }
+                Err(error) => {
+                    set_status(state, &short_id, &before);
+                    Notice::error(format!("{short_id}: {error}"))
+                }
+            });
+            vec![]
+        }
         SentryEvent::Tick => list(state),
+    }
+}
+
+pub fn open_status(state: &mut State, short_id: String) {
+    state.modal = Some(Modal::SentryStatus {
+        short_id,
+        cursor: 0,
+    });
+}
+
+/// The changes the status menu offers for the issue it is open on.
+pub fn status_changes(state: &State, short_id: &str) -> &'static [StatusChange] {
+    let status = state
+        .sentry
+        .issue(short_id)
+        .map_or("", |i| i.status.as_str());
+    StatusChange::for_status(status)
+}
+
+pub fn status_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::SentryStatus { short_id, .. }) = &state.modal else {
+        return vec![];
+    };
+    let short_id = short_id.clone();
+    let changes = status_changes(state, &short_id);
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    let Some(Modal::SentryStatus { cursor, .. }) = &mut state.modal else {
+        return vec![];
+    };
+    let chosen = match key.code {
+        _ if ctrl_c => None,
+        KeyCode::Esc | KeyCode::Char('q' | 'h') | KeyCode::Left => None,
+        KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+            *cursor = (*cursor + 1).min(changes.len() - 1);
+            return vec![];
+        }
+        KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+            *cursor = cursor.saturating_sub(1);
+            return vec![];
+        }
+        KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => changes.get(*cursor).copied(),
+        KeyCode::Char(c) => match changes.iter().find(|change| change.key() == c) {
+            Some(change) => Some(*change),
+            None => return vec![],
+        },
+        _ => return vec![],
+    };
+    state.modal = None;
+    match chosen {
+        Some(change) => change_status(state, short_id, change),
+        None => vec![],
+    }
+}
+
+/// Shows the new status at once; `SentryEvent::StatusSet` puts the old one
+/// back when Sentry refuses.
+pub fn change_status(state: &mut State, short_id: String, change: StatusChange) -> Vec<Cmd> {
+    let Some(before) = state.sentry.issue(&short_id).map(|i| i.status.clone()) else {
+        return vec![];
+    };
+    set_status(state, &short_id, change.status());
+    state.notice = Some(Notice::info(format!("{} {short_id}…", change.doing())));
+    vec![Cmd::SentryStatus {
+        short_id,
+        change,
+        before,
+    }]
+}
+
+fn set_status(state: &mut State, short_id: &str, status: &str) {
+    if let Some(Loadable::Ready(issues)) = state.sentry.on_mut().map(|on| &mut on.issues)
+        && let Some(issue) = issues.iter_mut().find(|i| i.short_id == short_id)
+    {
+        issue.status = status.to_owned();
+        issue.substatus = None;
     }
 }
 
@@ -296,6 +397,53 @@ fn move_cursor(state: &mut State, action: Action) {
     state.sentry_view.selected = Some(ids[to].clone());
 }
 
+/// The Sentry issues of what is in view: the merge request in the Merge
+/// requests view, else the ticket, else the merge request.
+pub fn linked_in_view(state: &State) -> Vec<String> {
+    let of_mr = || {
+        state
+            .mr_in_view()
+            .map(|mr| state.sentry_of_mr(mr))
+            .unwrap_or_default()
+    };
+    let found = match state.focus() {
+        super::state::Focus::Mr(_) => of_mr(),
+        _ => match state.ticket_in_view() {
+            Some(key) => state.sentry_of_ticket(&key),
+            None => of_mr(),
+        },
+    };
+    found.into_iter().map(|i| i.short_id.clone()).collect()
+}
+
+/// `E`: the Sentry issue of what is in view, in the Sentry view.
+pub fn open_linked(state: &mut State) -> Vec<Cmd> {
+    match &state.sentry {
+        Sentry::On(_) => {}
+        Sentry::Off => {
+            state.notice = Some(Notice::info("Sentry is turned off"));
+            return vec![];
+        }
+        Sentry::Broken(error) => {
+            state.notice = Some(Notice::error(error.clone()));
+            return vec![];
+        }
+    }
+    let found = linked_in_view(state);
+    let Some(first) = found.first() else {
+        state.notice = Some(Notice::info("No Sentry issue is linked to this"));
+        return vec![];
+    };
+    if found.len() > 1 {
+        state.notice = Some(Notice::info(format!(
+            "{} Sentry issues are linked to this: {}",
+            found.len(),
+            found.join(", ")
+        )));
+    }
+    from_palette(state, first, super::palette::Do::Open)
+}
+
 /// A Sentry issue chosen in the palette: shown in the view, then `what`.
 pub fn from_palette(state: &mut State, short_id: &str, what: super::palette::Do) -> Vec<Cmd> {
     use super::palette::Do;
@@ -311,6 +459,7 @@ pub fn from_palette(state: &mut State, short_id: &str, what: super::palette::Do)
         Do::Open => act(state, Action::Open),
         Do::Browser => act(state, Action::OpenInBrowser),
         Do::CopyLink => act(state, Action::CopyLink),
+        Do::SentryStatus => act(state, Action::Resolve),
         Do::Claude | Do::EditPrompt => super::launch::start(
             state,
             crate::claude::Intent::Claude { resume: false },

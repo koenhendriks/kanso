@@ -306,9 +306,36 @@ pub enum Item {
         url: String,
         state: Vec<String>,
     },
+    Sentry {
+        short_id: String,
+        title: String,
+        url: String,
+        /// Level, events, users.
+        about: Vec<String>,
+    },
 }
 
 impl Item {
+    pub fn sentry(issue: &crate::domain::sentry::SentryIssue) -> Self {
+        let mut about = vec![issue.level.clone()];
+        about.push(match issue.count {
+            1 => "1 event".to_owned(),
+            n => format!("{n} events"),
+        });
+        if issue.users > 0 {
+            about.push(match issue.users {
+                1 => "1 user".to_owned(),
+                n => format!("{n} users"),
+            });
+        }
+        Self::Sentry {
+            short_id: issue.short_id.clone(),
+            title: issue.title.clone(),
+            url: issue.permalink.clone(),
+            about,
+        }
+    }
+
     pub fn ticket(issue: &Issue) -> Self {
         Self::Ticket {
             key: issue.key.0.clone(),
@@ -353,6 +380,7 @@ impl Item {
         match self {
             Self::Ticket { key, .. } => key,
             Self::MergeRequest { reference, .. } => reference,
+            Self::Sentry { short_id, .. } => short_id,
         }
     }
 
@@ -390,6 +418,18 @@ impl Item {
                     format!("{line} ({})", escape(&state.join(", ")))
                 }
             }
+            Self::Sentry {
+                short_id,
+                title,
+                url,
+                about,
+            } => format!(
+                "<{}|{}> {} ({})",
+                escape(url),
+                escape(short_id),
+                escape(title),
+                escape(&about.join(", "))
+            ),
         }
     }
 }

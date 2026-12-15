@@ -330,6 +330,13 @@ pub enum SentryEvent {
             String,
         >,
     },
+    StatusSet {
+        short_id: String,
+        change: crate::domain::sentry::StatusChange,
+        /// What it was, to go back to when Sentry refuses.
+        before: String,
+        result: Result<(), String>,
+    },
     /// The poll: list again.
     Tick,
 }

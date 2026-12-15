@@ -97,6 +97,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Verdict { .. })) {
                 return review::key(state, key);
             }
+            if matches!(state.modal, Some(Modal::SentryStatus { .. })) {
+                return sentry_view::status_key(state, key);
+            }
             if matches!(state.modal, Some(Modal::Send(_))) {
                 return share::key(state, key);
             }
@@ -722,6 +725,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     }
     if action == Action::Comment {
         return super::comment::open(state);
+    }
+    if action == Action::GoToSentry {
+        return sentry_view::open_linked(state);
     }
     if action == Action::CopyTicketLink {
         let found = state
@@ -5581,6 +5587,101 @@ mod tests {
         update(&mut state, key('\\'));
         assert_eq!(state.view, View::Board);
         assert_eq!(state.selected_key(), Some(&key_of));
+
+        // And back: `E` on the ticket shows the issue it names.
+        update(&mut state, key('E'));
+        assert_eq!(state.view, View::Sentry);
+        assert_eq!(state.sentry_view.selected.as_deref(), Some("API-2"));
+    }
+
+    #[test]
+    fn x_resolves_or_archives_a_sentry_issue_and_a_refusal_undoes_it() {
+        use super::super::msg::SentryEvent;
+        use crate::domain::sentry::StatusChange;
+
+        let mut state = board_state();
+        state.sentry = sentry_on(vec![sentry_issue("API-1", "1")]);
+        update(&mut state, alt('7'));
+        update(&mut state, key('x'));
+        assert!(matches!(state.modal, Some(Modal::SentryStatus { .. })));
+        update(&mut state, key('j'));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        let [
+            Cmd::SentryStatus {
+                short_id,
+                change,
+                before,
+            },
+        ] = cmds.as_slice()
+        else {
+            panic!("unexpected {cmds:?}");
+        };
+        assert_eq!(
+            (short_id.as_str(), *change, before.as_str()),
+            ("API-1", StatusChange::ArchiveEscalating, "unresolved")
+        );
+        assert_eq!(state.modal, None);
+        assert_eq!(state.sentry.issue("API-1").unwrap().status, "ignored");
+
+        update(
+            &mut state,
+            Msg::Sentry(SentryEvent::StatusSet {
+                short_id: "API-1".into(),
+                change: StatusChange::ArchiveEscalating,
+                before: "unresolved".into(),
+                result: Err("Sentry: forbidden".into()),
+            }),
+        );
+        assert_eq!(state.sentry.issue("API-1").unwrap().status, "unresolved");
+        assert!(state.notice.as_ref().unwrap().text.contains("forbidden"));
+
+        // A key picks straight away: `r` resolves.
+        update(&mut state, key('x'));
+        let cmds = update(&mut state, key('r'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SentryStatus {
+                change: StatusChange::Resolve,
+                ..
+            }]
+        ));
+        update(
+            &mut state,
+            Msg::Sentry(SentryEvent::StatusSet {
+                short_id: "API-1".into(),
+                change: StatusChange::Resolve,
+                before: "unresolved".into(),
+                result: Ok(()),
+            }),
+        );
+        assert_eq!(state.sentry.issue("API-1").unwrap().status, "resolved");
+        // Resolved, it can only be reopened.
+        update(&mut state, key('x'));
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SentryStatus {
+                change: StatusChange::Reopen,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn f_sends_a_sentry_issue_to_slack() {
+        let mut state = board_state();
+        state.slack = slack_on();
+        state.sentry = sentry_on(vec![sentry_issue("API-1", "1")]);
+        update(&mut state, alt('7'));
+        update(&mut state, key('f'));
+        let Some(Modal::Send(send)) = &state.modal else {
+            panic!("no send modal: {:?}", state.modal);
+        };
+        assert_eq!(send.item.name(), "API-1");
+        assert_eq!(
+            send.item.message(),
+            "<https://sentry.example.com/organizations/acme/issues/1/|API-1> Boom in API-1 (error, 3 events, 1 user)"
+        );
     }
 
     #[test]

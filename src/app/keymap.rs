@@ -62,6 +62,8 @@ pub enum Action {
     /// `P`: the All scope with a lane per assignee.
     ByPerson,
     GoToTicket,
+    /// The Sentry issue a ticket or merge request is linked to.
+    GoToSentry,
     JumpDescription,
     JumpThreads,
     /// Alt+number: the view at that position in `View::ALL`.
@@ -163,6 +165,7 @@ impl Action {
         ("next_view", Action::NextView),
         ("by_person", Action::ByPerson),
         ("ticket", Action::GoToTicket),
+        ("sentry", Action::GoToSentry),
         ("description", Action::JumpDescription),
         ("threads", Action::JumpThreads),
         ("reset", Action::Reset),
@@ -414,6 +417,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         return match key.code {
             KeyCode::Char('J') => Some(JoinMeeting),
             KeyCode::Char('M') => Some(Comment),
+            KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('q') => Some(Quit),
             KeyCode::Char('r') => Some(Refresh),
             KeyCode::Char('j') | KeyCode::Down => Some(Down),
@@ -459,6 +463,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('O') => Some(OpenMr),
             KeyCode::Char('A') => Some(AssignMrToMe),
             KeyCode::Char('R') => Some(ReviewMr),
@@ -500,6 +505,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('y') => Some(CopyLink),
             KeyCode::Char('Y') => Some(CopyTicketLink),
             KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('O') => Some(OpenMr),
             KeyCode::Char('f') => Some(Share),
             KeyCode::Char('F') => Some(ShareEdit),
@@ -583,6 +589,9 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('A') => Some(AssignMrToMe),
             KeyCode::Char('R') => Some(ReviewMr),
             KeyCode::Char('M') => Some(Comment),
+            KeyCode::Char('x') => Some(Resolve),
+            KeyCode::Char('f') => Some(Share),
+            KeyCode::Char('F') => Some(ShareEdit),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
             KeyCode::Char('/') => Some(Filter),
@@ -612,6 +621,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Esc => Some(Back),
             KeyCode::Char('p') => Some(GroupByProject),
             KeyCode::Char('\\') => Some(GoToTicket),
+            KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('M') => Some(Comment),
             KeyCode::Char('d') => Some(JumpDescription),
             KeyCode::Char('t') => Some(JumpThreads),
@@ -651,6 +661,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         KeyCode::Char('f') => Some(Share),
         KeyCode::Char('F') => Some(ShareEdit),
         KeyCode::Char('M') => Some(Comment),
+        KeyCode::Char('E') => Some(GoToSentry),
         _ => None,
     };
     if common.is_some() {

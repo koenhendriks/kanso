@@ -307,6 +307,11 @@ pub enum Modal {
     SlackMenu(Box<MessageMenu>),
     /// `d` on a Slack message of mine: asked before it is deleted.
     SlackDelete(Box<DeleteMessage>),
+    /// Resolving, archiving or reopening a Sentry issue.
+    SentryStatus {
+        short_id: String,
+        cursor: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2584,15 +2589,7 @@ impl State {
         let mut found: Vec<&Issue> = self
             .issues
             .values()
-            .filter(|ticket| {
-                issue.mentioned_in(&ticket.summary)
-                    || issue.mentioned_in(&ticket.description_md)
-                    || matches!(
-                        self.comments.get(&ticket.key),
-                        Some((_, Loadable::Ready(comments)))
-                            if comments.latest.iter().any(|c| issue.mentioned_in(&c.body_md))
-                    )
-            })
+            .filter(|ticket| self.ticket_names(ticket, issue))
             .collect();
         found.sort_by_key(|ticket| std::cmp::Reverse(ticket.updated));
         found
@@ -2606,11 +2603,7 @@ impl State {
             .gitlab
             .mrs
             .values()
-            .filter(|mr| {
-                issue.mentioned_in(&mr.title)
-                    || issue.mentioned_in(&mr.source_branch)
-                    || issue.named_by(&mr.sentry_refs)
-            })
+            .filter(|mr| mr_names(mr, issue))
             .collect();
         for ticket in self.sentry_tickets(issue) {
             for mr in self.linked_mrs(&ticket.key) {
@@ -2626,6 +2619,48 @@ impl State {
             )
         });
         found
+    }
+
+    fn ticket_names(&self, ticket: &Issue, issue: &crate::domain::sentry::SentryIssue) -> bool {
+        issue.mentioned_in(&ticket.summary)
+            || issue.mentioned_in(&ticket.description_md)
+            || matches!(
+                self.comments.get(&ticket.key),
+                Some((_, Loadable::Ready(comments)))
+                    if comments.latest.iter().any(|c| issue.mentioned_in(&c.body_md))
+            )
+    }
+
+    /// The Sentry issues a ticket is linked to: named in it, or in one of
+    /// its merge requests.
+    pub fn sentry_of_ticket(&self, key: &IssueKey) -> Vec<&crate::domain::sentry::SentryIssue> {
+        let Some(on) = self.sentry.on() else {
+            return vec![];
+        };
+        let ticket = self.issue(key);
+        let mrs = self.linked_mrs(key);
+        on.issues()
+            .iter()
+            .filter(|issue| {
+                ticket.is_some_and(|t| self.ticket_names(t, issue))
+                    || mrs.iter().any(|mr| mr_names(mr, issue))
+            })
+            .collect()
+    }
+
+    /// The Sentry issues a merge request is linked to: named in it, or in
+    /// its ticket.
+    pub fn sentry_of_mr(&self, mr: &MergeRequest) -> Vec<&crate::domain::sentry::SentryIssue> {
+        let Some(on) = self.sentry.on() else {
+            return vec![];
+        };
+        let ticket = self.ticket_of(&mr.id).and_then(|key| self.issue(key));
+        on.issues()
+            .iter()
+            .filter(|issue| {
+                mr_names(mr, issue) || ticket.is_some_and(|t| self.ticket_names(t, issue))
+            })
+            .collect()
     }
 
     /// See `DashboardView::panel`.
@@ -3295,4 +3330,10 @@ impl State {
         self.rebuild_board();
         vec![super::cmd::Cmd::SaveLanePrefs(self.lane_prefs.clone())]
     }
+}
+
+fn mr_names(mr: &MergeRequest, issue: &crate::domain::sentry::SentryIssue) -> bool {
+    issue.mentioned_in(&mr.title)
+        || issue.mentioned_in(&mr.source_branch)
+        || issue.named_by(&mr.sentry_refs)
 }

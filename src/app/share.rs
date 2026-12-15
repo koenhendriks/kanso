@@ -66,6 +66,10 @@ pub fn open_for(state: &mut State, item: Item, people: Vec<ItemPerson>, edit: bo
 /// Merge requests view, one on the dashboard, a thread or job in a
 /// ticket's detail, a merge request's Claude session), else the ticket.
 pub fn in_view(state: &State) -> Option<(Item, Vec<ItemPerson>)> {
+    if let Focus::Sentry(_) = state.focus() {
+        let issue = super::sentry_view::selected(state)?;
+        return Some(of_sentry(state, issue));
+    }
     if mr_is_subject(state, state.focus())
         && let Some(mr) = state.mr_in_view()
     {
@@ -105,6 +109,19 @@ pub fn of_ticket(state: &State, key: &IssueKey) -> Option<(Item, Vec<ItemPerson>
     let issue = state.issue(key)?;
     let mrs = state.linked_mrs(key);
     Some((Item::ticket(issue), slack::issue_people(issue, &mrs)))
+}
+
+/// An issue, with the people of the ticket or merge request that
+/// mentions it.
+pub fn of_sentry(
+    state: &State,
+    issue: &crate::domain::sentry::SentryIssue,
+) -> (Item, Vec<ItemPerson>) {
+    let people = match state.sentry_tickets(issue).first() {
+        Some(ticket) => of_ticket(state, &ticket.key).map(|(_, people)| people),
+        None => state.sentry_mrs(issue).first().map(|mr| of_mr(mr).1),
+    };
+    (Item::sentry(issue), people.unwrap_or_default())
 }
 
 pub fn of_mr(mr: &MergeRequest) -> (Item, Vec<ItemPerson>) {
@@ -174,6 +191,7 @@ pub fn rows(state: &State, send: &SendModal, query: &str) -> Vec<PickRow> {
     let on_item = match send.item {
         Item::Ticket { .. } => "On this ticket",
         Item::MergeRequest { .. } => "On this merge request",
+        Item::Sentry { .. } => "On its ticket or merge request",
     };
     section(on_item, directory.people_for(&send.people), &mut out);
     section("Channels and people", all, &mut out);

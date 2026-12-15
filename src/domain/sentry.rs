@@ -96,6 +96,94 @@ fn is_id_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_'
 }
 
+/// What `x` can do to an issue's status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusChange {
+    Resolve,
+    /// Archived until Sentry sees its events spike.
+    ArchiveEscalating,
+    ArchiveDay,
+    ArchiveWeek,
+    ArchiveForever,
+    Reopen,
+}
+
+impl StatusChange {
+    /// What can be done to an issue with `status`.
+    pub fn for_status(status: &str) -> &'static [Self] {
+        match status {
+            "unresolved" | "" => &[
+                Self::Resolve,
+                Self::ArchiveEscalating,
+                Self::ArchiveDay,
+                Self::ArchiveWeek,
+                Self::ArchiveForever,
+            ],
+            _ => &[Self::Reopen],
+        }
+    }
+
+    pub fn key(self) -> char {
+        match self {
+            Self::Resolve => 'r',
+            Self::ArchiveEscalating => 'a',
+            Self::ArchiveDay => 'd',
+            Self::ArchiveWeek => 'w',
+            Self::ArchiveForever => 'f',
+            Self::Reopen => 'u',
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Resolve => "Resolve",
+            Self::ArchiveEscalating => "Archive until it escalates",
+            Self::ArchiveDay => "Archive for a day",
+            Self::ArchiveWeek => "Archive for a week",
+            Self::ArchiveForever => "Archive forever",
+            Self::Reopen => "Reopen (unresolve)",
+        }
+    }
+
+    /// `Resolving`, for the notice while it runs.
+    pub fn doing(self) -> &'static str {
+        match self {
+            Self::Resolve => "Resolving",
+            Self::Reopen => "Reopening",
+            _ => "Archiving",
+        }
+    }
+
+    pub fn done(self) -> &'static str {
+        match self {
+            Self::Resolve => "Resolved",
+            Self::Reopen => "Reopened",
+            _ => "Archived",
+        }
+    }
+
+    /// The status Sentry gives the issue.
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Resolve => "resolved",
+            Self::Reopen => "unresolved",
+            _ => "ignored",
+        }
+    }
+
+    /// The CLI's subcommand and flags, after `sentry issue`.
+    pub fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Resolve => &["resolve"],
+            Self::ArchiveEscalating => &["archive", "--until", "auto"],
+            Self::ArchiveDay => &["archive", "--until", "1d"],
+            Self::ArchiveWeek => &["archive", "--until", "7d"],
+            Self::ArchiveForever => &["archive"],
+            Self::Reopen => &["unresolve"],
+        }
+    }
+}
+
 /// A listing, kept between runs so the view opens on it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SentryList {
@@ -225,6 +313,19 @@ mod tests {
         assert!(!issue.mentioned_in("Fixes STOREFRONT-1AB"));
         assert!(!issue.mentioned_in("XSTOREFRONT-1A"));
         assert!(!issue.mentioned_in("https://sentry.example.com/issues/45120/"));
+    }
+
+    #[test]
+    fn an_open_issue_is_resolved_or_archived_and_a_closed_one_reopened() {
+        let open = StatusChange::for_status("unresolved");
+        assert_eq!(open[0], StatusChange::Resolve);
+        let keys: std::collections::HashSet<char> = open.iter().map(|c| c.key()).collect();
+        assert_eq!(keys.len(), open.len(), "each has its own key");
+        assert_eq!(StatusChange::for_status("ignored"), [StatusChange::Reopen]);
+        assert_eq!(
+            StatusChange::ArchiveEscalating.args(),
+            ["archive", "--until", "auto"]
+        );
     }
 
     #[test]

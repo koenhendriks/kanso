@@ -240,6 +240,11 @@ fn render_detail(frame: &mut Frame, area: Rect, state: &State, mr: &MergeRequest
         &crate::domain::slack::mr_reference(mr),
         11,
     ));
+    lines.extend(super::sentry::linked_lines(
+        &state.sentry_of_mr(mr),
+        11,
+        jiff::Timestamp::now(),
+    ));
     lines.push(Line::styled(mr.web_url.clone(), theme::muted()));
 
     if mr.partial {
