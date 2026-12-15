@@ -28,12 +28,17 @@ pub enum Kind {
     /// have none of their own.
     EventSound(EventKind),
     EventVolume(EventKind),
+    /// Whether a kind plays a sound at all, in `[notifications.play]`.
+    EventPlay(EventKind),
 }
 
 impl Kind {
     /// Whether the field has a row in the settings list.
     pub fn listed(self) -> bool {
-        !matches!(self, Self::EventSound(_) | Self::EventVolume(_))
+        !matches!(
+            self,
+            Self::EventSound(_) | Self::EventVolume(_) | Self::EventPlay(_)
+        )
     }
 }
 
@@ -93,11 +98,20 @@ const fn event(kind: EventKind, label: &'static str, help: &'static str) -> Fiel
 
 use Applies::{Now, Restart};
 
-/// Every field: the listed ones, then each notification kind's sound and
-/// volume.
+/// Every field: the listed ones, then each notification kind's sound (on
+/// or not, which, how loud).
 pub static FIELDS: std::sync::LazyLock<Vec<Field>> = std::sync::LazyLock::new(|| {
     let mut fields = LISTED.to_vec();
     for kind in EventKind::ALL {
+        fields.push(field(
+            "Notifications",
+            ("notifications.play", event_name(kind)),
+            "Play",
+            Kind::EventPlay(kind),
+            "true",
+            "Whether this notification plays a sound",
+            Now,
+        ));
         fields.push(field(
             "Notifications",
             ("notifications.sounds", event_name(kind)),
@@ -692,7 +706,7 @@ pub fn apply(doc: &mut ConfigDoc, changes: &[(usize, Option<String>)]) -> Result
                     .map_err(|_| format!("{}: {text:?} is not a whole number", field.label))?;
                 doc.set_int(table, key, number);
             }
-            Kind::Toggle => doc.set_bool(table, key, text == "true"),
+            Kind::Toggle | Kind::EventPlay(_) => doc.set_bool(table, key, text == "true"),
             Kind::Sound | Kind::EventSound(_) => {
                 if text.is_empty() {
                     return Err(format!("{}: a sound's name, a file, or off", field.label));
@@ -981,6 +995,37 @@ jira_interval_secs = 120
         let text = std::fs::read_to_string(doc.path()).unwrap();
         assert!(!text.contains("[notifications.sounds]"), "{text}");
         assert!(!text.contains("[notifications.volumes]"), "{text}");
+    }
+
+    #[test]
+    fn a_notification_can_be_kept_quiet_and_keep_its_sound() {
+        let (_dir, mut doc) = doc();
+        let meeting_sound = index_of(Kind::EventSound(EventKind::Meeting));
+        let meeting_play = index_of(Kind::EventPlay(EventKind::Meeting));
+        let config = apply(
+            &mut doc,
+            &[
+                (meeting_sound, Some("pling".into())),
+                (meeting_play, Some("false".into())),
+            ],
+        )
+        .unwrap();
+        let notifications = &config.notifications;
+        assert_eq!(
+            notifications.sound(EventKind::Meeting),
+            (crate::sound::OFF, 0)
+        );
+        assert_eq!(notifications.sound(EventKind::Conflicts).0, "default");
+        doc.save().unwrap();
+        let text = std::fs::read_to_string(doc.path()).unwrap();
+        assert!(
+            text.contains("[notifications.play]\nmeeting = false"),
+            "{text}"
+        );
+        assert_eq!(read(&doc)[meeting_play].as_deref(), Some("false"));
+
+        let config = apply(&mut doc, &[(meeting_play, None)]).unwrap();
+        assert_eq!(config.notifications.sound(EventKind::Meeting).0, "pling");
     }
 
     #[test]

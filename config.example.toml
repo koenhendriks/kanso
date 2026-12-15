@@ -175,3 +175,7 @@ claude_done = "off"
 
 [notifications.volumes]
 pipeline_failed = 80
+
+# Notifications that show without a sound, keeping the one picked above.
+[notifications.play]
+pipeline_passed = false

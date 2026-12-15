@@ -48,6 +48,8 @@ pub struct NotificationsConfig {
     pub sounds: HashMap<EventKind, String>,
     /// A kind's own volume, in place of `volume`.
     pub volumes: HashMap<EventKind, u8>,
+    /// `false` keeps a kind quiet, whatever its sound.
+    pub play: HashMap<EventKind, bool>,
 }
 
 impl Default for NotificationsConfig {
@@ -59,6 +61,7 @@ impl Default for NotificationsConfig {
             volume: 100,
             sounds: HashMap::new(),
             volumes: HashMap::new(),
+            play: HashMap::new(),
         }
     }
 }
@@ -70,6 +73,9 @@ impl NotificationsConfig {
 
     /// The sound a notification of `kind` plays, and its volume.
     pub fn sound(&self, kind: EventKind) -> (&str, u8) {
+        if self.play.get(&kind) == Some(&false) {
+            return (crate::sound::OFF, 0);
+        }
         (
             self.sounds.get(&kind).unwrap_or(&self.sound),
             *self.volumes.get(&kind).unwrap_or(&self.volume),

@@ -1312,12 +1312,14 @@ pub enum SettingsPane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventField {
     Show,
+    /// Whether it plays a sound at all.
+    Play,
     Sound,
     Volume,
 }
 
 impl EventField {
-    pub const ALL: [Self; 3] = [Self::Show, Self::Sound, Self::Volume];
+    pub const ALL: [Self; 4] = [Self::Show, Self::Play, Self::Sound, Self::Volume];
 }
 
 /// The sounds to pick for field `field` (an index into

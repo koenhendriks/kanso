@@ -699,10 +699,14 @@ impl Executor {
                             })
                             .collect()
                     };
-                    // Several at once ring once, with the first one's sound.
-                    if let Some(first) = shown.first() {
-                        let (sound, volume) = settings.sound(first.kind);
-                        let (sound, kind) = (sound.to_owned(), first.kind);
+                    // Several at once ring once, with the sound of the first
+                    // that plays one.
+                    let ringing = shown
+                        .iter()
+                        .map(|n| (n.kind, settings.sound(n.kind)))
+                        .find(|(_, (sound, _))| *sound != crate::sound::OFF);
+                    if let Some((kind, (sound, volume))) = ringing {
+                        let sound = sound.to_owned();
                         tokio::task::spawn_blocking(move || {
                             if let Err(err) = sounds.play(&sound, volume) {
                                 tracing::warn!(?kind, %sound, %err, "could not play the notification sound");

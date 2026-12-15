@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::{SPINNER, input, sections, theme};
-use crate::app::settings::{own_sound, own_volume, sound_for_all, volume_for_all};
+use crate::app::settings::{own_sound, own_volume, plays, sound_for_all, volume_for_all};
 use crate::app::state::{
     EventField, Loadable, SettingsPane, SettingsRow, SettingsView, SoundPicker, State,
 };
@@ -230,10 +230,14 @@ fn value(settings: &SettingsView, index: usize) -> Vec<Span<'static>> {
             None => Span::styled("on", theme::muted()),
         }];
         // Its own sound or volume, when it has them.
-        let own = [
-            own_sound(settings, kind).map(str::to_owned),
-            own_volume(settings, kind).map(|v| format!("{v}%")),
-        ];
+        let own = if plays(settings, kind) {
+            vec![
+                own_sound(settings, kind).map(str::to_owned),
+                own_volume(settings, kind).map(|v| format!("{v}%")),
+            ]
+        } else {
+            vec![Some("off".to_owned())]
+        };
         let own: Vec<String> = own.into_iter().flatten().collect();
         if !own.is_empty() {
             spans.push(Span::styled(
@@ -356,6 +360,15 @@ fn render_event(
             },
         ),
         (
+            EventField::Play,
+            "Play",
+            if plays(settings, kind) {
+                Span::raw("on")
+            } else {
+                Span::styled("off", theme::muted())
+            },
+        ),
+        (
             EventField::Sound,
             "Sound",
             own_or(
@@ -396,6 +409,9 @@ fn render_event(
         match selected {
             None => format!("{enter} changes these."),
             Some(EventField::Show) => format!("{enter} turns it on or off."),
+            Some(EventField::Play) => {
+                format!("{enter} turns its sound on or off, keeping the sound picked.")
+            }
             Some(EventField::Sound) => {
                 format!("{enter} picks its sound, x uses the one for all, p tries it.")
             }

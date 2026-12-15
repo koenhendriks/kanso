@@ -176,7 +176,7 @@ fn change(settings: &mut SettingsView, index: usize) -> Vec<Cmd> {
         }
         Kind::Sound => return open_sounds(settings, index),
         // Changed in their notification's pane, having no row of their own.
-        Kind::EventSound(_) | Kind::EventVolume(_) => {}
+        Kind::EventSound(_) | Kind::EventVolume(_) | Kind::EventPlay(_) => {}
         Kind::Choice(options) => {
             let next = options
                 .iter()
@@ -233,9 +233,16 @@ pub fn own_volume(settings: &SettingsView, kind: EventKind) -> Option<u8> {
         .and_then(|v| v.parse().ok())
 }
 
+pub fn plays(settings: &SettingsView, kind: EventKind) -> bool {
+    settings.value(index_of(Kind::EventPlay(kind))) != Some("false")
+}
+
 /// The sound a notification of `kind` plays as the settings stand, and at
 /// what volume.
 pub fn sound_of(settings: &SettingsView, kind: EventKind) -> (String, u8) {
+    if !plays(settings, kind) {
+        return (crate::sound::OFF.to_owned(), 0);
+    }
     (
         own_sound(settings, kind).map_or_else(|| sound_for_all(settings), str::to_owned),
         own_volume(settings, kind).unwrap_or_else(|| volume_for_all(settings)),
@@ -337,6 +344,12 @@ fn event_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             let on = settings.value(show).unwrap_or("on") == "on";
             settings.set(show, Some(if on { "off" } else { "on" }.to_owned()));
         }
+        (KeyCode::Enter | KeyCode::Char(' '), EventField::Play) => {
+            let play = index_of(Kind::EventPlay(kind));
+            // Back on is the default, so the key leaves the file.
+            let next = plays(settings, kind).then(|| "false".to_owned());
+            settings.set(play, next);
+        }
         (KeyCode::Enter | KeyCode::Char(' '), EventField::Sound) => {
             return open_sounds(settings, index_of(Kind::EventSound(kind)));
         }
@@ -357,6 +370,7 @@ fn event_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         (KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace, field) => {
             let index = match field {
                 EventField::Show => show,
+                EventField::Play => index_of(Kind::EventPlay(kind)),
                 EventField::Sound => index_of(Kind::EventSound(kind)),
                 EventField::Volume => volume_field,
             };

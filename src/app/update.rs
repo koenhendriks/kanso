@@ -6456,6 +6456,7 @@ mod tests {
         update(&mut state, press(KeyCode::Enter));
         update(&mut state, press(KeyCode::Down));
         update(&mut state, press(KeyCode::Down));
+        update(&mut state, press(KeyCode::Down));
         update(&mut state, press(KeyCode::Left));
         update(&mut state, press(KeyCode::Left));
         let meeting_volume = index_of(Kind::EventVolume(EventKind::Meeting));
@@ -6477,6 +6478,18 @@ mod tests {
         // x goes back to the ones for all.
         update(&mut state, key('x'));
         assert_eq!(settings(&state).value(meeting_sound), None);
+        let cmds = update(&mut state, key('p'));
+        assert_eq!(played(&cmds), Some(("pling".into(), 80)));
+
+        // Sound on, above it, keeps it quiet and the sound picked.
+        update(&mut state, press(KeyCode::Up));
+        update(&mut state, press(KeyCode::Enter));
+        let meeting_play = index_of(Kind::EventPlay(EventKind::Meeting));
+        assert_eq!(settings(&state).value(meeting_play), Some("false"));
+        let cmds = update(&mut state, key('p'));
+        assert_eq!(played(&cmds), Some(("off".into(), 0)));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(settings(&state).value(meeting_play), None);
         let cmds = update(&mut state, key('p'));
         assert_eq!(played(&cmds), Some(("pling".into(), 80)));
 
