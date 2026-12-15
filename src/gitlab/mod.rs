@@ -18,6 +18,11 @@ use crate::domain::{
 /// their (merged) badge for a while.
 const MERGED_DAYS: i64 = 14;
 
+// GitLab refuses a query scoring over 250 in complexity, and each nested
+// list of people costs about as much as all the plain fields together
+// (times `first`), so reviewers carry their review state in one list.
+// `PROJECT` scores about 228; check with `queryComplexity { score limit }`
+// after adding a field.
 const MR_FIELDS: &str = r#"
 fragment Mr on MergeRequest {
   iid title description sourceBranch state draft webUrl updatedAt mergedAt detailedMergeStatus
@@ -26,10 +31,11 @@ fragment Mr on MergeRequest {
   headPipeline { id status }
   project { fullPath }
   author { username name }
-  reviewers { nodes { id username name } }
+  reviewers { nodes { id username name mergeRequestInteraction { reviewState } } }
   assignees { nodes { id username name } }
-  reviewStates: reviewers { nodes { username mergeRequestInteraction { reviewState } } }
 }"#;
+
+const BY_IID_MAX: usize = 50;
 
 const MINE: &str = r#"
 query Mine {
@@ -49,9 +55,9 @@ query Project($path: ID!, $since: Time!) {
 }"#;
 
 const BY_IID: &str = r#"
-query ByIid($path: ID!, $iids: [String!]) {
+query ByIid($path: ID!, $iids: [String!], $first: Int!) {
   project(fullPath: $path) {
-    mergeRequests(iids: $iids, first: 100) { nodes { ...Mr } }
+    mergeRequests(iids: $iids, first: $first) { nodes { ...Mr } }
   }
 }"#;
 
@@ -192,11 +198,17 @@ pub async fn fetch_snapshot(
             wanted.entry(project).or_default().push(iid.to_owned());
         }
     }
-    for (path, iids) in wanted {
+    // With `iids` GitLab scores the whole `first`, not what comes back:
+    // 100 scores 382, 50 about 200.
+    let chunks: Vec<(&str, &[String])> = wanted
+        .iter()
+        .flat_map(|(path, iids)| iids.chunks(BY_IID_MAX).map(|iids| (*path, iids)))
+        .collect();
+    for (path, iids) in chunks {
         let result: Result<dto::ByIid, _> = client
             .graphql(
                 &format!("{BY_IID}\n{MR_FIELDS}"),
-                json!({ "path": path, "iids": iids }),
+                json!({ "path": path, "iids": iids, "first": iids.len() }),
             )
             .await;
         match result {
@@ -601,7 +613,7 @@ fn map(raw: dto::Mr, me: &str, host: &str) -> MergeRequest {
         merge_status: raw.detailed_merge_status.unwrap_or_default().to_lowercase(),
         authored_by_me: author.username == me,
         author,
-        my_review: if raw.review_states.nodes.iter().any(|r| {
+        my_review: if raw.reviewers.nodes.iter().any(|r| {
             r.username == me
                 && r.merge_request_interaction
                     .as_ref()
@@ -1094,9 +1106,11 @@ mod tests {
                 "iid": "8", "title": "Fix", "sourceBranch": "fix", "state": "opened",
                 "updatedAt": "2026-11-25T10:00:00Z", "project": {"fullPath": "group/api"},
                 "author": {"username": "ann", "name": "Ann"},
-                "reviewStates": {"nodes": [
-                    {"username": "me", "mergeRequestInteraction": {"reviewState": state}},
-                    {"username": "bob", "mergeRequestInteraction": {"reviewState": "REQUESTED_CHANGES"}}
+                "reviewers": {"nodes": [
+                    {"id": "gid://gitlab/User/1", "username": "me", "name": "Me",
+                     "mergeRequestInteraction": {"reviewState": state}},
+                    {"id": "gid://gitlab/User/2", "username": "bob", "name": "Bob",
+                     "mergeRequestInteraction": {"reviewState": "REQUESTED_CHANGES"}}
                 ]}
             }))
             .unwrap()

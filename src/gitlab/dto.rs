@@ -21,10 +21,14 @@ pub struct User {
 /// A user from GraphQL carrying the global id (`gid://gitlab/User/123`),
 /// for reviewers and assignees whose numeric id a write needs.
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GqlUser {
     pub id: String,
     pub username: String,
     pub name: String,
+    /// Asked for reviewers only: their review state.
+    #[serde(default)]
+    pub merge_request_interaction: Option<Interaction>,
 }
 
 /// A user from the REST API, whose `id` is already numeric.
@@ -158,16 +162,6 @@ pub struct Mr {
     pub reviewers: Nodes<GqlUser>,
     #[serde(default)]
     pub assignees: Nodes<GqlUser>,
-    /// The reviewers again, under an alias, with their review state.
-    #[serde(default)]
-    pub review_states: Nodes<ReviewerState>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReviewerState {
-    pub username: String,
-    pub merge_request_interaction: Option<Interaction>,
 }
 
 #[derive(Debug, Deserialize)]
