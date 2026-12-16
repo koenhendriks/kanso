@@ -24,6 +24,9 @@ pub enum Section {
     New,
     Running,
     Recent,
+    /// Unfinished and idle for longer than `RECENT`: only while filtering,
+    /// so an old chat can still be found.
+    Older,
     Others,
     Finished,
 }
@@ -34,6 +37,7 @@ impl Section {
             Self::New => "New chat",
             Self::Running => "Running",
             Self::Recent => "Recent",
+            Self::Older => "Older",
             Self::Others => "Not started by Kanso",
             Self::Finished => "Finished",
         }
@@ -89,12 +93,14 @@ impl Row<'_> {
 ///
 /// The `/` filter leaves the sessions that match, and opens the folded
 /// sections, so a match is never hidden in one; New chat is not a match.
+/// It also finds the sessions left out for being old.
 pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
     let mut filter = state.claude_view.filter.matcher();
     let filtering = filter.is_some();
     let mut matches = |text: String| filter.as_mut().is_none_or(|f| f.matches_text(&text));
     let mut running = Vec::new();
     let mut recent = Vec::new();
+    let mut older = Vec::new();
     let mut finished = Vec::new();
     let others: Vec<&OtherSession> = state
         .other_sessions
@@ -112,9 +118,11 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
             running.push(session);
         } else if session.last_used_at >= now - RECENT {
             recent.push(session);
+        } else if filtering {
+            older.push(session);
         }
     }
-    for list in [&mut running, &mut recent] {
+    for list in [&mut running, &mut recent, &mut older] {
         list.sort_by(|a, b| {
             b.last_used_at
                 .cmp(&a.last_used_at)
@@ -136,6 +144,10 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
             })
             .chain(recent.into_iter().map(|session| Row::Session {
                 section: Section::Recent,
+                session,
+            }))
+            .chain(older.into_iter().map(|session| Row::Session {
+                section: Section::Older,
                 session,
             })),
     );
@@ -162,10 +174,11 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
     rows
 }
 
-/// What the `/` filter looks through: what the row shows, and where the
-/// session works.
+/// What the `/` filter looks through: what the row shows, where the
+/// session works, and the ticket or merge requests its item is linked to,
+/// so a ticket's key finds the chats about its merge requests too.
 fn session_text(state: &State, session: &ClaudeSession) -> String {
-    format!(
+    let mut text = format!(
         "{} {} {} {} {} {}",
         session.key,
         session.label,
@@ -173,7 +186,27 @@ fn session_text(state: &State, session: &ClaudeSession) -> String {
         item_title(state, &session.key).unwrap_or_default(),
         session.repo,
         session.branch.as_deref().unwrap_or("")
-    )
+    );
+    for key in linked_keys(state, &session.key) {
+        text.push(' ');
+        text.push_str(&key);
+    }
+    text
+}
+
+pub fn linked_keys(state: &State, key: &IssueKey) -> Vec<String> {
+    if key.0.contains('!') {
+        return state
+            .ticket_of(&MrId(key.0.clone()))
+            .map(|ticket| ticket.0.clone())
+            .into_iter()
+            .collect();
+    }
+    item_keys(state, key)
+        .into_iter()
+        .skip(1)
+        .map(|mr| mr.0)
+        .collect()
 }
 
 fn other_text(other: &OtherSession) -> String {
@@ -184,6 +217,23 @@ fn other_text(other: &OtherSession) -> String {
         other.ticket.as_ref().map_or("", |key| key.0.as_str()),
         other.tty.as_deref().unwrap_or("")
     )
+}
+
+/// After the filter changed: the cursor stays on its row while that still
+/// shows, else goes to the first match, so `⏎` opens what is under it.
+pub fn reselect(state: &mut State) {
+    let rows = rows(state, Timestamp::now());
+    let view = &state.claude_view;
+    if view
+        .selected
+        .as_ref()
+        .is_some_and(|id| rows.iter().any(|row| row.id() == *id))
+    {
+        return;
+    }
+    let first = rows.first().map(Row::id);
+    state.claude_view.selected = first;
+    state.claude_view.row = 0;
 }
 
 /// The row of the selected one: the one with the remembered id, or the
@@ -858,8 +908,8 @@ mod tests {
         }
         assert_eq!(
             ids(&rows(&state, now)),
-            ["work", "ended", "finished", "done"],
-            "the job session is about api!4; the finished one shows unfolded"
+            ["work", "ended", "old", "finished", "done"],
+            "the job session is about api!4; the old one and the finished one show"
         );
         assert!(!state.claude_view.finished_open, "its fold is kept");
 
@@ -872,8 +922,25 @@ mod tests {
             ["new", "job", "work", "ended", "finished"]
         );
 
+        // A ticket's key finds the chats about its merge requests, and the
+        // chat about the merge request finds the ticket's.
+        state
+            .gitlab
+            .links
+            .insert("KAN-7".into(), vec![MrId("api!4".into())]);
+        state.claude_view.filter = ListFilter::Applied("kan-7".into());
+        assert_eq!(ids(&rows(&state, now)), ["job"]);
+        state
+            .gitlab
+            .links
+            .insert("KAN-2".into(), vec![MrId("api!9".into())]);
+        state.claude_view.filter = ListFilter::Applied("api!9".into());
+        let found = rows(&state, now);
+        assert_eq!(ids(&found), ["old"]);
+        assert_eq!(found[0].section(), Section::Older);
+
         // Showing a session the filter hides drops the filter.
-        state.claude_view.filter = ListFilter::Applied("kan".into());
+        state.claude_view.filter = ListFilter::Applied("kan-1".into());
         select(&mut state, "job");
         assert_eq!(state.claude_view.filter, ListFilter::Off);
     }
@@ -1020,6 +1087,30 @@ mod tests {
         let cmds = update(&mut state, press(KeyCode::Esc, KeyModifiers::NONE));
         assert!(matches!(cmds.as_slice(), [Cmd::Detach]));
         assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::List));
+    }
+
+    #[test]
+    fn slash_beside_an_open_session_finds_an_old_chat_and_enter_opens_it() {
+        let mut state = state(Timestamp::now());
+        state.claude_view.pane = shown("job");
+        state.claude_view.selected = Some("job".into());
+        update(&mut state, press(KeyCode::Char('5'), KeyModifiers::CONTROL));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
+
+        update(&mut state, press(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert_eq!(state.focus(), Focus::Filter(View::Claude));
+        for c in "kan-2".chars() {
+            update(&mut state, press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Sidebar));
+        assert_eq!(state.claude_view.selected.as_deref(), Some("old"));
+        let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            cmds.iter()
+                .any(|cmd| matches!(cmd, Cmd::ResumeClaude(s) if s.session_id == "old")),
+            "{cmds:?}"
+        );
     }
 
     #[test]

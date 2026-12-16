@@ -248,6 +248,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Claude(ClaudeFocus::Sidebar) => &[
             ("j/k", "move"),
+            ("/", "filter"),
             ("⏎", "open"),
             ("shift-⏎", "linked chat"),
             ("ctrl-]/l", "back to Claude"),

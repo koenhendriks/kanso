@@ -2547,9 +2547,20 @@ impl State {
             View::MergeRequests => {
                 (self.gitlab.pane == MrPane::List).then_some(&self.gitlab.filter)
             }
-            View::Claude => {
-                (self.claude_view.pane == ClaudePane::List).then_some(&self.claude_view.filter)
-            }
+            // Also the list beside an open session, while it has the keys.
+            View::Claude => matches!(
+                self.claude_view.pane,
+                ClaudePane::List
+                    | ClaudePane::Opening {
+                        side: Side::Sidebar,
+                        ..
+                    }
+                    | ClaudePane::Shown {
+                        side: Side::Sidebar,
+                        ..
+                    }
+            )
+            .then_some(&self.claude_view.filter),
             View::Slack => {
                 (self.slack_view.pane == SlackPane::List).then_some(&self.slack_view.filter)
             }

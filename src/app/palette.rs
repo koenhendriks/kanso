@@ -710,18 +710,33 @@ fn candidates(state: &State) -> Vec<Entry> {
         } else {
             "ended"
         };
+        let title = if session.label.is_empty() {
+            session.key.0.clone()
+        } else {
+            session.label.clone()
+        };
+        // A renamed chat, or one about a merge request, is still found by
+        // its ticket's key.
+        let mut about: Vec<String> = Vec::new();
+        if !session.key.is_chat() && !title.contains(&session.key.0) {
+            about.push(session.key.0.clone());
+        }
+        if session.key.0.contains('!') {
+            about.extend(
+                claude_view::linked_keys(state, &session.key)
+                    .into_iter()
+                    .filter(|ticket| !title.contains(ticket.as_str())),
+            );
+        }
+        about.push(format!("{}, {status}", session.doing()));
         all.push(Entry {
             kind: Kind::Session,
             target: Target::Session {
                 id: session.session_id.clone(),
             },
-            title: if session.label.is_empty() {
-                session.key.0.clone()
-            } else {
-                session.label.clone()
-            },
+            title,
             text: claude_view::item_title(state, &session.key).unwrap_or_default(),
-            detail: format!("{}, {status}", session.doing()),
+            detail: about.join(" · "),
         });
     }
     all.extend(slack_entries(state));

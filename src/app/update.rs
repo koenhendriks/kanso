@@ -1951,7 +1951,8 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
         View::Slack => slack_view::reselect(state),
         View::Outlook => outlook_view::reselect(state),
         View::Sentry => sentry_view::reselect(state),
-        View::Dashboard | View::Claude => {}
+        View::Claude => claude_view::reselect(state),
+        View::Dashboard => {}
     }
 }
 
