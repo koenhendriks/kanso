@@ -2,6 +2,13 @@
 
 What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
 
+## 0.7.0 (2026-12-17)
+
+- Show mail in HTML with its links and pictures
+- Read the calendar over Exchange, and answer invitations with x
+- Add a Mail view, and Claude on the inbox or a conversation
+- Search the Claude sessions beside an open one, and find old chats
+
 ## 0.6.0 (2026-12-15)
 
 - Resolve, archive and share Sentry issues, and show them on their work
