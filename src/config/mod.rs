@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 pub use edit::{ConfigDoc, Missing};
 pub use model::*;
 pub use secret::{
-    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, OUTLOOK_ICS_KEYRING_ENTRY,
-    SLACK_COOKIE_KEYRING_ENTRY, SLACK_TOKEN_KEYRING_ENTRY, SecretSource, store_in_keyring,
+    GITLAB_KEYRING_ENTRY, JIRA_KEYRING_ENTRY, MAIL_REFRESH_KEYRING_ENTRY,
+    OUTLOOK_ICS_KEYRING_ENTRY, SLACK_COOKIE_KEYRING_ENTRY, SLACK_TOKEN_KEYRING_ENTRY, SecretSource,
+    store_in_keyring,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +91,11 @@ pub(crate) fn validate(config: &Config) -> Result<(), ConfigError> {
     if config.sync.sentry_interval_secs < 60 {
         return Err(ConfigError::Invalid(
             "sync.sentry_interval_secs must be at least 60".into(),
+        ));
+    }
+    if config.sync.mail_interval_secs < 30 {
+        return Err(ConfigError::Invalid(
+            "sync.mail_interval_secs must be at least 30".into(),
         ));
     }
     if config.sync.outlook_interval_secs < 30 {

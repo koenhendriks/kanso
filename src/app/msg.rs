@@ -27,6 +27,7 @@ pub enum Msg {
     Slack(SlackEvent),
     Outlook(OutlookEvent),
     Sentry(SentryEvent),
+    Mail(MailEvent),
     /// `updated_at`, `updated` and `status` below say which version a
     /// request was made for; an answer for an older one is dropped, so a
     /// slow reply never overwrites a newer one.
@@ -313,6 +314,25 @@ pub enum OutlookEvent {
     Tick,
     /// A new minute began: the line marking the present moves.
     Minute,
+}
+
+#[derive(Debug)]
+pub enum MailEvent {
+    Listed(Result<crate::domain::mail::MailList, String>),
+    Thread {
+        conversation: String,
+        result: Result<crate::domain::mail::Thread, String>,
+    },
+    Changed {
+        conversation: String,
+        change: crate::domain::mail::MailChange,
+        /// The messages as they were, to put back when the server refuses.
+        before: Vec<crate::domain::mail::MailMessage>,
+        /// The folder archived to, on success.
+        result: Result<String, String>,
+    },
+    /// The poll: list again.
+    Tick,
 }
 
 #[derive(Debug)]

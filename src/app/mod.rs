@@ -8,6 +8,7 @@ pub mod dashboard;
 mod ignore;
 pub mod keymap;
 mod launch;
+pub mod mail_view;
 mod menu;
 pub mod msg;
 pub mod outlook_view;
@@ -210,6 +211,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
     if sentry.is_some() {
         spawn_sentry_tick(tx.clone(), config.sync.sentry_interval_secs);
     }
+    let mail = start_mail(&config, store.as_ref(), &mut state).await;
+    if mail.is_some() {
+        spawn_mail_tick(tx.clone(), config.sync.mail_interval_secs);
+    }
     spawn_signal_handler(tx.clone())?;
     // Only the Kanso in its own session: one icon, for the one that a
     // terminal can be brought to.
@@ -241,6 +246,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
         slack,
         outlook,
         sentry,
+        mail,
         jira: client,
         referenced_mrs,
         chats: HashMap::new(),
@@ -665,6 +671,55 @@ async fn start_sentry(
     }
     state.sentry = state::Sentry::On(Box::new(on));
     Some(client)
+}
+
+async fn start_mail(
+    config: &Config,
+    store: Option<&Store>,
+    state: &mut State,
+) -> Option<crate::mail::MailClient> {
+    let client = match crate::mail::client(&config.mail) {
+        Ok(client) => client?,
+        Err(err) => {
+            tracing::warn!(%err, "mail is signed in, but its client cannot be made");
+            state.mail = state::Mail::Broken(err);
+            return None;
+        }
+    };
+    let mut on = state::MailOn::new(config.mail.user.clone());
+    match crate::mail::workspace::prepare() {
+        Ok(dir) => on.workspace = Some(dir),
+        Err(err) => tracing::warn!(%err, "no folder for Claude to work on mail in"),
+    }
+    if let Some(store) = store {
+        match store
+            .load_value::<crate::domain::mail::MailList>(cmd::MAIL_KEY)
+            .await
+        {
+            Ok(Some(list)) => {
+                on.messages = state::Loadable::Ready(list.messages);
+                on.at = Some(list.at);
+            }
+            Ok(None) => {}
+            Err(err) => tracing::debug!(%err, "cached mail not read"),
+        }
+    }
+    state.mail = state::Mail::On(Box::new(on));
+    Some(client)
+}
+
+/// The inbox is listed again on these ticks, whatever view shows, so the
+/// view opens on recent mail.
+fn spawn_mail_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(interval_secs.max(30)));
+        loop {
+            every.tick().await;
+            if tx.send(Msg::Mail(msg::MailEvent::Tick)).is_err() {
+                return;
+            }
+        }
+    });
 }
 
 /// Listing runs the CLI for seconds, so it is polled in minutes.

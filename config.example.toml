@@ -83,6 +83,19 @@ target = ""
 query = "is:unresolved"
 limit = 100
 
+# Outlook mail over IMAP, with your own sign-in: `kanso mail login` signs in
+# (a Microsoft device code, as Thunderbird does) and fills this in. The
+# refresh token it gets is kept in the system keyring.
+[mail]
+enabled = false
+user = ""
+# refresh = "keyring:mail-refresh"
+# The folder `x` archives to; empty for the server's archive folder, else
+# "Archive".
+archive = ""
+# How many of the newest inbox messages the Mail view lists.
+limit = 200
+
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
 # component or label named like the repo or an alias, or named in its summary
@@ -124,6 +137,8 @@ gitlab_active_interval_secs = 10
 outlook_interval_secs = 120
 # Each Sentry listing runs the CLI for a few seconds.
 sentry_interval_secs = 300
+# Each inbox listing is one IMAP round of about a second.
+mail_interval_secs = 120
 
 [ui]
 # mine-unassigned: your tickets, with unassigned tickets in a lane below them

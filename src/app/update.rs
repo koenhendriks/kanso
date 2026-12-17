@@ -10,6 +10,7 @@ use super::dashboard;
 use super::ignore;
 use super::keymap::{self, Action};
 use super::launch;
+use super::mail_view;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
 use super::outlook_view;
@@ -21,9 +22,9 @@ use super::share;
 use super::slack_view;
 use super::state::{
     ClaudeFocus, ClaudePane, DetailState, Direction, Focus, ItemView, LaneKind, ListFilter,
-    Loadable, MERGED_PAGE, Modal, Mode, MrPane, Notice, OutlookPane, PanelRow, PanelSection,
-    ReviewItem, Selection, SentryPane, SettingsFocus, SlackFocus, SlackPane, State, TextField,
-    TicketPane, TicketRow, View,
+    Loadable, MERGED_PAGE, MailPane, Modal, Mode, MrPane, Notice, OutlookPane, PanelRow,
+    PanelSection, ReviewItem, Selection, SentryPane, SettingsFocus, SlackFocus, SlackPane, State,
+    TextField, TicketPane, TicketRow, View,
 };
 use super::thread;
 use crate::claude::Intent;
@@ -284,6 +285,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             {
                 state.sentry_view.pane = SentryPane::Detail { scroll };
             }
+            if let Some(scroll) = drawn.mail_scroll
+                && let MailPane::Thread { .. } = state.mail_view.pane
+            {
+                state.mail_view.pane = MailPane::Thread { scroll };
+            }
             if let Some(scroll) = drawn.outlook_scroll
                 && let OutlookPane::Event { .. } = state.outlook_view.pane
             {
@@ -323,6 +329,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         Msg::Sentry(event) => {
             state.dirty = true;
             sentry_view::event(state, event)
+        }
+        Msg::Mail(event) => {
+            state.dirty = true;
+            mail_view::event(state, event)
         }
         Msg::Outlook(event) => {
             // A new minute changes nothing off screen.
@@ -826,6 +836,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     // Elsewhere `J` joins the meeting under way or next (Dashboard, palette).
     if action == Action::JoinMeeting && state.view != View::Outlook {
         return outlook_view::join_upcoming(state);
+    }
+    if state.view == View::Mail {
+        return mail_view::act(state, action);
     }
     if state.view == View::Sentry {
         return match action {
@@ -1726,6 +1739,7 @@ fn shown(state: &mut State) -> Vec<Cmd> {
         View::Slack => slack_view::shown(state),
         View::Outlook => outlook_view::shown(state),
         View::Sentry => sentry_view::shown(state),
+        View::Mail => mail_view::shown(state),
         View::Board | View::Claude => vec![],
     }
 }
@@ -1951,6 +1965,7 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
         View::Slack => slack_view::reselect(state),
         View::Outlook => outlook_view::reselect(state),
         View::Sentry => sentry_view::reselect(state),
+        View::Mail => mail_view::reselect(state),
         View::Claude => claude_view::reselect(state),
         View::Dashboard => {}
     }
@@ -3068,12 +3083,6 @@ mod tests {
         );
         assert!(update(&mut state, key('c')).is_empty());
 
-        update(&mut state, alt('9'));
-        assert_eq!(
-            state.view,
-            View::MergeRequests,
-            "unknown view numbers are ignored"
-        );
         update(&mut state, alt('2'));
         assert_eq!(state.view, View::Board);
         update(&mut state, key('j'));
@@ -5462,6 +5471,84 @@ mod tests {
         );
         assert_eq!(var(&task, "mr"), "group/api!4");
         assert!(var(&task, "details").contains("API-7: Boom in API-7"));
+
+        // Mail: the inbox row is about the whole inbox, a conversation
+        // about itself with its thread, both in the mail folder.
+        state.mail = crate::demo::mail_for_tests(jiff::Timestamp::now());
+        update(&mut state, alt('8'));
+        assert_eq!(state.view, View::Mail);
+        let task = super::super::claude_task::current(&state).unwrap();
+        assert_eq!(task.kind, PromptKind::Inbox);
+        assert_eq!(task.label, "inbox");
+        assert_eq!(var(&task, "conversations"), "5");
+        assert!(var(&task, "overview").contains("Mila Peters <mila@acme.example>"));
+        update(&mut state, key('j'));
+        let task = super::super::claude_task::current(&state).unwrap();
+        assert_eq!(task.kind, PromptKind::Mail);
+        assert_eq!(var(&task, "uid"), "214");
+        assert!(var(&task, "thread").contains("can the fix go out before Friday?"));
+        assert!(var(&task, "thread").contains("(uid 31 in Sent Items)"));
+    }
+
+    #[test]
+    fn mail_changes_show_at_once_and_are_undone_when_refused() {
+        use super::super::msg::MailEvent;
+        use crate::domain::mail::MailChange;
+
+        let mut state = kan_board();
+        state.mail = crate::demo::mail_for_tests(jiff::Timestamp::now());
+        update(&mut state, alt('8'));
+        update(&mut state, key('j'));
+        let unread = |state: &State| super::super::mail_view::selected(state).unwrap().unread();
+        assert_eq!(unread(&state), 1);
+
+        // Opening reads it, at once.
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::MailChange {
+                change: MailChange::Read,
+                ..
+            }
+        )));
+        assert_eq!(unread(&state), 0);
+        update(&mut state, press(KeyCode::Esc));
+
+        // Archiving drops it from the list and moves to the next one.
+        let cmds = update(&mut state, key('x'));
+        let Some(Cmd::MailChange {
+            conversation,
+            before,
+            ..
+        }) = cmds
+            .into_iter()
+            .find(|cmd| matches!(cmd, Cmd::MailChange { .. }))
+        else {
+            panic!("no archive");
+        };
+        assert_eq!(before.len(), 2, "both inbox messages");
+        let rows = |state: &State| super::super::mail_view::rows(state).len();
+        assert_eq!(rows(&state), 4);
+        assert_eq!(
+            super::super::mail_view::selected(&state)
+                .unwrap()
+                .latest()
+                .uid,
+            213
+        );
+
+        // Refused: back in the list.
+        update(
+            &mut state,
+            Msg::Mail(MailEvent::Changed {
+                conversation,
+                change: MailChange::Archive,
+                before,
+                result: Err("Mail: refused".into()),
+            }),
+        );
+        assert_eq!(rows(&state), 5);
+        assert!(state.notice.as_ref().unwrap().text.contains("refused"));
     }
 
     fn sentry_issue(short_id: &str, id: &str) -> crate::domain::sentry::SentryIssue {
@@ -6647,7 +6734,7 @@ mod tests {
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('8'));
+        update(&mut state, alt('9'));
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -6671,7 +6758,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('8'));
+        let cmds = update(&mut state, alt('9'));
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -6870,7 +6957,7 @@ mod tests {
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('8')).is_empty(),
+            update(&mut state, alt('9')).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));
@@ -7146,7 +7233,7 @@ mod tests {
             SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
-        for _ in 0..4 {
+        for _ in 0..6 {
             update(&mut state, key('k'));
         }
         let cmds = update(&mut state, press(KeyCode::Enter));

@@ -481,7 +481,7 @@ fn count(n: u64) -> String {
 }
 
 /// `40s`, `5m`, `3h`, `12d`.
-fn ago(at: jiff::Timestamp, now: jiff::Timestamp) -> String {
+pub(super) fn ago(at: jiff::Timestamp, now: jiff::Timestamp) -> String {
     let secs = now.duration_since(at).as_secs().max(0);
     match secs {
         0..60 => format!("{secs}s"),

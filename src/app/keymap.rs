@@ -76,6 +76,12 @@ pub enum Action {
     /// In an open review thread: write a reply (`r`) or resolve it (`x`).
     Reply,
     Resolve,
+    /// Move a mail conversation to the archive folder.
+    Archive,
+    /// Mark a mail conversation read, or unread when it is read.
+    ToggleRead,
+    /// Flag a mail conversation, or take its flag off.
+    ToggleFlag,
     /// Settings: back to the default value.
     Reset,
     /// Settings: write the changes to the config file.
@@ -162,6 +168,9 @@ impl Action {
         ("comment", Action::Comment),
         ("reply", Action::Reply),
         ("resolve", Action::Resolve),
+        ("archive", Action::Archive),
+        ("toggle_read", Action::ToggleRead),
+        ("toggle_flag", Action::ToggleFlag),
         ("next_view", Action::NextView),
         ("by_person", Action::ByPerson),
         ("ticket", Action::GoToTicket),
@@ -562,6 +571,32 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('J') => Some(JoinMeeting),
             KeyCode::Char('/') => Some(Filter),
             KeyCode::Esc => Some(Back),
+            KeyCode::Char('?') => Some(Help),
+            _ => None,
+        };
+    }
+
+    if view == View::Mail {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('r') => Some(Refresh),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => Some(Right),
+            KeyCode::Char('h') | KeyCode::Left | KeyCode::BackTab => Some(Left),
+            KeyCode::Esc => Some(Back),
+            KeyCode::Char('o') => Some(OpenInBrowser),
+            KeyCode::Char('x') => Some(Archive),
+            KeyCode::Char('u') => Some(ToggleRead),
+            KeyCode::Char('!') => Some(ToggleFlag),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('/') => Some(Filter),
             KeyCode::Char('?') => Some(Help),
             _ => None,
         };

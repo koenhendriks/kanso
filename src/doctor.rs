@@ -75,6 +75,7 @@ pub async fn run(paths: &Paths) -> Vec<Check> {
         checks.push(check_slack(config).await);
         checks.push(check_outlook(config).await);
         checks.push(check_sentry(config).await);
+        checks.push(check_mail(config).await);
         checks.extend(check_repos(config).await);
     }
     checks.push(check_git().await);
@@ -193,6 +194,25 @@ async fn check_sentry(config: &Config) -> Check {
     match client.whoami().await {
         Ok(who) => Check::ok("sentry", format!("signed in as {who}")),
         Err(err) => Check::fail("sentry", err),
+    }
+}
+
+async fn check_mail(config: &Config) -> Check {
+    let client = match crate::mail::client(&config.mail) {
+        Ok(Some(client)) => client,
+        Ok(None) => return Check::ok("mail", "not signed in; kanso mail login turns it on"),
+        Err(err) => return Check::fail("mail", err),
+    };
+    let unread = crate::mail::Query {
+        unread: true,
+        ..crate::mail::Query::default()
+    };
+    match client.list("INBOX", &unread, 10_000).await {
+        Ok(found) => Check::ok(
+            "mail",
+            format!("signed in as {}, {} unread", client.user(), found.len()),
+        ),
+        Err(err) => Check::fail("mail", err.to_string()),
     }
 }
 

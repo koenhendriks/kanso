@@ -33,6 +33,9 @@ pub const SLACK_COOKIE_KEYRING_ENTRY: &str = "slack-cookie";
 /// The published Outlook calendar feed URL, a secret since it grants read
 /// access to the calendar.
 pub const OUTLOOK_ICS_KEYRING_ENTRY: &str = "outlook-ics";
+/// The OAuth refresh token for Outlook mail; Microsoft hands out a new one
+/// on each refresh, which replaces it.
+pub const MAIL_REFRESH_KEYRING_ENTRY: &str = "mail-refresh";
 
 impl std::fmt::Debug for SecretSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -78,6 +78,10 @@ pub enum Target {
     Sentry {
         short_id: String,
     },
+    /// A mail conversation, by its id.
+    Mail {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +95,7 @@ pub enum Command {
     Outlook,
     JoinMeeting,
     Sentry,
+    Mail,
     Settings,
     Refresh,
     Scope,
@@ -107,7 +112,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -116,6 +121,7 @@ impl Command {
         Self::Outlook,
         Self::JoinMeeting,
         Self::Sentry,
+        Self::Mail,
         Self::Settings,
         Self::Refresh,
         Self::Scope,
@@ -141,6 +147,7 @@ impl Command {
             Self::Settings => "Go to Settings",
             Self::Outlook => "Go to Outlook",
             Self::Sentry => "Go to Sentry",
+            Self::Mail => "Go to Mail",
             Self::JoinMeeting => "Join the meeting under way or next",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
@@ -167,7 +174,8 @@ impl Command {
             Self::Slack => "alt+5",
             Self::Outlook => "alt+6",
             Self::Sentry => "alt+7",
-            Self::Settings => "alt+8",
+            Self::Mail => "alt+8",
+            Self::Settings => "alt+9",
             Self::JoinMeeting => "J",
             Self::Refresh => "r",
             Self::Scope => "m",
@@ -201,6 +209,7 @@ pub enum Kind {
     Job,
     Slack,
     Sentry,
+    Mail,
     Setting,
     Ignored,
 }
@@ -219,6 +228,7 @@ impl Kind {
             Self::Job => "Failed jobs",
             Self::Slack => "Slack",
             Self::Sentry => "Sentry issues",
+            Self::Mail => "Mail",
             Self::Setting => "Settings",
             Self::Ignored => "Ignored",
         }
@@ -340,6 +350,9 @@ pub enum Do {
     SentryStatus,
     /// The Sentry issue its ticket or merge request is linked to.
     GoToSentry,
+    Archive,
+    ToggleRead,
+    ToggleFlag,
 }
 
 /// Narrows the search to some kinds: `>` commands, `#` tickets, `!` merge
@@ -741,6 +754,7 @@ fn candidates(state: &State) -> Vec<Entry> {
     }
     all.extend(slack_entries(state));
     all.extend(sentry_entries(state));
+    all.extend(mail_entries(state));
     for other in &state.other_sessions {
         all.push(Entry {
             kind: Kind::Session,
@@ -957,6 +971,29 @@ fn share_item(
     }
 }
 
+/// The inbox's conversations, newest first, found by sender and subject.
+fn mail_entries(state: &State) -> Vec<Entry> {
+    super::mail_view::rows_unfiltered(state)
+        .iter()
+        .map(|c| {
+            let m = c.latest();
+            let unread = match c.unread() {
+                0 => String::new(),
+                n => format!(", {n} unread"),
+            };
+            Entry {
+                kind: Kind::Mail,
+                target: Target::Mail {
+                    id: c.id.to_owned(),
+                },
+                title: m.from.label().to_owned(),
+                text: m.subject.clone(),
+                detail: format!("{}{unread}", m.from.email),
+            }
+        })
+        .collect()
+}
+
 fn sentry_entries(state: &State) -> Vec<Entry> {
     let Some(on) = state.sentry.on() else {
         return vec![];
@@ -1024,6 +1061,14 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             (Do::Browser, "Open in the Slack app", "o"),
         ],
         Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
+        Target::Mail { .. } => vec![
+            (Do::Open, "Open in the Mail view", "⏎"),
+            (Do::Claude, "Start Claude", "c"),
+            (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
+            (Do::Archive, "Archive", "x"),
+            (Do::ToggleRead, "Mark read or unread", "u"),
+            (Do::ToggleFlag, "Flag or take the flag off", "!"),
+        ],
         Target::Sentry { .. } => vec![
             (Do::Open, "Open in the Sentry view", "⏎"),
             (Do::Claude, "Start Claude", "c"),
@@ -1442,6 +1487,11 @@ fn in_view(state: &State) -> Vec<Target> {
             };
             targets.extend(id.map(|id| Target::Slack { id: id.to_owned() }));
         }
+        Focus::Mail(_) => {
+            targets.extend(super::mail_view::selected(state).map(|c| Target::Mail {
+                id: c.id.to_owned(),
+            }));
+        }
         Focus::Sentry(_) => {
             targets.extend(
                 super::sentry_view::selected(state).map(|issue| Target::Sentry {
@@ -1537,6 +1587,7 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
         | Target::Setting { .. }
         | Target::Repo { .. }
         | Target::Create { .. }
+        | Target::Mail { .. }
         | Target::Slack { .. } => None,
     }
 }
@@ -1596,6 +1647,7 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
         | Target::Setting { .. }
         | Target::Repo { .. }
         | Target::Create { .. }
+        | Target::Mail { .. }
         | Target::Slack { .. } => None,
     }
 }
@@ -1738,6 +1790,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         Target::Ignored { target } => ignore::unignore(state, target.clone()),
         Target::Slack { id } => super::slack_view::from_palette(state, id, what),
         Target::Sentry { short_id } => super::sentry_view::from_palette(state, short_id, what),
+        Target::Mail { id } => super::mail_view::from_palette(state, id, what),
         // Opens its form above, without closing the palette.
         Target::Create { .. } => vec![],
     });
@@ -1762,6 +1815,7 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
         Command::Slack => go(state, View::Slack),
         Command::Outlook => go(state, View::Outlook),
         Command::Sentry => go(state, View::Sentry),
+        Command::Mail => go(state, View::Mail),
         Command::Settings => go(state, View::Settings),
         Command::JoinMeeting => super::outlook_view::join_upcoming(state),
         Command::Refresh => vec![Cmd::Refresh],

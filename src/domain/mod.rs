@@ -3,6 +3,7 @@ pub mod filter;
 pub mod ignored;
 pub mod issue;
 pub mod link;
+pub mod mail;
 pub mod markdown;
 pub mod mr;
 pub mod notify;

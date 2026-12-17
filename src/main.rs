@@ -9,6 +9,7 @@ mod domain;
 mod git;
 mod gitlab;
 mod jira;
+mod mail;
 mod outlook;
 mod paths;
 mod sentry;
@@ -26,7 +27,7 @@ use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr};
 use tracing_subscriber::EnvFilter;
 
-use cli::{Cli, Command, ConfigCommand, OutlookCommand, SlackCommand};
+use cli::{Cli, Command, ConfigCommand, MailCommand, OutlookCommand, SlackCommand};
 use paths::Paths;
 
 #[tokio::main]
@@ -86,6 +87,14 @@ async fn main() -> Result<()> {
         Some(Command::Outlook(OutlookCommand::Events)) => {
             init_stderr_logging(cli.debug);
             print_outlook_week(&paths).await
+        }
+        Some(Command::Mail(MailCommand::Login)) => {
+            init_stderr_logging(cli.debug);
+            mail::cli::login(&paths).await
+        }
+        Some(Command::Mail(command)) => {
+            init_stderr_logging(cli.debug);
+            mail::cli::run(&paths, command).await
         }
         Some(Command::ServeLink { title, url }) => {
             clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))

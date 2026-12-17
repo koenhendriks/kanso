@@ -57,6 +57,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                     View::Settings => "setting, section, prompt",
                     View::Outlook => "subject, location",
                     View::Sentry => "id, title, culprit, project, level",
+                    View::Mail => "sender, recipient, subject",
                 },
             );
             rest

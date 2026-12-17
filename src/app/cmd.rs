@@ -9,8 +9,8 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
 use super::msg::{
-    CreateFailure, Created, LaunchEvent, Msg, OutlookEvent, Saved, SentryEvent, SettingsEvent,
-    SlackEvent, TermEvent,
+    CreateFailure, Created, LaunchEvent, MailEvent, Msg, OutlookEvent, Saved, SentryEvent,
+    SettingsEvent, SlackEvent, TermEvent,
 };
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::LaunchSpec;
@@ -170,6 +170,18 @@ pub enum Cmd {
     JoinMeeting(String),
     /// The current week's events, for the view to open on next time.
     SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
+    MailList,
+    /// A conversation with its text, found from one of its inbox messages.
+    MailThread {
+        conversation: String,
+        uid: u32,
+    },
+    SaveMail(Box<crate::domain::mail::MailList>),
+    MailChange {
+        conversation: String,
+        change: crate::domain::mail::MailChange,
+        before: Vec<crate::domain::mail::MailMessage>,
+    },
     SentryList,
     /// An issue's latest event, by its short id.
     SentryDetail(String),
@@ -316,6 +328,7 @@ pub const SLACK_SHARES_KEY: &str = "slack.shares";
 pub const SLACK_FOLDS_KEY: &str = "slack.folded";
 pub const OUTLOOK_WEEK_KEY: &str = "outlook.week";
 pub const SENTRY_KEY: &str = "sentry.issues";
+pub const MAIL_KEY: &str = "mail.inbox";
 
 pub struct Executor {
     pub store: Option<Store>,
@@ -331,6 +344,7 @@ pub struct Executor {
     pub slack: Option<crate::slack::SlackClient>,
     pub outlook: Option<crate::outlook::OutlookClient>,
     pub sentry: Option<crate::sentry::SentryClient>,
+    pub mail: Option<crate::mail::MailClient>,
     pub jira: JiraClient,
     pub referenced_mrs: Option<watch::Sender<Vec<MrId>>>,
     /// Running chat processes, by the key of their session.
@@ -1438,6 +1452,105 @@ impl Executor {
                 tokio::spawn(async move {
                     if let Err(err) = store.save_value(SLACK_FOLDS_KEY, folded).await {
                         tracing::warn!(%err, "could not save which Slack sections are folded");
+                    }
+                });
+            }
+            Cmd::MailList => {
+                let tx = self.tx.clone();
+                let Some(client) = self.mail.clone() else {
+                    tracing::debug!("mail list without a client");
+                    let _ = tx.send(Msg::Mail(MailEvent::Listed(Err(
+                        "Mail is not signed in".into()
+                    ))));
+                    return;
+                };
+                let limit = self.config.mail.limit;
+                tokio::spawn(async move {
+                    let request = Request::start("mail inbox".to_owned());
+                    let result = request.finish(
+                        client
+                            .list("INBOX", &crate::mail::Query::default(), limit)
+                            .await,
+                    );
+                    let result = result.map(|messages| crate::domain::mail::MailList {
+                        messages,
+                        at: jiff::Timestamp::now(),
+                    });
+                    let _ = tx.send(Msg::Mail(MailEvent::Listed(result)));
+                });
+            }
+            Cmd::MailThread { conversation, uid } => {
+                let tx = self.tx.clone();
+                let Some(client) = self.mail.clone() else {
+                    let _ = tx.send(Msg::Mail(MailEvent::Thread {
+                        conversation,
+                        result: Err("Mail is not signed in".into()),
+                    }));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::start(format!("mail thread of {uid}"));
+                    let result = request.finish(client.thread("INBOX", uid).await);
+                    let _ = tx.send(Msg::Mail(MailEvent::Thread {
+                        conversation,
+                        result,
+                    }));
+                });
+            }
+            Cmd::MailChange {
+                conversation,
+                change,
+                before,
+            } => {
+                use crate::domain::mail::MailChange;
+                let tx = self.tx.clone();
+                let Some(client) = self.mail.clone() else {
+                    let _ = tx.send(Msg::Mail(MailEvent::Changed {
+                        conversation,
+                        change,
+                        before,
+                        result: Err("Mail is not signed in".into()),
+                    }));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let uids: Vec<u32> = before.iter().map(|m| m.uid).collect();
+                    let request = Request::write(format!(
+                        "{} {} mail messages",
+                        change.doing().to_lowercase(),
+                        uids.len()
+                    ));
+                    let result = match change {
+                        MailChange::Archive => client.archive("INBOX", &uids).await,
+                        other => {
+                            let flag = match other {
+                                MailChange::Read => crate::mail::FlagChange::Read,
+                                MailChange::Unread => crate::mail::FlagChange::Unread,
+                                MailChange::Flag => crate::mail::FlagChange::Flag,
+                                _ => crate::mail::FlagChange::Unflag,
+                            };
+                            client
+                                .set_flags("INBOX", &uids, flag)
+                                .await
+                                .map(|()| String::new())
+                        }
+                    };
+                    let result = request.finish(result);
+                    let _ = tx.send(Msg::Mail(MailEvent::Changed {
+                        conversation,
+                        change,
+                        before,
+                        result,
+                    }));
+                });
+            }
+            Cmd::SaveMail(list) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(MAIL_KEY, *list).await {
+                        tracing::warn!(%err, "could not cache the mail inbox");
                     }
                 });
             }

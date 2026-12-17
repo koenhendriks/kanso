@@ -25,10 +25,14 @@ pub enum PromptKind {
     SlackThread,
     /// A Sentry issue, from the Sentry view.
     Sentry,
+    /// A mail conversation, from the Mail view.
+    Mail,
+    /// The whole inbox, from the Mail view's top row.
+    Inbox,
 }
 
 impl PromptKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Ticket,
         Self::Review,
         Self::Feedback,
@@ -37,6 +41,8 @@ impl PromptKind {
         Self::FailedJob,
         Self::SlackThread,
         Self::Sentry,
+        Self::Mail,
+        Self::Inbox,
         Self::Chat,
     ];
 
@@ -51,6 +57,8 @@ impl PromptKind {
             Self::Chat => "chat.md",
             Self::SlackThread => "slack.md",
             Self::Sentry => "sentry.md",
+            Self::Mail => "mail.md",
+            Self::Inbox => "inbox.md",
         }
     }
 
@@ -65,6 +73,8 @@ impl PromptKind {
             Self::Chat => "New chat",
             Self::SlackThread => "Slack thread",
             Self::Sentry => "Sentry issue",
+            Self::Mail => "Mail conversation",
+            Self::Inbox => "Inbox",
         }
     }
 
@@ -80,6 +90,8 @@ impl PromptKind {
             Self::Chat => "chatting",
             Self::SlackThread => "following up a Slack thread",
             Self::Sentry => "looking into a Sentry issue",
+            Self::Mail => "on a mail conversation",
+            Self::Inbox => "going through the inbox",
         }
     }
 
@@ -107,6 +119,10 @@ impl PromptKind {
                 "Used when c starts Claude in the Slack view, on a thread or a conversation."
             }
             Self::Sentry => "Used when c starts Claude in the Sentry view, on an issue.",
+            Self::Mail => "Used when c starts Claude in the Mail view, on a conversation.",
+            Self::Inbox => {
+                "Used when c starts Claude in the Mail view on its top row, about the whole inbox."
+            }
         }
     }
 
@@ -121,6 +137,8 @@ impl PromptKind {
             Self::Chat => include_str!("../../prompts/chat.md"),
             Self::SlackThread => include_str!("../../prompts/slack.md"),
             Self::Sentry => include_str!("../../prompts/sentry.md"),
+            Self::Mail => include_str!("../../prompts/mail.md"),
+            Self::Inbox => include_str!("../../prompts/inbox.md"),
         }
     }
 }

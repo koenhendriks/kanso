@@ -29,9 +29,57 @@ pub struct Config {
     pub outlook: OutlookConfig,
     #[serde(default)]
     pub sentry: SentryConfig,
+    #[serde(default)]
+    pub mail: MailConfig,
     /// Action name to key, replacing the action's own keys.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, String>,
+}
+
+/// Outlook mail over IMAP, signed in with OAuth (`kanso mail login`; see
+/// `docs/MAIL.md`). Only the refresh token is kept, in the keyring.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MailConfig {
+    pub enabled: bool,
+    /// The mailbox, as signed in with.
+    pub user: String,
+    /// The OAuth refresh token, normally `{ keyring = "mail-refresh" }`.
+    pub refresh: Option<SecretSource>,
+    pub host: String,
+    /// `organizations` for work and school accounts.
+    pub tenant: String,
+    /// The OAuth app signed in with; Thunderbird's public client by default,
+    /// which tenants often allow already.
+    pub client_id: String,
+    /// Where `x` moves mail; empty takes the folder the server marks as the
+    /// archive, else `Archive`.
+    pub archive: String,
+    /// How many of the newest messages the Mail view lists.
+    pub limit: usize,
+}
+
+pub const THUNDERBIRD_CLIENT_ID: &str = "9e5f94bc-e8a4-4e73-b8be-63364c29d753";
+
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            user: String::new(),
+            refresh: None,
+            host: "outlook.office365.com".into(),
+            tenant: "organizations".into(),
+            client_id: THUNDERBIRD_CLIENT_ID.into(),
+            archive: String::new(),
+            limit: 200,
+        }
+    }
+}
+
+impl MailConfig {
+    pub fn active(&self) -> bool {
+        self.enabled && self.refresh.is_some() && !self.user.is_empty()
+    }
 }
 
 /// Sentry issues, read with the `sentry` CLI and its own sign-in.
@@ -373,6 +421,7 @@ pub struct SyncConfig {
     pub outlook_interval_secs: u64,
     /// Each listing runs the sentry CLI, which takes seconds.
     pub sentry_interval_secs: u64,
+    pub mail_interval_secs: u64,
 }
 
 impl Default for SyncConfig {
@@ -383,6 +432,7 @@ impl Default for SyncConfig {
             gitlab_active_interval_secs: 10,
             outlook_interval_secs: 120,
             sentry_interval_secs: 300,
+            mail_interval_secs: 120,
         }
     }
 }

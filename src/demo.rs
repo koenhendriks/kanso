@@ -315,6 +315,29 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             key,
             result: Ok(()),
         }),
+        Cmd::MailList => Some(Msg::Mail(crate::app::msg::MailEvent::Listed(Ok(
+            crate::domain::mail::MailList {
+                messages: mail_messages(Timestamp::now()),
+                at: Timestamp::now(),
+            },
+        )))),
+        Cmd::MailThread { conversation, .. } => {
+            let thread = mail_thread(Timestamp::now(), &conversation);
+            Some(Msg::Mail(crate::app::msg::MailEvent::Thread {
+                conversation,
+                result: Ok(thread),
+            }))
+        }
+        Cmd::MailChange {
+            conversation,
+            change,
+            before,
+        } => Some(Msg::Mail(crate::app::msg::MailEvent::Changed {
+            conversation,
+            change,
+            before,
+            result: Ok("Archive".into()),
+        })),
         Cmd::SentryList => Some(Msg::Sentry(crate::app::msg::SentryEvent::Listed(Ok(
             crate::domain::sentry::SentryList {
                 issues: sentry_issues(Timestamp::now()),
@@ -527,6 +550,7 @@ pub fn state(now: Timestamp) -> State {
     state.slack = slack(now);
     state.outlook = outlook(now);
     state.sentry = sentry(now);
+    state.mail = mail(now);
 
     let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
@@ -1026,6 +1050,185 @@ fn slack(now: Timestamp) -> crate::app::state::Slack {
 
 /// A made-up week of meetings, so Alt+6 has something to show without M365.
 /// Built around `now`, so the demo always opens on the current week.
+#[cfg(test)]
+pub fn mail_for_tests(now: Timestamp) -> crate::app::state::Mail {
+    mail(now)
+}
+
+fn mail(now: Timestamp) -> crate::app::state::Mail {
+    use crate::app::state::{Loadable, Mail, MailOn};
+    let mut on = MailOn::new("robin@acme.example".into());
+    let messages = mail_messages(now);
+    let first = messages[0].conversation.clone();
+    on.threads
+        .insert(first.clone(), Loadable::Ready(mail_thread(now, &first)));
+    on.messages = Loadable::Ready(messages);
+    on.at = Some(now - 40.seconds());
+    Mail::On(Box::new(on))
+}
+
+fn mail_person(name: &str, email: &str) -> crate::domain::mail::Address {
+    crate::domain::mail::Address {
+        name: name.into(),
+        email: email.into(),
+    }
+}
+
+/// Made-up mail: a conversation with a question, notifications, a flagged
+/// invoice and a newsletter. Each with its text, for the thread.
+fn mail_with_text(now: Timestamp) -> Vec<(crate::domain::mail::MailMessage, &'static str)> {
+    use crate::domain::mail::MailMessage;
+    let me = mail_person("Robin Vos", "robin@acme.example");
+    let mila = mail_person("Mila Peters", "mila@acme.example");
+    let lars = mail_person("Lars Smit", "lars@acme.example");
+    let message = |uid: u32,
+                   folder: &str,
+                   conversation: &str,
+                   from: &crate::domain::mail::Address,
+                   to: &crate::domain::mail::Address,
+                   subject: &str,
+                   minutes: i64,
+                   seen: bool| MailMessage {
+        folder: folder.into(),
+        uid,
+        message_id: format!("{uid}@acme.example"),
+        conversation: conversation.into(),
+        subject: subject.into(),
+        from: from.clone(),
+        to: vec![to.clone()],
+        cc: vec![],
+        date: Some(now - (minutes * 60).seconds()),
+        seen,
+        flagged: false,
+        answered: false,
+        attachments: false,
+        size: 4_000,
+        links: vec![],
+    };
+    let mut invoice = message(
+        208,
+        "INBOX",
+        "c-invoice",
+        &lars,
+        &me,
+        "Invoice export for November",
+        26 * 60,
+        true,
+    );
+    invoice.flagged = true;
+    invoice.attachments = true;
+    vec![
+        (
+            message(
+                214,
+                "INBOX",
+                "c-vat",
+                &mila,
+                &me,
+                "RE: Credit notes and VAT rounding",
+                12,
+                false,
+            ),
+            "Thanks Robin, that explains it.\n\nOne more question: can the fix go out before Friday? Finance closes the quarter that day and would like the credit notes right before then.\n\nMila",
+        ),
+        (
+            message(
+                31,
+                "Sent Items",
+                "c-vat",
+                &me,
+                &mila,
+                "RE: Credit notes and VAT rounding",
+                95,
+                true,
+            ),
+            "Hi Mila,\n\nThe VAT is rounded per line instead of per invoice; SHOP-131 fixes it and is in review.\n\nRobin",
+        ),
+        (
+            message(
+                205,
+                "INBOX",
+                "c-vat",
+                &mila,
+                &me,
+                "Credit notes and VAT rounding",
+                180,
+                true,
+            ),
+            "Hi Robin,\n\nA customer's credit note is two cents off the invoice. Do you know why?\n\nMila",
+        ),
+        (
+            message(
+                213,
+                "INBOX",
+                "c-assign",
+                &mail_person("Jira", "jira@acme.example"),
+                &me,
+                "[JIRA] Lars Smit assigned SHOP-152 to you",
+                40,
+                false,
+            ),
+            "Lars Smit assigned this work item to you: SHOP-152 Coupon codes are matched case-sensitively.",
+        ),
+        (
+            message(
+                211,
+                "INBOX",
+                "c-mr",
+                &mail_person("GitLab", "gitlab@acme.example"),
+                &me,
+                "Re: storefront | Retry soft-declined card payments (!491)",
+                75,
+                true,
+            ),
+            "Lars Smit commented: The retry looks good, one question about the backoff.",
+        ),
+        (
+            invoice,
+            "Hi Robin,\n\nAttached is the November export. Can you check the totals?\n\nLars",
+        ),
+        (
+            message(
+                201,
+                "INBOX",
+                "c-digest",
+                &mail_person("Tools Weekly", "news@tools.example"),
+                &me,
+                "This week: faster builds and a new editor theme",
+                3 * 24 * 60,
+                true,
+            ),
+            "The week's news in developer tools.",
+        ),
+    ]
+}
+
+fn mail_messages(now: Timestamp) -> Vec<crate::domain::mail::MailMessage> {
+    mail_with_text(now)
+        .into_iter()
+        .map(|(m, _)| m)
+        .filter(|m| m.folder == "INBOX")
+        .collect()
+}
+
+fn mail_thread(now: Timestamp, conversation: &str) -> crate::domain::mail::Thread {
+    let mut thread: crate::domain::mail::Thread = mail_with_text(now)
+        .into_iter()
+        .filter(|(m, _)| m.conversation == conversation)
+        .map(|(m, text)| {
+            (
+                m,
+                crate::domain::mail::MailBody {
+                    text: text.into(),
+                    attachment_names: vec![],
+                },
+            )
+        })
+        .collect();
+    thread.sort_by_key(|(m, _)| m.date);
+    thread
+}
+
 #[cfg(test)]
 pub fn sentry_for_tests(now: Timestamp) -> crate::app::state::Sentry {
     sentry(now)

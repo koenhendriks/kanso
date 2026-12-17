@@ -574,6 +574,101 @@ impl Sentry {
     }
 }
 
+/// Outlook mail over IMAP (see `docs/MAIL.md`).
+#[derive(Debug, Default)]
+pub enum Mail {
+    /// Not signed in, or turned off.
+    #[default]
+    Off,
+    /// Signed in, but the client cannot be made.
+    Broken(String),
+    On(Box<MailOn>),
+}
+
+#[derive(Debug)]
+pub struct MailOn {
+    /// The newest inbox messages; Loading until the first listing, or the
+    /// one cached last run, is in.
+    pub messages: Loadable<Vec<crate::domain::mail::MailMessage>>,
+    pub at: Option<Timestamp>,
+    pub fetching: bool,
+    /// Why the last refresh failed, while an older list still shows.
+    pub error: Option<String>,
+    /// Each conversation's messages with their text, oldest first, by
+    /// conversation id.
+    pub threads: HashMap<
+        String,
+        Loadable<
+            Vec<(
+                crate::domain::mail::MailMessage,
+                crate::domain::mail::MailBody,
+            )>,
+        >,
+    >,
+    /// The one thread being fetched, so moving down the list asks for one
+    /// at a time, the selected last.
+    pub thread_fetching: Option<String>,
+    pub user: String,
+    /// Where Claude works on mail: a folder whose CLAUDE.md explains the
+    /// `kanso mail` commands.
+    pub workspace: Option<std::path::PathBuf>,
+}
+
+impl MailOn {
+    pub fn new(user: String) -> Self {
+        Self {
+            messages: Loadable::Loading,
+            at: None,
+            fetching: false,
+            error: None,
+            threads: HashMap::new(),
+            thread_fetching: None,
+            user,
+            workspace: None,
+        }
+    }
+
+    pub fn messages(&self) -> &[crate::domain::mail::MailMessage] {
+        match &self.messages {
+            Loadable::Ready(messages) => messages,
+            _ => &[],
+        }
+    }
+}
+
+impl Mail {
+    pub fn on(&self) -> Option<&MailOn> {
+        match self {
+            Self::On(on) => Some(&**on),
+            Self::Off | Self::Broken(_) => None,
+        }
+    }
+
+    pub fn on_mut(&mut self) -> Option<&mut MailOn> {
+        match self {
+            Self::On(on) => Some(&mut **on),
+            Self::Off | Self::Broken(_) => None,
+        }
+    }
+}
+
+/// The Mail view's cursor: the whole inbox (`None`) or a conversation, by
+/// its id so it survives a refresh.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MailView {
+    pub filter: ListFilter,
+    pub selected: Option<String>,
+    pub pane: MailPane,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MailPane {
+    #[default]
+    List,
+    /// The selected conversation has the keys, scrolled this far.
+    Thread { scroll: u16 },
+}
+
 /// The Sentry view's cursor, kept by short id so it survives a refresh.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SentryView {
@@ -737,6 +832,7 @@ pub enum View {
     Settings,
     Outlook,
     Sentry,
+    Mail,
 }
 
 impl View {
@@ -752,12 +848,13 @@ impl View {
             Self::Settings => Focus::Settings(SettingsFocus::List),
             Self::Outlook => Focus::Outlook(OutlookFocus::List),
             Self::Sentry => Focus::Sentry(SentryFocus::List),
+            Self::Mail => Focus::Mail(MailFocus::List),
         }
     }
 
     /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
     /// means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -765,6 +862,7 @@ impl View {
         Self::Slack,
         Self::Outlook,
         Self::Sentry,
+        Self::Mail,
         Self::Settings,
     ];
 
@@ -778,6 +876,7 @@ impl View {
             Self::Settings => "Settings",
             Self::Outlook => "Outlook",
             Self::Sentry => "Sentry",
+            Self::Mail => "Mail",
         }
     }
 
@@ -819,6 +918,13 @@ pub enum Focus {
     Settings(SettingsFocus),
     Outlook(OutlookFocus),
     Sentry(SentryFocus),
+    Mail(MailFocus),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailFocus {
+    List,
+    Thread,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2293,6 +2399,8 @@ pub struct State {
     pub outlook_view: OutlookView,
     pub sentry: Sentry,
     pub sentry_view: SentryView,
+    pub mail: Mail,
+    pub mail_view: MailView,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
     pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
@@ -2356,6 +2464,8 @@ impl State {
             outlook_view: OutlookView::default(),
             sentry: Sentry::Off,
             sentry_view: SentryView::default(),
+            mail: Mail::Off,
+            mail_view: MailView::default(),
             create_types: None,
             spinner: 0,
             dirty: true,
@@ -2418,6 +2528,10 @@ impl State {
                 OutlookPane::List => OutlookFocus::List,
                 OutlookPane::Event { .. } => OutlookFocus::Event,
             }),
+            (View::Mail, _) => Focus::Mail(match self.mail_view.pane {
+                MailPane::List => MailFocus::List,
+                MailPane::Thread { .. } => MailFocus::Thread,
+            }),
             (View::Sentry, _) => Focus::Sentry(match self.sentry_view.pane {
                 SentryPane::List => SentryFocus::List,
                 SentryPane::Detail { .. } => SentryFocus::Detail,
@@ -2454,6 +2568,7 @@ impl State {
                 let issue = super::sentry_view::selected(self)?;
                 Some(self.sentry_tickets(issue).first()?.key.clone())
             }
+            Focus::Mail(_) => None,
             Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
                 use super::claude_view::{Row, cursor, rows};
                 let rows = rows(self, jiff::Timestamp::now());
@@ -2510,6 +2625,7 @@ impl State {
                 let issue = super::sentry_view::selected(self)?;
                 self.sentry_mrs(issue).into_iter().next()
             }
+            Focus::Mail(_) => None,
             Focus::Ticket(pane) => {
                 let key = self.selected_key()?;
                 let index = match pane {
@@ -2568,6 +2684,7 @@ impl State {
             View::Sentry => {
                 (self.sentry_view.pane == SentryPane::List).then_some(&self.sentry_view.filter)
             }
+            View::Mail => (self.mail_view.pane == MailPane::List).then_some(&self.mail_view.filter),
             View::Settings => match &self.settings {
                 Loadable::Ready(settings) if settings.pane == SettingsPane::List => {
                     Some(&settings.filter)
@@ -2587,6 +2704,7 @@ impl State {
             View::Slack => &mut self.slack_view.filter,
             View::Outlook => &mut self.outlook_view.filter,
             View::Sentry => &mut self.sentry_view.filter,
+            View::Mail => &mut self.mail_view.filter,
             View::Settings => match &mut self.settings {
                 Loadable::Ready(settings) => &mut settings.filter,
                 _ => return None,

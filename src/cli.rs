@@ -48,6 +48,10 @@ pub enum Command {
     /// Outlook: store the published calendar feed URL for the calendar view
     #[command(subcommand)]
     Outlook(OutlookCommand),
+    /// Outlook mail over IMAP: sign in, and read, search, archive and flag
+    /// mail (`--json` for scripts and Claude)
+    #[command(subcommand)]
+    Mail(MailCommand),
     /// Holds a link on the clipboard, as rich text, until something else is
     /// copied; Kanso starts it when it copies a link
     #[command(hide = true)]
@@ -72,6 +76,106 @@ pub enum SlackCommand {
     /// Store the token and cookie of your Slack login in the browser, after
     /// checking them
     Login,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MailCommand {
+    /// Sign in with a code in the browser; keeps the refresh token in the
+    /// keyring
+    Login,
+    /// The folders, with their role (archive, sent, trash, ...)
+    Folders {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The newest messages, optionally only those matching every filter
+    #[command(visible_alias = "search")]
+    List {
+        #[command(flatten)]
+        filter: MailFilter,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One message with its text
+    Show {
+        uid: u32,
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// The conversation a message is in, oldest first, from this folder and
+    /// Sent, each message without the history it quotes
+    Thread {
+        uid: u32,
+        #[arg(long, default_value = "INBOX")]
+        folder: String,
+        /// Keep the quoted history in each message
+        #[arg(long)]
+        full: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move messages to the archive folder
+    Archive(MailUids),
+    /// Move messages to another folder
+    Move {
+        #[command(flatten)]
+        uids: MailUids,
+        #[arg(long)]
+        to: String,
+    },
+    /// Mark messages read
+    Read(MailUids),
+    /// Mark messages unread
+    Unread(MailUids),
+    /// Flag messages
+    Flag(MailUids),
+    /// Take the flag off messages
+    Unflag(MailUids),
+    /// Install the kanso-mail skill for Claude Code in ~/.claude/skills, or
+    /// print it with --print
+    Skill {
+        #[arg(long)]
+        print: bool,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MailFilter {
+    #[arg(long, default_value = "INBOX")]
+    pub folder: String,
+    /// Sender name or address contains this
+    #[arg(long)]
+    pub from: Option<String>,
+    /// A recipient name or address contains this
+    #[arg(long)]
+    pub to: Option<String>,
+    #[arg(long)]
+    pub subject: Option<String>,
+    /// Anywhere in the headers or the text
+    #[arg(long)]
+    pub text: Option<String>,
+    /// On or after this day (YYYY-MM-DD)
+    #[arg(long)]
+    pub since: Option<jiff::civil::Date>,
+    /// Before this day (YYYY-MM-DD)
+    #[arg(long)]
+    pub before: Option<jiff::civil::Date>,
+    #[arg(long)]
+    pub unread: bool,
+    #[arg(long)]
+    pub flagged: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct MailUids {
+    #[arg(required = true)]
+    pub uids: Vec<u32>,
+    #[arg(long, default_value = "INBOX")]
+    pub folder: String,
 }
 
 #[derive(Debug, Subcommand)]

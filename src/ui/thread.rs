@@ -684,7 +684,7 @@ pub fn scroll_to(lines: &[Line], picked: std::ops::Range<usize>, area: Rect) -> 
     bottom.saturating_sub(area.height).min(above)
 }
 
-fn local(at: Timestamp) -> ZonedDateTime {
+pub(super) fn local(at: Timestamp) -> ZonedDateTime {
     let tz = if cfg!(test) {
         TimeZone::UTC
     } else {

@@ -8,6 +8,7 @@ pub mod images;
 pub mod input;
 mod keys;
 pub mod links;
+mod mail;
 mod merge_requests;
 mod modal;
 mod mr;
@@ -57,6 +58,8 @@ pub struct Drawn {
     pub outlook_scroll: Option<u16>,
     /// How far the Sentry issue's details are scrolled.
     pub sentry_scroll: Option<u16>,
+    /// How far the open mail conversation is scrolled.
+    pub mail_scroll: Option<u16>,
 }
 
 pub fn view(frame: &mut Frame, state: &State) -> Drawn {
@@ -65,6 +68,7 @@ pub fn view(frame: &mut Frame, state: &State) -> Drawn {
     slack::take_scroll();
     outlook::take_scroll();
     sentry::take_scroll();
+    mail::take_scroll();
     draw(frame, state);
     Drawn {
         panel_rooms: merge_requests::take_panel_rooms(),
@@ -72,6 +76,7 @@ pub fn view(frame: &mut Frame, state: &State) -> Drawn {
         slack_scroll: slack::take_scroll(),
         outlook_scroll: outlook::take_scroll(),
         sentry_scroll: sentry::take_scroll(),
+        mail_scroll: mail::take_scroll(),
     }
 }
 
@@ -113,6 +118,10 @@ fn draw(frame: &mut Frame, state: &State) {
         }
         View::Sentry => {
             sentry::render(frame, main, state);
+            None
+        }
+        View::Mail => {
+            mail::render(frame, main, state);
             None
         }
     };
@@ -643,6 +652,34 @@ mod tests {
         state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
         assert_snapshot!("outlook_meeting_beside_the_week", render(&state, 120, 20));
         assert_snapshot!("outlook_meeting_narrow", render(&state, 80, 20));
+    }
+
+    #[test]
+    fn mail_lists_the_conversations_with_the_selected_one_beside() {
+        use crate::app::state::MailPane;
+
+        let now = Timestamp::from_second(1_765_800_000).unwrap();
+        let mut state = state();
+        state.view = View::Mail;
+        state.mail = crate::demo::mail_for_tests(now);
+        let draw = |state: &State, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| mail::render_at(frame, frame.area(), state, now))
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        assert_snapshot!("mail_inbox_row", draw(&state, 130, 24));
+
+        let first = crate::app::mail_view::rows(&state)[0].id.to_owned();
+        state.mail_view.selected = Some(first);
+        assert_snapshot!("mail_conversation_beside_the_list", draw(&state, 130, 34));
+
+        state.mail_view.pane = MailPane::Thread { scroll: 0 };
+        assert_snapshot!("mail_conversation_narrow", draw(&state, 80, 34));
+
+        state.mail = crate::app::state::Mail::Off;
+        assert!(draw(&state, 100, 10).contains("kanso mail login"));
     }
 
     #[test]

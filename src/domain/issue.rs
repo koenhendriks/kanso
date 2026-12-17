@@ -21,8 +21,14 @@ impl IssueKey {
         Self("chat".to_owned())
     }
 
+    /// The key of sessions about mail, which, like chats, have no ticket.
+    pub fn mail() -> Self {
+        Self("mail".to_owned())
+    }
+
+    /// Whether sessions under this key are about no ticket: chats and mail.
     pub fn is_chat(&self) -> bool {
-        self.0 == "chat"
+        self.0 == "chat" || self.0 == "mail"
     }
 }
 
