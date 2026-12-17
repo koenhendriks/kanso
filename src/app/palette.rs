@@ -188,7 +188,8 @@ impl Command {
             Self::Help => "?",
             Self::Suspend => "ctrl-z",
             Self::Restart => "",
-            Self::Quit => "q",
+            // `q` hides Kanso to the tray when it has one.
+            Self::Quit => "",
         }
     }
 }
@@ -1839,7 +1840,14 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
             }
             vec![]
         }
-        Command::Quit => update::act(state, Action::Quit),
+        // Quits even where q hides Kanso to the tray.
+        Command::Quit => {
+            let cmds = update::act(state, Action::Quit);
+            if state.quit {
+                state.quit_to_tray = false;
+            }
+            cmds
+        }
     }
 }
 

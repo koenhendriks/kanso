@@ -219,7 +219,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
     // Only the Kanso in its own session: one icon, for the one that a
     // terminal can be brought to.
     if config.ui.tray && crate::singleton::inside() {
-        crate::tray::spawn(tx.clone()).await;
+        state.quit_to_tray = crate::tray::spawn(tx.clone()).await && config.ui.quit_to_tray;
     }
     // Kanso's own tmux server runs the Claude sessions, in tmux or not.
     spawn_tmux_poll(
@@ -324,6 +324,11 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
                 _ = sleep_until(next_draw), if state.dirty => {}
             }
 
+            if state.quit && state.quit_to_tray && !state.restart {
+                state.quit = false;
+                tracing::info!("hidden to the tray, left running in its tmux session");
+                crate::singleton::detach();
+            }
             if state.quit {
                 break;
             }

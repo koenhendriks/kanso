@@ -161,6 +161,9 @@ other_claude_sessions = "folded"
 # An icon in the desktop's tray (Waybar and most panels show one): a click
 # brings Kanso up, its menu opens, restarts or quits it
 tray = true
+# With the tray icon, q closes the terminal and leaves Kanso running behind
+# the icon (as Ctrl-z does); Quit Kanso in its menu, or the palette, quits
+quit_to_tray = true
 
 [keys]
 # Give an action another key; its own keys then stop doing it. Keys are

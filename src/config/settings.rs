@@ -614,6 +614,15 @@ const LISTED: &[Field] = &[
         "An icon in the desktop's tray: a click brings Kanso up, its menu restarts or quits it",
         Restart,
     ),
+    field(
+        "Interface",
+        ("ui", "quit_to_tray"),
+        "q hides to the tray",
+        Kind::Toggle,
+        "true",
+        "With the tray icon, q closes the terminal and Kanso keeps running behind the icon; Quit Kanso in its menu quits",
+        Restart,
+    ),
 ];
 
 /// What the settings can change of one `[[repos]]` entry. Changes are

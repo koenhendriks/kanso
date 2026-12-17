@@ -461,6 +461,9 @@ pub struct UiConfig {
     pub other_claude_sessions: OthersConfig,
     /// An icon in the desktop's tray to bring Kanso up, restart or quit it.
     pub tray: bool,
+    /// With the tray icon up, `q` closes the terminal and leaves Kanso
+    /// running behind the icon, whose menu quits it.
+    pub quit_to_tray: bool,
 }
 
 impl Default for UiConfig {
@@ -471,6 +474,7 @@ impl Default for UiConfig {
             ascii: false,
             other_claude_sessions: OthersConfig::default(),
             tray: true,
+            quit_to_tray: true,
         }
     }
 }

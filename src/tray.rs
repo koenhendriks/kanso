@@ -100,7 +100,8 @@ fn show() {
 
 /// Shows the tray icon. Without a panel that shows tray icons there is
 /// nothing to show it in, which is logged and otherwise harmless.
-pub async fn spawn(tx: UnboundedSender<Msg>) {
+/// Whether the icon is up.
+pub async fn spawn(tx: UnboundedSender<Msg>) -> bool {
     let accent = rgb(crate::ui::theme::accent(), (0xe0, 0x8f, 0x3c));
     let on_accent = rgb(crate::ui::theme::on_accent(), (0x1a, 0x1a, 0x1a));
     let tray = KansoTray {
@@ -113,8 +114,14 @@ pub async fn spawn(tx: UnboundedSender<Msg>) {
     };
     match tray.spawn().await {
         // The icon stays up without its handle, until Kanso exits.
-        Ok(_) => tracing::info!("tray icon shown"),
-        Err(err) => tracing::warn!(%err, "no tray icon"),
+        Ok(_) => {
+            tracing::info!("tray icon shown");
+            true
+        }
+        Err(err) => {
+            tracing::warn!(%err, "no tray icon");
+            false
+        }
     }
 }
 

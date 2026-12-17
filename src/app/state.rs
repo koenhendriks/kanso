@@ -2430,6 +2430,9 @@ pub struct State {
     pub quit: bool,
     /// With `quit`: start again once quit.
     pub restart: bool,
+    /// `quit` only closes the terminal, leaving Kanso behind its tray icon;
+    /// a quit asked from the tray, a signal or the palette clears it.
+    pub quit_to_tray: bool,
 }
 
 impl State {
@@ -2492,6 +2495,7 @@ impl State {
             dirty: true,
             quit: false,
             restart: false,
+            quit_to_tray: false,
         }
     }
 

@@ -310,6 +310,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Quit => {
             state.quit = true;
+            state.quit_to_tray = false;
             vec![]
         }
         Msg::Restart => {
@@ -7036,6 +7037,31 @@ mod tests {
             state.notice.as_ref().map(|n| n.text.as_str()),
             Some("Saved")
         );
+    }
+
+    #[test]
+    fn q_hides_to_the_tray_and_the_tray_or_palette_quits() {
+        use crate::app::palette::{Command, Do, Target};
+
+        let mut state = board_state();
+        state.quit_to_tray = true;
+        update(&mut state, key('q'));
+        assert!(state.quit && state.quit_to_tray, "the loop hides Kanso");
+
+        state.quit = false;
+        crate::app::palette::run(
+            &mut state,
+            &Target::Command {
+                command: Command::Quit,
+            },
+            Do::Run,
+        );
+        assert!(state.quit && !state.quit_to_tray, "the palette quits");
+
+        let mut state = board_state();
+        state.quit_to_tray = true;
+        update(&mut state, Msg::Quit);
+        assert!(state.quit && !state.quit_to_tray, "the tray quits");
     }
 
     #[test]
