@@ -230,6 +230,20 @@ pub struct OutlookConfig {
     pub ics_url: Option<SecretSource>,
     /// How long before a meeting its reminder shows; 0 for none.
     pub remind_minutes: u64,
+    pub source: CalendarSource,
+}
+
+/// Where the calendar is read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CalendarSource {
+    /// Exchange when mail is signed in, the feed when that fails or is not.
+    #[default]
+    Auto,
+    /// Exchange (EWS) with the mail sign-in: attendees, answers.
+    Ews,
+    /// The published feed only.
+    Feed,
 }
 
 impl Default for OutlookConfig {
@@ -238,13 +252,8 @@ impl Default for OutlookConfig {
             enabled: false,
             ics_url: None,
             remind_minutes: 5,
+            source: CalendarSource::Auto,
         }
-    }
-}
-
-impl OutlookConfig {
-    pub fn active(&self) -> bool {
-        self.enabled && self.ics_url.is_some()
     }
 }
 

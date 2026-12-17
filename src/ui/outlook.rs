@@ -11,7 +11,7 @@ use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
 use crate::app::outlook_view::{self, ListRow};
 use crate::app::state::{Loadable, Outlook, OutlookLayout, OutlookOn, OutlookPane, State};
-use crate::domain::outlook::{CalendarEvent, ShowAs};
+use crate::domain::outlook::{CalendarEvent, Response, ShowAs};
 
 /// Width of the time-range column, wide enough for `12:00 - 13:00`.
 const TIME: usize = 15;
@@ -252,6 +252,53 @@ fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
             Span::styled("Teams meeting, J joins", Style::new().fg(theme::accent())),
         ));
     }
+    let meeting = &event.meeting;
+    if let Some(organizer) = &meeting.organizer
+        && meeting.response != Response::Organizer
+    {
+        lines.push(field("Organizer", Span::raw(organizer.label().to_owned())));
+    }
+    if let Some((label, style)) = answer_tag(meeting.response) {
+        let hint = if meeting.answerable() && !event.cancelled {
+            "  x answers"
+        } else {
+            ""
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<10}", "You"), theme::muted()),
+            Span::styled(label, style),
+            Span::styled(hint, theme::muted()),
+        ]));
+    }
+    if !meeting.attendees.is_empty() {
+        let answered = |r: Response| meeting.attendees.iter().filter(|a| a.response == r).count();
+        lines.push(field(
+            "Invited",
+            Span::raw(format!(
+                "{}: {} accepted, {} tentative, {} declined",
+                meeting.attendees.len(),
+                answered(Response::Accepted),
+                answered(Response::Tentative),
+                answered(Response::Declined),
+            )),
+        ));
+        for attendee in &meeting.attendees {
+            let (mark, style) = match attendee.response {
+                Response::Accepted => ("✓", Style::new().fg(theme::current().green)),
+                Response::Tentative => ("?", Style::new().fg(theme::current().blue)),
+                Response::Declined => ("✗", Style::new().fg(theme::error())),
+                Response::Organizer => ("★", Style::new().fg(theme::accent())),
+                _ => ("·", theme::muted()),
+            };
+            let optional = if attendee.required { "" } else { "  optional" };
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(10)),
+                Span::styled(format!("{mark} "), style),
+                Span::raw(attendee.person.label().to_owned()),
+                Span::styled(optional, theme::muted()),
+            ]));
+        }
+    }
     lines.push(Line::default());
     if event.body.trim().is_empty() {
         lines.push(Line::styled("No description.", theme::muted()));
@@ -394,7 +441,31 @@ fn event_line(event: &CalendarEvent, selected: bool, now: jiff::Timestamp) -> Li
             Style::new().fg(theme::error()),
         ));
     }
+    // Only what asks for attention: an invitation not yet answered, or one
+    // answered other than yes.
+    if let Some((label, style)) = answer_tag(event.meeting.response)
+        && !matches!(
+            event.meeting.response,
+            Response::Accepted | Response::Organizer
+        )
+    {
+        spans.push(Span::styled(format!("  [{label}]"), style));
+    }
     Line::from(spans)
+}
+
+/// My answer to a meeting, as a word and its color; none from a feed.
+fn answer_tag(response: Response) -> Option<(&'static str, Style)> {
+    let theme = theme::current();
+    let style = match response {
+        Response::Unknown => return None,
+        Response::Organizer => theme::muted(),
+        Response::Accepted => Style::new().fg(theme.green),
+        Response::Tentative => Style::new().fg(theme.blue),
+        Response::Declined => Style::new().fg(theme::error()),
+        Response::NotResponded => theme::bold().fg(theme.accent),
+    };
+    Some((response.label(), style))
 }
 
 /// The busy status as a short tag and its color, left off for the plain

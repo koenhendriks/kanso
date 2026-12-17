@@ -15,7 +15,8 @@ const SETTINGS: &str = r#"{
       "Bash(kanso mail search:*)",
       "Bash(kanso mail show:*)",
       "Bash(kanso mail thread:*)",
-      "Bash(kanso mail folders:*)"
+      "Bash(kanso mail folders:*)",
+      "Bash(kanso outlook events:*)"
     ]
   }
 }
@@ -48,11 +49,11 @@ mod tests {
 
     #[test]
     fn the_instructions_are_the_skill_without_its_front_matter() {
-        assert!(instructions().starts_with("# Outlook mail through `kanso mail`"));
+        assert!(instructions().starts_with("# Outlook mail and calendar through `kanso`"));
         let settings: serde_json::Value = serde_json::from_str(SETTINGS).unwrap();
         assert_eq!(
             settings["permissions"]["allow"].as_array().unwrap().len(),
-            5
+            6
         );
     }
 }

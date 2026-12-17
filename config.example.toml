@@ -70,6 +70,9 @@ ics_url = { keyring = "outlook-ics" }
 # Minutes before a meeting its reminder shows ("meeting" under
 # [notifications]); 0 for none.
 remind_minutes = 5
+# auto: over Exchange with the mail sign-in (attendees, answering), else the
+# feed; ews: Exchange only; feed: the feed only.
+source = "auto"
 
 # Sentry issues, read with the sentry CLI (cli.sentry.dev) and its own
 # sign-in (`sentry auth login`); Kanso keeps no Sentry token. On when the CLI

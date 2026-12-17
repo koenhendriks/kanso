@@ -170,6 +170,15 @@ pub enum Cmd {
     JoinMeeting(String),
     /// The current week's events, for the view to open on next time.
     SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
+    /// Answers a meeting invitation over Exchange.
+    OutlookRespond {
+        id: String,
+        item: crate::domain::outlook::ItemRef,
+        rsvp: crate::domain::outlook::Rsvp,
+        note: String,
+        series: bool,
+        before: crate::domain::outlook::Response,
+    },
     MailList,
     /// A conversation with its text, found from one of its inbox messages.
     MailThread {
@@ -1674,6 +1683,40 @@ impl Executor {
                     if let Err(err) = open::that_detached(&target) {
                         tracing::warn!(%err, "could not open the meeting");
                     }
+                });
+            }
+            Cmd::OutlookRespond {
+                id,
+                item,
+                rsvp,
+                note,
+                series,
+                before,
+            } => {
+                let tx = self.tx.clone();
+                let Some(client) = self.outlook.clone() else {
+                    tracing::debug!(%id, "an answer to a meeting without a calendar");
+                    let _ = tx.send(Msg::Outlook(OutlookEvent::Responded {
+                        id,
+                        rsvp,
+                        before,
+                        result: Err("Outlook is not set up".into()),
+                    }));
+                    return;
+                };
+                tokio::spawn(async move {
+                    let request = Request::write(format!(
+                        "{} a meeting{}",
+                        rsvp.label(),
+                        if series { ", the whole series" } else { "" }
+                    ));
+                    let result = request.finish(client.respond(&item, rsvp, &note, series).await);
+                    let _ = tx.send(Msg::Outlook(OutlookEvent::Responded {
+                        id,
+                        rsvp,
+                        before,
+                        result,
+                    }));
                 });
             }
             Cmd::SaveOutlookWeek(week) => {

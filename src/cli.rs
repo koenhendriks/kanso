@@ -187,6 +187,39 @@ pub enum OutlookCommand {
         /// The `.ics` feed URL. Omit to be prompted (keeps it out of shell history).
         url: Option<String>,
     },
-    /// Print this week's events from the feed, to check parsing
-    Events,
+    /// The week's meetings, over Exchange when mail is signed in, else from
+    /// the feed
+    Events {
+        /// Any day of the week to list (YYYY-MM-DD); this week by default
+        #[arg(long)]
+        week: Option<String>,
+        /// How many weeks from there
+        #[arg(long, default_value_t = 1)]
+        weeks: u32,
+        /// Each meeting's description too
+        #[arg(long)]
+        full: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer an invitation; the organizer gets your answer by mail
+    Respond {
+        /// The meeting's id, from `kanso outlook events --json`
+        id: String,
+        #[arg(value_enum)]
+        answer: RsvpArg,
+        /// A note to the organizer
+        #[arg(long)]
+        note: Option<String>,
+        /// The whole series, not this one occurrence
+        #[arg(long)]
+        series: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum RsvpArg {
+    Accept,
+    Tentative,
+    Decline,
 }

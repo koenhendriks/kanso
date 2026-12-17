@@ -169,19 +169,40 @@ pub(crate) async fn check_outlook(config: &Config) -> Check {
     if !config.outlook.enabled {
         return Check::ok("outlook", "turned off");
     }
-    let client = match crate::outlook::client(&config.outlook) {
+    let client = match crate::outlook::client(&config.outlook, &config.mail) {
         Ok(Some(client)) => client,
         Ok(None) => {
-            return Check::warn("outlook", "no feed URL; kanso outlook login sets it up");
+            return Check::warn(
+                "outlook",
+                "no calendar; kanso mail login reads it over Exchange, kanso outlook login from a feed",
+            );
         }
         Err(err) => return Check::fail("outlook", err),
     };
-    match client.event_count().await {
-        Ok(count) => Check::ok(
+    let tz = jiff::tz::TimeZone::system();
+    let today = jiff::Timestamp::now().to_zoned_datetime(tz.clone()).date();
+    let week = crate::outlook::Window::week_of(today);
+    match (client.exchange_user(), client.fetch_events(week, &tz).await) {
+        (Some(user), Ok(events))
+            if events.is_empty() || events.iter().any(|e| e.meeting.item.is_some()) =>
+        {
+            Check::ok(
+                "outlook",
+                format!("{user} over Exchange, {} events this week", events.len()),
+            )
+        }
+        (Some(_), Ok(events)) => Check::warn(
             "outlook",
-            format!("calendar feed reachable, {count} events"),
+            format!(
+                "Exchange failed, the feed answered ({} events this week); invitations cannot be answered",
+                events.len()
+            ),
         ),
-        Err(err) => Check::fail("outlook", err.to_string()),
+        (None, Ok(events)) => Check::ok(
+            "outlook",
+            format!("calendar feed, {} events this week", events.len()),
+        ),
+        (_, Err(err)) => Check::fail("outlook", err.to_string()),
     }
 }
 

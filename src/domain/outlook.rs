@@ -50,6 +50,132 @@ pub struct CalendarEvent {
     pub body: String,
     /// Opens the event in Outlook on the web.
     pub web_link: Option<String>,
+    /// Who is invited and how they answered; empty from a feed.
+    #[serde(default)]
+    pub meeting: Meeting,
+}
+
+/// What Exchange knows of a meeting and a feed does not.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Meeting {
+    pub organizer: Option<super::mail::Address>,
+    pub attendees: Vec<Attendee>,
+    /// My own answer.
+    pub response: Response,
+    /// An occurrence of a series, which an answer can be for as a whole.
+    pub recurring: bool,
+    /// Where an answer goes; `None` for an event read from a feed.
+    pub item: Option<ItemRef>,
+}
+
+impl Meeting {
+    /// Can be answered: an invitation from someone else that is not
+    /// cancelled, read over Exchange.
+    pub fn answerable(&self) -> bool {
+        self.item.is_some() && !matches!(self.response, Response::Organizer | Response::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Attendee {
+    pub person: super::mail::Address,
+    pub required: bool,
+    pub response: Response,
+}
+
+/// An Exchange item: its id, and the change key that says which version an
+/// answer is to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemRef {
+    pub id: String,
+    pub change_key: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Response {
+    /// Not known: a feed carries no answers.
+    #[default]
+    Unknown,
+    Organizer,
+    Accepted,
+    Tentative,
+    Declined,
+    NotResponded,
+}
+
+impl Response {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "",
+            Self::Organizer => "organizer",
+            Self::Accepted => "accepted",
+            Self::Tentative => "tentative",
+            Self::Declined => "declined",
+            Self::NotResponded => "not answered",
+        }
+    }
+}
+
+/// An answer to an invitation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rsvp {
+    Accept,
+    Tentative,
+    Decline,
+}
+
+impl Rsvp {
+    pub const ALL: [Self; 3] = [Self::Accept, Self::Tentative, Self::Decline];
+
+    pub fn key(self) -> char {
+        match self {
+            Self::Accept => 'a',
+            Self::Tentative => 't',
+            Self::Decline => 'd',
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Accept => "Accept",
+            Self::Tentative => "Tentative",
+            Self::Decline => "Decline",
+        }
+    }
+
+    pub fn doing(self) -> &'static str {
+        match self {
+            Self::Accept => "Accepting",
+            Self::Tentative => "Answering tentative to",
+            Self::Decline => "Declining",
+        }
+    }
+
+    pub fn done(self) -> &'static str {
+        match self {
+            Self::Accept => "Accepted",
+            Self::Tentative => "Answered tentative to",
+            Self::Decline => "Declined",
+        }
+    }
+
+    pub fn response(self) -> Response {
+        match self {
+            Self::Accept => Response::Accepted,
+            Self::Tentative => Response::Tentative,
+            Self::Decline => Response::Declined,
+        }
+    }
+
+    /// The EWS element that sends it.
+    pub fn ews_element(self) -> &'static str {
+        match self {
+            Self::Accept => "AcceptItem",
+            Self::Tentative => "TentativelyAcceptItem",
+            Self::Decline => "DeclineItem",
+        }
+    }
 }
 
 impl CalendarEvent {
@@ -121,7 +247,10 @@ impl<'a> Upcoming<'a> {
 /// A meeting worth pointing at or reminding of: timed, not cancelled, and not
 /// an out-of-office block (being away is not a meeting to go to).
 fn is_meeting(event: &CalendarEvent) -> bool {
-    !event.all_day && !event.cancelled && event.status != ShowAs::OutOfOffice
+    !event.all_day
+        && !event.cancelled
+        && event.status != ShowAs::OutOfOffice
+        && event.meeting.response != Response::Declined
 }
 
 /// The meeting under way at `now` (the one that started last, when they
@@ -240,6 +369,7 @@ mod tests {
             online_join_url: None,
             body: String::new(),
             web_link: None,
+            meeting: Default::default(),
         }
     }
 

@@ -10,9 +10,9 @@ use serde::Deserialize;
 
 use super::MailError;
 
-/// IMAP, and a refresh token. `openid email` add the ID token that names the
-/// mailbox signed in with.
-const SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All offline_access openid email";
+/// IMAP and EWS (the calendar), and a refresh token. `openid email` add the
+/// ID token that names the mailbox signed in with.
+const SCOPE: &str = "https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/EWS.AccessAsUser.All offline_access openid email";
 
 fn endpoint(tenant: &str, what: &str) -> String {
     format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/{what}")

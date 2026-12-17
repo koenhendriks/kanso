@@ -227,7 +227,7 @@ impl MailClient {
         &self.inner.user
     }
 
-    async fn token(&self) -> Result<SecretString, MailError> {
+    pub(crate) async fn token(&self) -> Result<SecretString, MailError> {
         let mut access = self.inner.access.lock().await;
         if let Some((token, until)) = access.as_ref()
             && Instant::now() < *until

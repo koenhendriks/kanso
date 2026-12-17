@@ -357,6 +357,7 @@ impl RawEvent {
             online_join_url,
             body: description_markdown(&self.description),
             web_link: None,
+            meeting: Default::default(),
         })
     }
 
@@ -507,7 +508,7 @@ fn escape_line(line: &str) -> String {
     out
 }
 
-fn teams_url(description: &str) -> Option<String> {
+pub(crate) fn teams_url(description: &str) -> Option<String> {
     let at = description.find("https://teams.microsoft.com/l/meetup-join/")?;
     let rest = &description[at..];
     let end = rest.find(['>', ' ', '\n', '"', '\r']).unwrap_or(rest.len());

@@ -354,6 +354,14 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
                 result: Ok(Box::new((issue, detail))),
             }))
         }
+        Cmd::OutlookRespond {
+            id, rsvp, before, ..
+        } => Some(Msg::Outlook(crate::app::msg::OutlookEvent::Responded {
+            id,
+            rsvp,
+            before,
+            result: Ok(()),
+        })),
         Cmd::OutlookFetch { week_start } => {
             Some(Msg::Outlook(crate::app::msg::OutlookEvent::Finished {
                 events: outlook_week(Timestamp::now(), week_start),
@@ -1388,6 +1396,11 @@ fn sentry_detail(
     }
 }
 
+#[cfg(test)]
+pub fn outlook_for_tests(now: Timestamp) -> crate::app::state::Outlook {
+    outlook(now)
+}
+
 fn outlook(now: Timestamp) -> crate::app::state::Outlook {
     use crate::app::state::{Loadable, Outlook, OutlookOn};
     use crate::domain::outlook::OutlookWeek;
@@ -1438,6 +1451,7 @@ fn outlook_week(
             .then(|| "https://teams.microsoft.com/l/meetup-join/demo".to_owned()),
         body: String::new(),
         web_link: Some("https://outlook.office365.com/calendar/demo".into()),
+        meeting: Default::default(),
     };
 
     vec![
@@ -1564,6 +1578,60 @@ fn outlook_week(
             )
         },
     ]
+    .into_iter()
+    .map(with_people)
+    .collect()
+}
+
+/// Who the demo's meetings are with, and how they answered: Robin organizes
+/// the planning, Mila the 1:1, Lars the rest; the review is not answered yet.
+fn with_people(
+    mut event: crate::domain::outlook::CalendarEvent,
+) -> crate::domain::outlook::CalendarEvent {
+    use crate::domain::outlook::{Attendee, ItemRef, Meeting, Response};
+    let person = |name: &str, email: &str| crate::domain::mail::Address {
+        name: name.into(),
+        email: email.into(),
+    };
+    let attendee = |name: &str, email: &str, response| Attendee {
+        person: person(name, email),
+        required: true,
+        response,
+    };
+    let robin = ("Robin Vos", "robin@acme.example");
+    let mila = ("Mila Peters", "mila@acme.example");
+    let lars = ("Lars Smit", "lars@acme.example");
+    let (organizer, response, others) = match event.id.as_str() {
+        "e1" => (
+            robin,
+            Response::Organizer,
+            vec![(mila, Response::Accepted), (lars, Response::Tentative)],
+        ),
+        "e2" => (mila, Response::Accepted, vec![]),
+        "e5" => (
+            lars,
+            Response::NotResponded,
+            vec![(mila, Response::Accepted)],
+        ),
+        "e4" => (robin, Response::Organizer, vec![]),
+        _ => (lars, Response::Accepted, vec![(mila, Response::Accepted)]),
+    };
+    let mut attendees = vec![attendee(organizer.0, organizer.1, Response::Organizer)];
+    if organizer != robin {
+        attendees.push(attendee(robin.0, robin.1, response));
+    }
+    attendees.extend(others.into_iter().map(|((n, e), r)| attendee(n, e, r)));
+    event.meeting = Meeting {
+        organizer: Some(person(organizer.0, organizer.1)),
+        attendees,
+        response,
+        recurring: event.subject == "Daily standup",
+        item: Some(ItemRef {
+            id: event.id.clone(),
+            change_key: "1".into(),
+        }),
+    };
+    event
 }
 
 fn slack_ts(at: Timestamp) -> String {

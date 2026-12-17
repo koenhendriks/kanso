@@ -310,6 +310,13 @@ pub enum OutlookEvent {
         week_start: jiff::civil::Date,
         error: String,
     },
+    /// The answer to a meeting went out, or Exchange refused it.
+    Responded {
+        id: String,
+        rsvp: crate::domain::outlook::Rsvp,
+        before: crate::domain::outlook::Response,
+        result: Result<(), String>,
+    },
     /// The poll: refetch the shown week if the view is up.
     Tick,
     /// A new minute began: the line marking the present moves.

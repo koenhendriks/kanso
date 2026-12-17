@@ -577,6 +577,7 @@ mod tests {
                     .then(|| "https://teams.microsoft.com/l/meetup-join/x".to_owned()),
                 body: String::new(),
                 web_link: Some("https://outlook.office365.com/calendar/x".into()),
+                meeting: Default::default(),
             }
         };
         let events = vec![
@@ -652,6 +653,72 @@ mod tests {
         state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
         assert_snapshot!("outlook_meeting_beside_the_week", render(&state, 120, 20));
         assert_snapshot!("outlook_meeting_narrow", render(&state, 80, 20));
+    }
+
+    #[test]
+    fn a_meeting_over_exchange_shows_who_comes_and_x_answers_it() {
+        use crate::app::state::{Loadable, OutlookLayout, OutlookPane};
+        use crate::domain::mail::Address;
+        use crate::domain::outlook::{Attendee, ItemRef, Meeting, Response};
+
+        let mut state = outlook_state();
+        state.outlook_view.layout = OutlookLayout::Agenda;
+        let person = |name: &str| Address {
+            name: name.into(),
+            email: format!("{}@acme.example", name.to_lowercase().replace(' ', ".")),
+        };
+        let on = state.outlook.on_mut().unwrap();
+        let Some(Loadable::Ready(week)) = on.weeks.get_mut(&on.week_start) else {
+            panic!("no week");
+        };
+        let first = &mut week.events[0];
+        first.meeting = Meeting {
+            organizer: Some(person("Lars Smit")),
+            attendees: vec![
+                Attendee {
+                    person: person("Lars Smit"),
+                    required: true,
+                    response: Response::Organizer,
+                },
+                Attendee {
+                    person: person("Robin Vos"),
+                    required: true,
+                    response: Response::NotResponded,
+                },
+                Attendee {
+                    person: person("Mila Peters"),
+                    required: true,
+                    response: Response::Accepted,
+                },
+                Attendee {
+                    person: person("Sam de Wit"),
+                    required: false,
+                    response: Response::Declined,
+                },
+            ],
+            response: Response::NotResponded,
+            recurring: true,
+            item: Some(ItemRef {
+                id: "e1".into(),
+                change_key: "1".into(),
+            }),
+        };
+        state.outlook_view.selected = Some("e1".into());
+        assert_snapshot!("outlook_week_with_an_invitation", render(&state, 100, 20));
+
+        state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+        assert_snapshot!(
+            "outlook_invitation_with_its_attendees",
+            render(&state, 120, 24)
+        );
+
+        crate::app::update::update(
+            &mut state,
+            crate::app::msg::Msg::Key(crossterm::event::KeyEvent::from(
+                crossterm::event::KeyCode::Char('x'),
+            )),
+        );
+        assert_snapshot!("outlook_answer_menu", render(&state, 120, 30));
     }
 
     #[test]
@@ -741,6 +808,7 @@ mod tests {
             online_join_url: online.then(|| "https://teams.microsoft.com/l/meetup-join/1".into()),
             body: String::new(),
             web_link: None,
+            meeting: Default::default(),
         };
         // Kept under the real current week: that is the one the Dashboard reads.
         let week = crate::app::outlook_view::this_week();

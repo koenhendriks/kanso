@@ -30,6 +30,7 @@ ratatui = "0.30"
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 regex = "1.13.2"
 reqwest = { version = "0.13", features = ["json", "gzip", "query", "form"] }
+roxmltree = "0.21.3"
 rusqlite = { version = "0.43", features = ["bundled"] }
 rustls = "0.23.49"
 rustls-platform-verifier = "0.7.1"

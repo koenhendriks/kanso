@@ -37,6 +37,8 @@ pub async fn login(paths: &Paths) -> Result<()> {
 
     let mut doc = config::ConfigDoc::open(&paths.config)?;
     doc.set_bool("mail", "enabled", true);
+    // The same sign-in reads the calendar over Exchange.
+    doc.set_bool("outlook", "enabled", true);
     doc.set_str("mail", "user", &user);
     doc.set_secret(
         "mail",

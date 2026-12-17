@@ -82,6 +82,8 @@ pub enum Action {
     ToggleRead,
     /// Flag a mail conversation, or take its flag off.
     ToggleFlag,
+    /// Accept, tentatively accept or decline a meeting.
+    Respond,
     /// Settings: back to the default value.
     Reset,
     /// Settings: write the changes to the config file.
@@ -171,6 +173,7 @@ impl Action {
         ("archive", Action::Archive),
         ("toggle_read", Action::ToggleRead),
         ("toggle_flag", Action::ToggleFlag),
+        ("respond", Action::Respond),
         ("next_view", Action::NextView),
         ("by_person", Action::ByPerson),
         ("ticket", Action::GoToTicket),
@@ -569,6 +572,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('J') => Some(JoinMeeting),
+            KeyCode::Char('x') => Some(Respond),
             KeyCode::Char('/') => Some(Filter),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),

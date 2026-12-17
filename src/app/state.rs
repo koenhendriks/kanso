@@ -312,6 +312,20 @@ pub enum Modal {
         short_id: String,
         cursor: usize,
     },
+    /// `x` in the Outlook view: accepting, tentatively accepting or
+    /// declining a meeting.
+    Rsvp(Box<RsvpMenu>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RsvpMenu {
+    /// The meeting, by its event id.
+    pub id: String,
+    pub cursor: usize,
+    /// Sent with the answer to the organizer.
+    pub note: TextField,
+    /// Keys go to the note while true.
+    pub typing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -12,9 +12,13 @@ use jiff::tz::TimeZone;
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::OutlookEvent;
-use super::state::{Loadable, Notice, Outlook, OutlookLayout, OutlookPane, State, View};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use super::state::{
+    Loadable, Modal, Notice, Outlook, OutlookLayout, OutlookPane, RsvpMenu, State, TextField, View,
+};
 use crate::domain::filter::TextFilter;
-use crate::domain::outlook::{CalendarEvent, OutlookWeek, Upcoming};
+use crate::domain::outlook::{CalendarEvent, OutlookWeek, Response, Rsvp, Upcoming};
 
 /// How old a kept week may be before showing it also fetches it again.
 const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
@@ -227,6 +231,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
                 vec![]
             }
         },
+        Action::Respond => open_rsvp(state),
         Action::JoinMeeting => match selected(state).and_then(|e| e.online_join_url.clone()) {
             Some(url) => vec![Cmd::JoinMeeting(url)],
             None => {
@@ -275,6 +280,30 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
             }
             vec![]
         }
+        OutlookEvent::Responded {
+            id,
+            rsvp,
+            before,
+            result,
+        } => {
+            let subject = find(state, &id)
+                .map(|e| e.subject.clone())
+                .unwrap_or_default();
+            match result {
+                Ok(()) => {
+                    tracing::info!(answer = rsvp.label(), "meeting answered");
+                    state.notice = Some(Notice::info(format!("{} {subject}", rsvp.done())));
+                    // A new change key, and a declined meeting leaves the
+                    // calendar: what Exchange has now.
+                    refetch(state)
+                }
+                Err(error) => {
+                    set_response(state, &id, before);
+                    state.notice = Some(Notice::error(format!("{subject}: {error}")));
+                    vec![]
+                }
+            }
+        }
         OutlookEvent::Minute => remind(state, jiff::Timestamp::now()),
         // This week always, for the Dashboard and the reminders; the week
         // shown too while the view is up.
@@ -287,6 +316,177 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
             cmds
         }
     }
+}
+
+/// The shown week and this one, fetched again.
+fn refetch(state: &mut State) -> Vec<Cmd> {
+    let Some(shown) = state.outlook.on().map(|on| on.week_start) else {
+        return vec![];
+    };
+    let mut cmds = fetch(state, shown);
+    if shown != this_week() {
+        cmds.extend(fetch(state, this_week()));
+    }
+    cmds
+}
+
+/// The event `id` in any week kept.
+fn find<'a>(state: &'a State, id: &str) -> Option<&'a CalendarEvent> {
+    state
+        .outlook
+        .on()?
+        .weeks
+        .values()
+        .find_map(|week| match week {
+            Loadable::Ready(week) => week.events.iter().find(|e| e.id == id),
+            _ => None,
+        })
+}
+
+fn set_response(state: &mut State, id: &str, response: Response) {
+    let Some(on) = state.outlook.on_mut() else {
+        return;
+    };
+    for week in on.weeks.values_mut() {
+        if let Loadable::Ready(week) = week {
+            for event in week.events.iter_mut().filter(|e| e.id == id) {
+                event.meeting.response = response;
+            }
+        }
+    }
+}
+
+/// What the `x` menu offers for `event`: the three answers, and for an
+/// occurrence of a series the same for the whole series.
+pub fn rsvp_choices(event: &CalendarEvent) -> Vec<(Rsvp, bool)> {
+    let mut list: Vec<(Rsvp, bool)> = Rsvp::ALL.iter().map(|r| (*r, false)).collect();
+    if event.meeting.recurring {
+        list.extend(Rsvp::ALL.iter().map(|r| (*r, true)));
+    }
+    list
+}
+
+fn open_rsvp(state: &mut State) -> Vec<Cmd> {
+    let message = match selected(state) {
+        None => "No meeting selected",
+        Some(e) if e.meeting.item.is_none() => {
+            "Answering needs the calendar over Exchange: kanso mail login"
+        }
+        Some(e) if e.meeting.response == Response::Organizer => "You organize this meeting",
+        Some(e) if !e.meeting.answerable() => "This is not an invitation",
+        Some(e) if e.cancelled => "This meeting is cancelled",
+        Some(e) => {
+            let id = e.id.clone();
+            state.modal = Some(Modal::Rsvp(Box::new(RsvpMenu {
+                id,
+                cursor: 0,
+                note: TextField::default(),
+                typing: false,
+            })));
+            return vec![];
+        }
+    };
+    state.notice = Some(Notice::info(message));
+    vec![]
+}
+
+/// Keys of the `x` menu: `a`/`t`/`d` answer, `A`/`T`/`D` answer for the
+/// series, `n` writes a note first (`⏎` then sends, `esc` leaves the note).
+pub fn rsvp_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::Rsvp(menu)) = &state.modal else {
+        return vec![];
+    };
+    let Some(event) = find(state, &menu.id) else {
+        state.modal = None;
+        return vec![];
+    };
+    let choices = rsvp_choices(event);
+    let Some(Modal::Rsvp(menu)) = &mut state.modal else {
+        return vec![];
+    };
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    if menu.typing {
+        match key.code {
+            _ if ctrl_c => state.modal = None,
+            KeyCode::Esc => menu.typing = false,
+            KeyCode::Enter => {
+                let chosen = choices.get(menu.cursor).copied();
+                return answer(state, chosen);
+            }
+            _ => {
+                if let Some(request) = crate::ui::input::request(key) {
+                    menu.note.0.handle(request);
+                }
+            }
+        }
+        return vec![];
+    }
+    let chosen = match key.code {
+        _ if ctrl_c => None,
+        KeyCode::Esc | KeyCode::Char('q' | 'h') | KeyCode::Left => None,
+        KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+            menu.cursor = (menu.cursor + 1).min(choices.len() - 1);
+            return vec![];
+        }
+        KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+            menu.cursor = menu.cursor.saturating_sub(1);
+            return vec![];
+        }
+        KeyCode::Char('n') => {
+            menu.typing = true;
+            return vec![];
+        }
+        KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => choices.get(menu.cursor).copied(),
+        KeyCode::Char(c) => {
+            match choices.iter().find(|(rsvp, series)| {
+                let key = rsvp.key();
+                c == if *series {
+                    key.to_ascii_uppercase()
+                } else {
+                    key
+                }
+            }) {
+                Some(choice) => Some(*choice),
+                None => return vec![],
+            }
+        }
+        _ => return vec![],
+    };
+    answer(state, chosen)
+}
+
+/// Shows the answer at once and sends it; `OutlookEvent::Responded` puts
+/// the old one back when Exchange refuses.
+fn answer(state: &mut State, chosen: Option<(Rsvp, bool)>) -> Vec<Cmd> {
+    let Some(Modal::Rsvp(menu)) = state.modal.take() else {
+        return vec![];
+    };
+    let Some((rsvp, series)) = chosen else {
+        return vec![];
+    };
+    let Some((item, before, subject)) = find(state, &menu.id).and_then(|e| {
+        Some((
+            e.meeting.item.clone()?,
+            e.meeting.response,
+            e.subject.clone(),
+        ))
+    }) else {
+        return vec![];
+    };
+    set_response(state, &menu.id, rsvp.response());
+    state.notice = Some(Notice::info(format!(
+        "{} {subject}{}…",
+        rsvp.doing(),
+        if series { ", the whole series" } else { "" }
+    )));
+    vec![Cmd::OutlookRespond {
+        id: menu.id,
+        item,
+        rsvp,
+        note: menu.note.0.value().trim().to_owned(),
+        series,
+        before,
+    }]
 }
 
 /// This week's events, whatever week the view shows.

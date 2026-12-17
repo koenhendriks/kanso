@@ -414,7 +414,7 @@ async fn start_outlook(
     store: Option<&Store>,
     state: &mut State,
 ) -> Option<crate::outlook::OutlookClient> {
-    let client = match crate::outlook::client(&config.outlook) {
+    let client = match crate::outlook::client(&config.outlook, &config.mail) {
         Ok(Some(client)) => client,
         Ok(None) => return None,
         Err(err) => {

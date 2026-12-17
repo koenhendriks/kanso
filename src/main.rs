@@ -84,9 +84,9 @@ async fn main() -> Result<()> {
             let _log_guard = init_logging(&paths, cli.debug)?;
             outlook_login(&paths, url).await
         }
-        Some(Command::Outlook(OutlookCommand::Events)) => {
+        Some(Command::Outlook(command)) => {
             init_stderr_logging(cli.debug);
-            print_outlook_week(&paths).await
+            outlook::cli::run(&paths, command).await
         }
         Some(Command::Mail(MailCommand::Login)) => {
             init_stderr_logging(cli.debug);
@@ -177,48 +177,6 @@ async fn outlook_login(paths: &Paths, url: Option<String>) -> Result<()> {
 
     println!("Outlook: feed stored, {count} events in it.");
     println!("A running Kanso picks it up when restarted.");
-    Ok(())
-}
-
-/// Prints this week's events from the feed: a check that fetching, parsing and
-/// recurrence expansion all work against the real calendar.
-async fn print_outlook_week(paths: &Paths) -> Result<()> {
-    use jiff::Timestamp;
-    use jiff::tz::TimeZone;
-
-    use crate::domain::outlook::group_by_day;
-    use crate::outlook::Window;
-
-    let config = config::load(&paths.config)?;
-    let client = match outlook::client(&config.outlook) {
-        Ok(Some(client)) => client,
-        Ok(None) => return Err(color_eyre::eyre::eyre!("Outlook is off or has no feed URL")),
-        Err(err) => return Err(color_eyre::eyre::eyre!(err)),
-    };
-    let tz = TimeZone::system();
-    let today = Timestamp::now().to_zoned_datetime(tz.clone()).date();
-    let window = Window::week_of(today);
-    let events = client
-        .fetch_events(window, &tz)
-        .await
-        .map_err(|e| color_eyre::eyre::eyre!(e.to_string()))?;
-
-    println!("Week of {} ({} events):", window.start, events.len());
-    for (day, items) in group_by_day(&events) {
-        println!("\n{}", day.strftime("%a %b %d"));
-        for e in items {
-            let status = match e.status {
-                crate::domain::outlook::ShowAs::Busy => String::new(),
-                other => format!(" [{}]", other.label()),
-            };
-            let online = if e.online_join_url.is_some() {
-                " (online)"
-            } else {
-                ""
-            };
-            println!("  {:>13}  {}{status}{online}", e.time_range(), e.subject);
-        }
-    }
     Ok(())
 }
 

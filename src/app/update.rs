@@ -101,6 +101,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::SentryStatus { .. })) {
                 return sentry_view::status_key(state, key);
             }
+            if matches!(state.modal, Some(Modal::Rsvp(_))) {
+                return outlook_view::rsvp_key(state, key);
+            }
             if matches!(state.modal, Some(Modal::Send(_))) {
                 return share::key(state, key);
             }
@@ -5491,6 +5494,93 @@ mod tests {
     }
 
     #[test]
+    fn x_answers_a_meeting_at_once_and_puts_it_back_when_refused() {
+        use super::super::msg::OutlookEvent;
+        use crate::domain::outlook::{Response, Rsvp};
+
+        let mut state = kan_board();
+        state.outlook = crate::demo::outlook_for_tests(jiff::Timestamp::now());
+        update(&mut state, alt('6'));
+        let response = |state: &State, id: &str| {
+            state
+                .outlook
+                .on()
+                .and_then(|on| on.events())
+                .and_then(|events| events.iter().find(|e| e.id == id))
+                .map(|e| e.meeting.response)
+        };
+
+        // Your own meeting has nothing to answer.
+        state.outlook_view.selected = Some("e1".into());
+        update(&mut state, key('x'));
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.notice.as_ref().unwrap().text,
+            "You organize this meeting"
+        );
+
+        state.outlook_view.selected = Some("e5".into());
+        assert_eq!(response(&state, "e5"), Some(Response::NotResponded));
+        update(&mut state, key('x'));
+        assert!(matches!(state.modal, Some(Modal::Rsvp(_))));
+        update(&mut state, key('n'));
+        for c in "Running late".chars() {
+            update(&mut state, key(c));
+        }
+        update(&mut state, press(KeyCode::Esc));
+        let cmds = update(&mut state, key('t'));
+        let [
+            Cmd::OutlookRespond {
+                id,
+                rsvp: Rsvp::Tentative,
+                note,
+                series: false,
+                before: Response::NotResponded,
+                ..
+            },
+        ] = cmds.as_slice()
+        else {
+            panic!("{cmds:?}");
+        };
+        assert_eq!((id.as_str(), note.as_str()), ("e5", "Running late"));
+        assert_eq!(response(&state, "e5"), Some(Response::Tentative));
+
+        update(
+            &mut state,
+            Msg::Outlook(OutlookEvent::Responded {
+                id: "e5".into(),
+                rsvp: Rsvp::Tentative,
+                before: Response::NotResponded,
+                result: Err("Exchange: The meeting request is out of date.".into()),
+            }),
+        );
+        assert_eq!(response(&state, "e5"), Some(Response::NotResponded));
+        assert!(state.notice.as_ref().unwrap().text.contains("out of date"));
+
+        // Accepted: Exchange's version is fetched again.
+        update(&mut state, key('x'));
+        let cmds = update(&mut state, key('a'));
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::OutlookRespond {
+                rsvp: Rsvp::Accept,
+                ..
+            }]
+        ));
+        let cmds = update(
+            &mut state,
+            Msg::Outlook(OutlookEvent::Responded {
+                id: "e5".into(),
+                rsvp: Rsvp::Accept,
+                before: Response::NotResponded,
+                result: Ok(()),
+            }),
+        );
+        assert!(cmds.iter().any(|c| matches!(c, Cmd::OutlookFetch { .. })));
+        assert!(state.notice.as_ref().unwrap().text.starts_with("Accepted"));
+    }
+
+    #[test]
     fn mail_changes_show_at_once_and_are_undone_when_refused() {
         use super::super::msg::MailEvent;
         use crate::domain::mail::MailChange;
@@ -5798,6 +5888,7 @@ mod tests {
                 online_join_url: None,
                 body: String::new(),
                 web_link: None,
+                meeting: Default::default(),
             }
         };
         let mut state = board_state();
@@ -5883,6 +5974,7 @@ mod tests {
             online_join_url: online.then(|| "https://teams.microsoft.com/l/meetup-join/1".into()),
             body: String::new(),
             web_link: None,
+            meeting: Default::default(),
         };
         let fetches = |cmds: &[Cmd]| -> Vec<jiff::civil::Date> {
             cmds.iter()
@@ -5989,6 +6081,7 @@ mod tests {
             online_join_url: online.then(|| "https://teams.microsoft.com/l/meetup-join/1".into()),
             body: String::new(),
             web_link: None,
+            meeting: Default::default(),
         };
         let mut state = board_state();
         let mut on = OutlookOn::new(week);

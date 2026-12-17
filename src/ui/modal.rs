@@ -114,6 +114,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::SentryStatus { short_id, cursor } => {
             render_sentry_status(frame, state, short_id, *cursor)
         }
+        Modal::Rsvp(menu) => render_rsvp(frame, state, menu),
         Modal::Help => render_help(frame, state),
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
         Modal::Send(send) => super::share::render(frame, state, send),
@@ -288,6 +289,89 @@ fn render_sentry_status(frame: &mut Frame, state: &State, short_id: &str, cursor
         lines,
         " j/k choose · ⏎ apply · esc cancel ",
         false,
+    );
+}
+
+fn render_rsvp(frame: &mut Frame, state: &State, menu: &crate::app::state::RsvpMenu) {
+    let Some(event) = crate::app::outlook_view::selected(state).filter(|e| e.id == menu.id) else {
+        return;
+    };
+    let mut lines = vec![Line::styled(
+        format!(
+            " {}, {}",
+            event.start.strftime("%a %-d %b"),
+            event.time_range()
+        ),
+        theme::muted(),
+    )];
+    if let Some(organizer) = &event.meeting.organizer {
+        lines.push(Line::styled(
+            format!(" from {}", organizer.label()),
+            theme::muted(),
+        ));
+    }
+    lines.push(Line::styled(
+        format!(" Your answer: {}", event.meeting.response.label()),
+        theme::muted(),
+    ));
+    lines.push(Line::default());
+    let choices = crate::app::outlook_view::rsvp_choices(event);
+    for (i, (rsvp, series)) in choices.iter().enumerate() {
+        if *series && i > 0 && !choices[i - 1].1 {
+            lines.push(Line::default());
+        }
+        let style = if i == menu.cursor && !menu.typing {
+            Style::new()
+                .fg(theme::on_accent())
+                .bg(theme::accent())
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        let key = if *series {
+            rsvp.key().to_ascii_uppercase()
+        } else {
+            rsvp.key()
+        };
+        let label = if *series {
+            format!("{} the whole series", rsvp.label())
+        } else if event.meeting.recurring {
+            format!("{} this one", rsvp.label())
+        } else {
+            rsvp.label().to_owned()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {key} "), theme::bold().fg(theme::accent())),
+            Span::styled(format!(" {label} "), style),
+        ]));
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(vec![
+        Span::styled(" n ", theme::bold().fg(theme::accent())),
+        // Room for the note, which also widens the popup to its footer.
+        Span::raw(format!(" {:<44}", "Note")),
+    ]));
+    let note_row = lines.len() as u16 - 1;
+    lines.push(Line::default());
+    let footer = if menu.typing {
+        " ⏎ send · esc done "
+    } else {
+        " j/k choose · ⏎ send · n note · esc cancel "
+    };
+    let inner = popup(frame, &event.subject, lines, footer, false);
+    let field = Rect {
+        x: inner.x + 10,
+        y: inner.y + note_row,
+        width: inner.width.saturating_sub(11),
+        height: 1,
+    };
+    super::input::render(
+        frame,
+        field,
+        &menu.note.0,
+        menu.typing,
+        false,
+        "to the organizer, with your answer",
     );
 }
 
