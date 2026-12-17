@@ -687,6 +687,7 @@ async fn start_mail(
         }
     };
     let mut on = state::MailOn::new(config.mail.user.clone());
+    on.remote_images = config.mail.remote_images;
     match crate::mail::workspace::prepare() {
         Ok(dir) => on.workspace = Some(dir),
         Err(err) => tracing::warn!(%err, "no folder for Claude to work on mail in"),

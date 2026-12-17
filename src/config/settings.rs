@@ -351,6 +351,15 @@ const LISTED: &[Field] = &[
         Restart,
     ),
     field(
+        "Mail",
+        ("mail", "remote_images"),
+        "Web pictures",
+        Kind::Toggle,
+        "true",
+        "Show pictures mail loads from the web; off keeps tracking pixels from telling senders you read it",
+        Restart,
+    ),
+    field(
         "Worktree",
         ("worktree", "strategy"),
         "Strategy",

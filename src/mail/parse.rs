@@ -136,9 +136,28 @@ pub fn body(raw: &[u8]) -> MailBody {
         .attachments()
         .filter_map(|part| part.attachment_name().map(str::to_owned))
         .collect();
+    // A text-only message lists its text part as its HTML body too.
+    let html = parsed
+        .html_body()
+        .find(|part| matches!(part.kind(), mail_parser::PartKind::Html))
+        .and_then(|part| part.text())
+        .map(|html| html.into_owned());
+    let inline = parsed
+        .parts()
+        .filter(|part| {
+            part.content_type()
+                .is_some_and(|t| t.ctype().eq_ignore_ascii_case("image"))
+        })
+        .filter_map(|part| {
+            let id = part.content_id()?.trim_matches(['<', '>']).to_owned();
+            Some((id, std::sync::Arc::new(part.decoded().into_owned())))
+        })
+        .collect();
     MailBody {
         text: tidy(&text.replace('\r', "")),
         attachment_names,
+        html,
+        inline,
     }
 }
 

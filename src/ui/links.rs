@@ -118,6 +118,27 @@ fn label(row: &[(u16, String, Style)], url: usize) -> Option<std::ops::Range<usi
     (start < end).then_some(start..end)
 }
 
+/// Makes the cells `xs` of row `y` a link to `url`: a label whose address
+/// is not on screen, as a mail's links are. Only web and mail addresses of
+/// printable characters, since the address goes to the terminal as is.
+pub fn link_cells(buffer: &mut Buffer, y: u16, xs: std::ops::Range<u16>, url: &str) {
+    let safe =
+        (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
+            && url.chars().all(|c| c.is_ascii_graphic());
+    let area = buffer.area;
+    if !safe || y < area.top() || y >= area.bottom() {
+        return;
+    }
+    let cells: Vec<(u16, String, Style)> = xs
+        .filter(|x| (area.left()..area.right()).contains(x))
+        .map(|x| {
+            let cell = &buffer[(x, y)];
+            (x, cell.symbol().to_owned(), cell.style())
+        })
+        .collect();
+    write(buffer, y, &cells, url);
+}
+
 fn write(buffer: &mut Buffer, y: u16, cells: &[(u16, String, Style)], url: &str) {
     let Some(((x, _, _), rest)) = cells.split_first() else {
         return;

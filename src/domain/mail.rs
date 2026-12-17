@@ -88,6 +88,12 @@ pub struct MailBody {
     pub text: String,
     #[serde(default)]
     pub attachment_names: Vec<String>,
+    /// The HTML part, when the message has one: what the view renders.
+    #[serde(skip)]
+    pub html: Option<String>,
+    /// Pictures carried in the message, by Content-ID, for `cid:` sources.
+    #[serde(skip)]
+    pub inline: Vec<(String, std::sync::Arc<Vec<u8>>)>,
 }
 
 /// The inbox as last listed, kept between runs.
@@ -277,6 +283,17 @@ pub fn conversations<'a>(messages: &[&'a MailMessage]) -> Vec<Conversation<'a>> 
 /// Dutch), and without `>` lines.
 pub fn strip_quoted(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
+    let end = quote_start(&lines).unwrap_or(lines.len());
+    let kept: Vec<&str> = lines[..end]
+        .iter()
+        .copied()
+        .filter(|l| !l.trim_start().starts_with('>'))
+        .collect();
+    tidy(&kept.join("\n"))
+}
+
+/// The line the quoted history starts on, if any.
+pub fn quote_start(lines: &[&str]) -> Option<usize> {
     let header = |line: &str| {
         let line = line.trim().trim_start_matches('*');
         ["From:", "Van:", "Von:"]
@@ -289,7 +306,6 @@ pub fn strip_quoted(text: &str) -> String {
             .iter()
             .any(|p| line.starts_with(p))
     };
-    let mut end = lines.len();
     for (i, line) in lines.iter().enumerate() {
         let t = line.trim();
         let rule = t.len() >= 10 && t.chars().all(|c| c == '_');
@@ -302,16 +318,90 @@ pub fn strip_quoted(text: &str) -> String {
             || (t.starts_with("Op ") && t.ends_with("het volgende geschreven:"));
         let outlook = header(t) && lines[i + 1..].iter().take(4).any(|l| sent(l));
         if rule || original || wrote || outlook {
-            end = i;
-            break;
+            return Some(i);
         }
     }
-    let kept: Vec<&str> = lines[..end]
+    None
+}
+
+/// The web addresses of the pictures `html` shows, outside its quoted
+/// history, each once.
+pub fn image_sources(html: &str) -> Vec<String> {
+    let html = strip_quoted_html(html);
+    let lower = html.to_ascii_lowercase();
+    let mut found: Vec<String> = Vec::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<img") {
+        let start = at + i;
+        let end = lower[start..].find('>').map_or(lower.len(), |n| start + n);
+        at = end;
+        let tag = &lower[start..end];
+        if tiny_image(tag) {
+            continue;
+        }
+        let Some(src) = tag.find("src=") else {
+            continue;
+        };
+        let value = &html[start + src + 4..end];
+        let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'');
+        let value = match quote {
+            Some(q) => value[1..].split(q).next().unwrap_or_default(),
+            None => value.split([' ', '/', '>']).next().unwrap_or_default(),
+        };
+        let value = value.replace("&amp;", "&");
+        if (value.starts_with("https://") || value.starts_with("http://"))
+            && !found.contains(&value)
+        {
+            found.push(value);
+        }
+    }
+    found
+}
+
+/// Whether an `<img ..>` tag (lowercased) is a tracking pixel, spacer or
+/// icon: a width or height of 32 pixels at most, in its attributes or
+/// style.
+pub fn tiny_image(tag: &str) -> bool {
+    ["width", "height"].iter().any(|attr| {
+        let mut rest = tag;
+        while let Some(i) = rest.find(attr) {
+            let after = &rest[i + attr.len()..];
+            let before = rest[..i].chars().last();
+            rest = after;
+            if !before.is_some_and(|c| c.is_whitespace() || c == ';' || c == '"') {
+                continue;
+            }
+            let value = after.trim_start_matches([' ', '=', ':', '"', '\'']);
+            let digits: String = value.chars().take_while(char::is_ascii_digit).collect();
+            if !digits.is_empty() && after.trim_start().starts_with(['=', ':']) {
+                return digits.parse::<u32>().is_ok_and(|n| n <= 32);
+            }
+        }
+        false
+    })
+}
+
+/// `html` without the history a reply quotes, cut where Outlook, Gmail or
+/// Apple Mail start it; the rendered text is checked with [`quote_start`]
+/// as well, for the replies these markers miss.
+pub fn strip_quoted_html(html: &str) -> &str {
+    const MARKERS: &[&str] = &[
+        "id=\"appendonsend\"",
+        "id=\"divrplyfwdmsg\"",
+        "id=\"mail-editor-reference-message-container\"",
+        "class=\"gmail_quote",
+        "<blockquote type=\"cite\"",
+    ];
+    let lower = html.to_ascii_lowercase();
+    let cut = MARKERS
         .iter()
-        .copied()
-        .filter(|l| !l.trim_start().starts_with('>'))
-        .collect();
-    tidy(&kept.join("\n"))
+        .filter_map(|m| lower.find(m))
+        .min()
+        .map(|at| lower[..at].rfind('<').unwrap_or(at));
+    match cut {
+        Some(at) => &html[..at],
+        None => html,
+    }
 }
 
 /// Trailing spaces off, at most one empty line in a row, no empty lines at

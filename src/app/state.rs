@@ -626,6 +626,11 @@ pub struct MailOn {
     /// Where Claude works on mail: a folder whose CLAUDE.md explains the
     /// `kanso mail` commands.
     pub workspace: Option<std::path::PathBuf>,
+    /// Pictures in the messages shown, by their source: an address, or
+    /// `cid:` and the Content-ID of one the message carries.
+    pub images: HashMap<String, Loadable<ImageData>>,
+    /// Whether pictures from the web are fetched (`[mail] remote_images`).
+    pub remote_images: bool,
 }
 
 impl MailOn {
@@ -639,6 +644,8 @@ impl MailOn {
             thread_fetching: None,
             user,
             workspace: None,
+            images: HashMap::new(),
+            remote_images: true,
         }
     }
 

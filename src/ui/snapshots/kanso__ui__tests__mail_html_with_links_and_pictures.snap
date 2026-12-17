@@ -1,0 +1,38 @@
+---
+source: src/ui/mod.rs
+expression: shown
+---
+" Mail  robin@acme.example  5 conversations, 2 unread  updated 40s ago                                                             "
+"                                                                                                                                  "
+"  ✦ The whole inbox                                        ╭ [JIRA] Lars Smit assigned SHOP-152 to you ──────────────────────────╮"
+"    ⏎/c asks Claude what needs you                         │ Jira  Mon 15 Dec 2025 11:20                                         │"
+"  ● Mila Peters (2)                                    12m │ to Robin Vos                                                        │"
+"    RE: Credit notes and VAT rounding                      │                                                                     │"
+" ▌● Jira                                               40m │ ▣ Acme Jira  ⣾                                                      │"
+" ▌  [JIRA] Lars Smit assigned SHOP-152 to you              │ Lars Smit assigned this work item to you                            │"
+"    GitLab                                              1h │                                                                     │"
+"    Re: storefront | Retry soft-declined card payments (!… │ ]8;;https://jira.acme.example/browse/SHOP-152\SHOP-152]8;;\ Coupon codes are matched case-sensitively                  │" Hidden by multi-width symbols: [(62, " "), (63, " "), (64, " "), (65, " "), (66, " "), (67, " "), (68, " ")]
+"  ⚑ Lars Smit                                           1d │                                                                     │"
+"    ⊕ Invoice export for November                          │ Status: To Do                                                       │"
+"    Tools Weekly                                        3d │ Priority: High                                                      │"
+"    This week: faster builds and a new editor theme        │                                                                     │"
+"                                                           │ ]8;;https://jira.acme.example/browse/SHOP-152\View work item]8;;\                                                      │" Hidden by multi-width symbols: [(62, " "), (63, " "), (64, " "), (65, " "), (66, " "), (67, " "), (68, " "), (69, " "), (70, " "), (71, " "), (72, " "), (73, " "), (74, " ")]
+"                                                           │ Get Jira notifications on your phone: ]8;;https://jira.acme.example/mobile\download the app]8;;\              │" Hidden by multi-width symbols: [(100, " "), (101, " "), (102, " "), (103, " "), (104, " "), (105, " "), (106, " "), (107, " "), (108, " "), (109, " "), (110, " "), (111, " "), (112, " "), (113, " "), (114, " ")]
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           │                                                                     │"
+"                                                           ╰─────────────────────────────────────────────────────────────────────╯"

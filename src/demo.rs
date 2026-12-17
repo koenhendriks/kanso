@@ -495,6 +495,17 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
                 ))),
             }))
         }
+        Cmd::FetchMailImage(src) => {
+            let picture = image::RgbImage::from_fn(480, 160, |x, y| {
+                image::Rgb([(40 + x / 4) as u8, 110, (90 + y / 2) as u8])
+            });
+            Some(Msg::Mail(crate::app::msg::MailEvent::Image {
+                src,
+                result: Ok(crate::app::state::ImageData(std::sync::Arc::new(
+                    image::DynamicImage::ImageRgb8(picture),
+                ))),
+            }))
+        }
         Cmd::SlackCounts { .. } => {
             let activity = state
                 .slack
@@ -1211,6 +1222,18 @@ fn mail_with_text(now: Timestamp) -> Vec<(crate::domain::mail::MailMessage, &'st
     ]
 }
 
+/// A notification as Jira sends it: a layout table, a picture, links.
+const JIRA_MAIL: &str = r#"<html><body>
+<table><tr><td><img src="https://jira.acme.example/images/acme-logo.png" alt="Acme Jira"></td></tr>
+<tr><td><p><b>Lars Smit</b> assigned this work item to you</p>
+<p><a href="https://jira.acme.example/browse/SHOP-152">SHOP-152</a> Coupon codes are matched case-sensitively</p>
+<table><tr><td>Status:</td><td>To Do</td></tr><tr><td>Priority:</td><td>High</td></tr></table>
+<p><a href="https://jira.acme.example/browse/SHOP-152">View work item</a></p>
+</td></tr>
+<tr><td><img src="https://jira.acme.example/pixel.gif" width="1" height="1"></td></tr>
+<tr><td><p>Get Jira notifications on your phone: <a href="https://jira.acme.example/mobile">download the app</a></p></td></tr>
+</table></body></html>"#;
+
 fn mail_messages(now: Timestamp) -> Vec<crate::domain::mail::MailMessage> {
     mail_with_text(now)
         .into_iter()
@@ -1219,16 +1242,19 @@ fn mail_messages(now: Timestamp) -> Vec<crate::domain::mail::MailMessage> {
         .collect()
 }
 
-fn mail_thread(now: Timestamp, conversation: &str) -> crate::domain::mail::Thread {
+pub(crate) fn mail_thread(now: Timestamp, conversation: &str) -> crate::domain::mail::Thread {
     let mut thread: crate::domain::mail::Thread = mail_with_text(now)
         .into_iter()
         .filter(|(m, _)| m.conversation == conversation)
         .map(|(m, text)| {
+            let html = (m.conversation == "c-assign").then(|| JIRA_MAIL.to_owned());
             (
                 m,
                 crate::domain::mail::MailBody {
+                    html,
                     text: text.into(),
                     attachment_names: vec![],
+                    ..Default::default()
                 },
             )
         })

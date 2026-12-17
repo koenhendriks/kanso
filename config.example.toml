@@ -98,6 +98,9 @@ user = ""
 archive = ""
 # How many of the newest inbox messages the Mail view lists.
 limit = 200
+# Show pictures mail loads from the web. Fetching them tells the sender's
+# server you opened the mail (tracking pixels); false leaves them out.
+remote_images = true
 
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a

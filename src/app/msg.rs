@@ -326,6 +326,12 @@ pub enum OutlookEvent {
 #[derive(Debug)]
 pub enum MailEvent {
     Listed(Result<crate::domain::mail::MailList, String>),
+    /// A picture in a message, fetched from the web or decoded from the
+    /// message.
+    Image {
+        src: String,
+        result: Result<super::state::ImageData, String>,
+    },
     Thread {
         conversation: String,
         result: Result<crate::domain::mail::Thread, String>,

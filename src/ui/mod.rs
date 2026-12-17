@@ -9,6 +9,7 @@ pub mod input;
 mod keys;
 pub mod links;
 mod mail;
+mod mail_body;
 mod merge_requests;
 mod modal;
 mod mr;
@@ -744,6 +745,21 @@ mod tests {
 
         state.mail_view.pane = MailPane::Thread { scroll: 0 };
         assert_snapshot!("mail_conversation_narrow", draw(&state, 80, 34));
+
+        // A mail in HTML: its links as their text, its pictures drawn.
+        let rows = crate::app::mail_view::rows(&state);
+        let jira = rows.iter().find(|r| r.id.contains("c-assign")).unwrap();
+        state.mail_view.selected = Some(jira.id.to_owned());
+        state.mail_view.pane = MailPane::List;
+        if let crate::app::state::Mail::On(on) = &mut state.mail {
+            on.threads.insert(
+                "c-assign".into(),
+                crate::app::state::Loadable::Ready(crate::demo::mail_thread(now, "c-assign")),
+            );
+        }
+        let shown = draw(&state, 130, 34);
+        assert!(!shown.contains("[https://"), "{shown}");
+        assert_snapshot!("mail_html_with_links_and_pictures", shown);
 
         state.mail = crate::app::state::Mail::Off;
         assert!(draw(&state, 100, 10).contains("kanso mail login"));

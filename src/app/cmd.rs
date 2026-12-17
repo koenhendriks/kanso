@@ -186,6 +186,8 @@ pub enum Cmd {
         uid: u32,
     },
     SaveMail(Box<crate::domain::mail::MailList>),
+    /// A picture a mail shows from the web.
+    FetchMailImage(String),
     MailChange {
         conversation: String,
         change: crate::domain::mail::MailChange,
@@ -1500,10 +1502,26 @@ impl Executor {
                 tokio::spawn(async move {
                     let request = Request::start(format!("mail thread of {uid}"));
                     let result = request.finish(client.thread("INBOX", uid).await);
+                    let inline: Vec<(String, std::sync::Arc<Vec<u8>>)> = match &result {
+                        Ok(thread) => thread
+                            .iter()
+                            .flat_map(|(_, body)| body.inline.iter().cloned())
+                            .collect(),
+                        Err(_) => vec![],
+                    };
                     let _ = tx.send(Msg::Mail(MailEvent::Thread {
                         conversation,
                         result,
                     }));
+                    for (id, bytes) in inline {
+                        let result = tokio::task::spawn_blocking(move || decode_image(&bytes))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                        let _ = tx.send(Msg::Mail(MailEvent::Image {
+                            src: format!("cid:{id}"),
+                            result,
+                        }));
+                    }
                 });
             }
             Cmd::MailChange {
@@ -1551,6 +1569,14 @@ impl Executor {
                         before,
                         result,
                     }));
+                });
+            }
+            Cmd::FetchMailImage(url) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let request = Request::start(format!("mail picture {url}"));
+                    let result = request.finish(fetch_image(&url).await);
+                    let _ = tx.send(Msg::Mail(MailEvent::Image { src: url, result }));
                 });
             }
             Cmd::SaveMail(list) => {
@@ -2260,4 +2286,44 @@ impl Executor {
             let _ = tx.send(Msg::Launch(event));
         }));
     }
+}
+
+/// A picture, made small enough to keep: the largest side at most 1600.
+fn decode_image(bytes: &[u8]) -> Result<crate::app::state::ImageData, String> {
+    const MAX_SIDE: u32 = 1600;
+    let image = image::load_from_memory(bytes).map_err(|e| format!("not a picture ({e})"))?;
+    let image = if image.width().max(image.height()) > MAX_SIDE {
+        image.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    Ok(crate::app::state::ImageData(Arc::new(image)))
+}
+
+/// A picture a mail links to, fetched without cookies or the mail sign-in.
+async fn fetch_image(url: &str) -> Result<crate::app::state::ImageData, String> {
+    const MAX_BYTES: usize = 5 * 1024 * 1024;
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("not a web address".into());
+    }
+    let http = crate::mail::http().map_err(|e| e.to_string())?;
+    let response = http
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| e.to_string())?;
+    if response
+        .content_length()
+        .is_some_and(|n| n as usize > MAX_BYTES)
+    {
+        return Err("too large".into());
+    }
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_BYTES {
+        return Err("too large".into());
+    }
+    tokio::task::spawn_blocking(move || decode_image(&bytes))
+        .await
+        .map_err(|e| e.to_string())?
 }

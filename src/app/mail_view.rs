@@ -17,6 +17,8 @@ use crate::domain::filter::TextFilter;
 use crate::domain::mail::{Conversation, MailChange, MailMessage, conversations, strip_quoted};
 
 /// How old the list may be before opening the view lists again.
+/// Pictures fetched from the web for one conversation at most.
+const IMAGES_PER_THREAD: usize = 40;
 const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
 /// Rows `Ctrl-d` / `Ctrl-u` scroll the thread.
 const PAGE: u16 = 10;
@@ -316,12 +318,41 @@ pub fn event(state: &mut State, event: MailEvent) -> Vec<Cmd> {
             }
             vec![]
         }
+        MailEvent::Image { src, result } => {
+            if let Err(error) = &result {
+                tracing::debug!(%src, %error, "a mail picture did not load");
+            }
+            on.images.insert(
+                src,
+                match result {
+                    Ok(image) => Loadable::Ready(image),
+                    Err(error) => Loadable::Failed(error),
+                },
+            );
+            vec![]
+        }
         MailEvent::Thread {
             conversation,
             result,
         } => {
             if on.thread_fetching.as_ref() == Some(&conversation) {
                 on.thread_fetching = None;
+            }
+            let mut fetch: Vec<Cmd> = Vec::new();
+            if let Ok(thread) = &result
+                && on.remote_images
+            {
+                for src in thread
+                    .iter()
+                    .filter_map(|(_, body)| body.html.as_deref())
+                    .flat_map(crate::domain::mail::image_sources)
+                    .take(IMAGES_PER_THREAD)
+                {
+                    if !on.images.contains_key(&src) {
+                        on.images.insert(src.clone(), Loadable::Loading);
+                        fetch.push(Cmd::FetchMailImage(src));
+                    }
+                }
             }
             on.threads.insert(
                 conversation,
@@ -330,7 +361,10 @@ pub fn event(state: &mut State, event: MailEvent) -> Vec<Cmd> {
                     Err(error) => Loadable::Failed(error),
                 },
             );
-            if showing { fetch_thread(state) } else { vec![] }
+            if showing {
+                fetch.extend(fetch_thread(state));
+            }
+            fetch
         }
         MailEvent::Changed {
             conversation,

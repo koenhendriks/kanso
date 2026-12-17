@@ -14,6 +14,10 @@ IMAP has no threads. `domain::mail::group` links messages that share a Message-I
 
 `strip_quoted` cuts the history a reply quotes (an underscore rule, `-----Original Message-----`, "On ... wrote:", Outlook's From/Sent header block, also in Dutch, and `>` lines), so a thread reads as its messages, in the view and in Claude's prompt. `kanso mail thread --full` keeps it.
 
+## HTML
+
+A message's HTML part is kept beside its text (`MailBody::html`, not cached or sent to Claude, who gets the text with its links written out). `ui::mail_body` lays it out with `html2text`'s rich renderer, one table cell per row (mail lays out with tables, and a picture in a column beside text would otherwise cut the text up), then joins a short label cell ending in `:`, or a diff's line number, to the value under it. Links are drawn as their text and made OSC 8 links over the cells after the frame is drawn; pictures go through `thread::draw_images` like every other body. Pictures the message carries (`cid:`) are decoded from its parts; others are fetched with a plain client, no cookies or sign-in, at most 40 per conversation, unless `remote_images` is off. Pictures declared or found 32 pixels or smaller (icons, spacers, tracking pixels) are neither fetched nor drawn.
+
 ## Claude
 
 `c` in the Mail view starts Claude in `~/.local/share/kanso/mail`, written at start by `mail::workspace::prepare`: its `CLAUDE.md` is the `kanso-mail` skill without its front matter, and `.claude/settings.json` allows the read commands (`list`, `search`, `show`, `thread`, `folders`) so Claude reads without asking, while archive, move and marking still ask. On the inbox row the prompt (`inbox.md`) carries a line per conversation (the newest message's uid, when, from whom, subject, unread count); on a conversation (`mail.md`) it carries the stripped thread. `kanso mail skill` installs the same instructions as a skill in `~/.claude/skills`, for Claude started anywhere else.

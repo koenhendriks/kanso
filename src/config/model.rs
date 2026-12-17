@@ -57,6 +57,9 @@ pub struct MailConfig {
     pub archive: String,
     /// How many of the newest messages the Mail view lists.
     pub limit: usize,
+    /// Fetch the pictures mail shows from the web. Off keeps senders from
+    /// seeing when a mail is read, as tracking pixels do.
+    pub remote_images: bool,
 }
 
 pub const THUNDERBIRD_CLIENT_ID: &str = "9e5f94bc-e8a4-4e73-b8be-63364c29d753";
@@ -72,6 +75,7 @@ impl Default for MailConfig {
             client_id: THUNDERBIRD_CLIENT_ID.into(),
             archive: String::new(),
             limit: 200,
+            remote_images: true,
         }
     }
 }

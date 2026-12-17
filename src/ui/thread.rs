@@ -32,6 +32,18 @@ pub(super) struct Placed {
     size: Size,
 }
 
+impl Placed {
+    pub(super) fn new(line: usize, col: i16, key: String, image: ImageData, size: Size) -> Self {
+        Self {
+            line,
+            col,
+            key,
+            image,
+            size,
+        }
+    }
+}
+
 /// How a Markdown body is laid out in its box: the width inside the borders,
 /// the tallest an image may be, and the columns every row (and image) sits in.
 pub(super) struct BodyLayout<'a> {

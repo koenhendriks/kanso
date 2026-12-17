@@ -286,6 +286,10 @@ fn thread_panel(
     frame.render_widget(block, area);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut placed = Vec::new();
+    let mut links = Vec::new();
+    let no_images = std::collections::HashMap::new();
+    let images = state.mail.on().map_or(&no_images, |on| &on.images);
     let loaded = state
         .mail
         .on()
@@ -337,8 +341,21 @@ fn thread_panel(
                     ));
                 }
                 lines.push(Line::default());
-                for line in strip_quoted(&body.text).lines() {
-                    lines.push(Line::raw(line.to_owned()));
+                match &body.html {
+                    Some(html) => super::mail_body::render(
+                        &format!("{}:{}", message.folder, message.uid),
+                        html,
+                        inner.width,
+                        (images, state.spinner),
+                        &mut lines,
+                        &mut placed,
+                        &mut links,
+                    ),
+                    None => {
+                        for line in strip_quoted(&body.text).lines() {
+                            lines.push(Line::raw(line.to_owned()));
+                        }
+                    }
                 }
             }
         }
@@ -355,17 +372,30 @@ fn thread_panel(
         }
     }
 
-    let rows = thread::wrapped_rows(&lines, inner.width);
+    // The row each line starts on, for the pictures and links drawn over
+    // the text.
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut rows: u16 = 0;
+    for line in &lines {
+        starts.push(rows);
+        rows = rows.saturating_add(thread::wrapped_rows(
+            std::slice::from_ref(line),
+            inner.width,
+        ));
+    }
     let scroll = scroll.unwrap_or(0).min(rows.saturating_sub(inner.height));
     if focused {
         SCROLL.set(Some(scroll));
     }
+    let above = thread::rows_above(&lines, &placed, inner.width);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0)),
         inner,
     );
+    thread::draw_images(frame, inner, &placed, &above, scroll);
+    super::mail_body::link(frame.buffer_mut(), inner, &links, &starts, scroll);
 }
 
 /// `text` cut to `width` cells with an ellipsis; subjects carry emoji,
