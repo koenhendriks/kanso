@@ -1137,7 +1137,7 @@ fn slack_entries(state: &State) -> Vec<Entry> {
         .collect()
 }
 
-fn meeting_actions(state: &State, id: &str) -> Vec<(Do, &'static str, &'static str)> {
+pub(super) fn meeting_actions(state: &State, id: &str) -> Vec<(Do, &'static str, &'static str)> {
     let mut list = vec![(Do::Open, "Open in the Calendar", "⏎")];
     let Some(event) = super::outlook_view::find(state, id) else {
         return list;

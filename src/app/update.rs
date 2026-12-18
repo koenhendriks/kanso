@@ -123,6 +123,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::SlackMenu(_))) {
                 return slack_view::menu_key(state, key);
             }
+            if matches!(state.modal, Some(Modal::MeetingMenu(_))) {
+                return outlook_view::menu_key(state, key);
+            }
             if matches!(state.modal, Some(Modal::SlackDelete(_))) {
                 return slack_view::delete_key(state, key);
             }
@@ -6059,7 +6062,15 @@ mod tests {
             "nothing before Monday"
         );
 
+        // ⏎ drops the meeting's menu down, whose first item opens it.
         update(&mut state, press_key(KeyCode::Enter));
+        let Some(Modal::MeetingMenu(menu)) = &state.modal else {
+            panic!("no menu: {:?}", state.modal);
+        };
+        assert_eq!(menu.id, "mon-15");
+        assert_eq!(menu.items[0].1, "Open details");
+        update(&mut state, press_key(KeyCode::Enter));
+        assert!(state.modal.is_none());
         assert_eq!(state.outlook_view.pane, OutlookPane::Event { scroll: 0 });
         update(&mut state, key('h'));
         assert_eq!(state.outlook_view.pane, OutlookPane::List);
@@ -6174,7 +6185,8 @@ mod tests {
             Some(Loadable::Ready(_))
         ));
 
-        // The detail: open, next meeting, join it, back.
+        // The detail: open (the menu's first item), next meeting, join it, back.
+        update(&mut state, press(KeyCode::Enter));
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(state.focus(), Focus::Outlook(OutlookFocus::Event));
         update(&mut state, key('j'));

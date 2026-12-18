@@ -305,6 +305,7 @@ pub enum Modal {
     SlackGroup(Box<GroupPicker>),
     /// `⏎` on a Slack message: what can be done with it.
     SlackMenu(Box<MessageMenu>),
+    MeetingMenu(Box<MeetingMenu>),
     /// `d` on a Slack message of mine: asked before it is deleted.
     SlackDelete(Box<DeleteMessage>),
     /// Resolving, archiving or reopening a Sentry issue.
@@ -332,6 +333,15 @@ pub struct RsvpMenu {
 pub struct MessageMenu {
     /// What each item says, the key that does the same, and that action.
     pub items: Vec<(String, String, super::keymap::Action)>,
+    pub cursor: usize,
+}
+
+/// What `⏎` drops down from a meeting: the palette's actions for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeetingMenu {
+    pub id: String,
+    /// What each item does, says, and the key that picks it.
+    pub items: Vec<(super::palette::Do, &'static str, &'static str)>,
     pub cursor: usize,
 }
 

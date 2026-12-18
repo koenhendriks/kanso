@@ -377,7 +377,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Outlook(OutlookFocus::Grid) => &[
             ("h/l", "day"),
             ("j/k", "move"),
-            ("⏎", "open"),
+            ("⏎", "menu"),
             ("H/L", "week"),
             ("t", "this week"),
             ("w", "agenda"),
@@ -392,7 +392,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         ],
         Focus::Outlook(OutlookFocus::List) => &[
             ("j/k", "move"),
-            ("⏎", "open"),
+            ("⏎", "menu"),
             ("H/L", "week"),
             ("t", "this week"),
             ("w", "grid"),
@@ -408,6 +408,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Outlook(OutlookFocus::Event) => &[
             ("j/k", "next/previous"),
             ("ctrl-d/u", "scroll"),
+            ("⏎", "menu"),
             ("J", "join"),
             ("x", "answer"),
             ("o", "outlook"),

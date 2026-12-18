@@ -10,6 +10,19 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
 use crate::app::outlook_view::{self, ListRow};
+
+thread_local! {
+    /// Where the selected meeting was drawn, for its menu to drop down from.
+    static ANCHOR: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn take_anchor() -> Option<Rect> {
+    ANCHOR.take()
+}
+
+pub(super) fn set_anchor(rect: Rect) {
+    ANCHOR.set(Some(rect));
+}
 use crate::app::state::{Loadable, Outlook, OutlookLayout, OutlookOn, OutlookPane, State};
 use crate::domain::outlook::{CalendarEvent, Response, ShowAs};
 
@@ -164,7 +177,7 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
     let selected = state.outlook_view.selected.as_deref();
     let width = area.width.saturating_sub(2);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut selected_line = 0;
+    let mut selected_line = None;
     // Meetings under way share a box, its top border carrying the time.
     let mut boxed = false;
     for row in &rows {
@@ -187,7 +200,7 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
                 let line = event_line(event, is_selected, now);
                 if is_selected {
                     // Its box's bottom border in sight too.
-                    selected_line = lines.len() + usize::from(on);
+                    selected_line = Some(lines.len() + usize::from(on));
                 }
                 lines.push(if on { in_box(line, width) } else { line });
             }
@@ -199,7 +212,12 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
     }
     let area = area.inner(Margin::new(1, 0));
     let height = usize::from(area.height);
-    let offset = (selected_line + 1).saturating_sub(height) as u16;
+    let offset = (selected_line.unwrap_or(0) + 1).saturating_sub(height) as u16;
+    if let Some(row) = selected_line.and_then(|line| (line as u16).checked_sub(offset))
+        && row < area.height
+    {
+        set_anchor(Rect::new(area.x, area.y + row, area.width, 1));
+    }
     frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), area);
 }
 

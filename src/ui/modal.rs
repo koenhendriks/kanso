@@ -6,8 +6,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use super::{SPINNER, theme};
 use crate::app::state::{
-    ActionMenu, Choice, ClaudeChoices, LaunchProgress, Loadable, MessageMenu, Modal, MrAction,
-    PickField, PromptField, State, Submenu, TextField,
+    ActionMenu, Choice, ClaudeChoices, LaunchProgress, Loadable, Modal, MrAction, PickField,
+    PromptField, State, Submenu, TextField,
 };
 use crate::app::textarea::TextArea;
 use crate::claude::Intent;
@@ -119,7 +119,25 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
         Modal::Send(send) => super::share::render(frame, state, send),
         Modal::SlackGroup(picker) => super::slack::render_group_picker(frame, state, picker),
-        Modal::SlackMenu(menu) => render_message_menu(frame, menu, anchor),
+        Modal::SlackMenu(menu) => {
+            let rows: Vec<(&str, &str)> = menu
+                .items
+                .iter()
+                .map(|(label, key, _)| (label.as_str(), key.as_str()))
+                .collect();
+            let at = anchor.map(|message| (message.x + 4, message.y + 2));
+            render_item_menu(frame, "Message", &rows, menu.cursor, at);
+        }
+        Modal::MeetingMenu(menu) => {
+            let rows: Vec<(&str, &str)> = menu
+                .items
+                .iter()
+                .map(|(_, label, key)| (*label, *key))
+                .collect();
+            // Under the meeting's first row, a little in.
+            let at = anchor.map(|meeting| (meeting.x + 2, meeting.y + 1));
+            render_item_menu(frame, "Meeting", &rows, menu.cursor, at);
+        }
         Modal::SlackDelete(ask) => {
             popup(
                 frame,
@@ -139,36 +157,39 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
 
 /// The Slack message menu, dropping down from the message's box as the
 /// board's menu does from a card.
-fn render_message_menu(frame: &mut Frame, menu: &MessageMenu, anchor: Option<Rect>) {
+/// A drop-down of `(label, key)` rows with its top left at `at`, or
+/// centered.
+fn render_item_menu(
+    frame: &mut Frame,
+    title: &str,
+    rows: &[(&str, &str)],
+    cursor: usize,
+    at: Option<(u16, u16)>,
+) {
     let screen = frame.area();
-    let label_width = menu
-        .items
+    let label_width = rows
         .iter()
-        .map(|(label, ..)| label.chars().count())
+        .map(|(label, _)| label.chars().count())
         .max()
-        .unwrap_or(10);
-    let key_width = menu
-        .items
+        .unwrap_or(10)
+        .max(title.chars().count() + 2);
+    let key_width = rows
         .iter()
-        .map(|(_, key, _)| key.chars().count())
+        .map(|(_, key)| key.chars().count())
         .max()
         .unwrap_or(1);
     let width = label_width + key_width + 6;
-    let height = menu.items.len() + 2;
-    let (x, y) = match anchor {
-        Some(message) => (message.x + 4, message.y + 2),
-        None => (
-            screen.width.saturating_sub(width as u16) / 2,
-            screen.height.saturating_sub(height as u16) / 2,
-        ),
-    };
+    let height = rows.len() + 2;
+    let (x, y) = at.unwrap_or((
+        screen.width.saturating_sub(width as u16) / 2,
+        screen.height.saturating_sub(height as u16) / 2,
+    ));
     let rect = clamp(Rect::new(x, y, width as u16, height as u16), screen);
-    let lines: Vec<Line> = menu
-        .items
+    let lines: Vec<Line> = rows
         .iter()
         .enumerate()
-        .map(|(i, (label, key, _))| {
-            let style = if i == menu.cursor {
+        .map(|(i, (label, key))| {
+            let style = if i == cursor {
                 Style::new()
                     .fg(theme::on_accent())
                     .bg(theme::accent())
@@ -180,11 +201,7 @@ fn render_message_menu(frame: &mut Frame, menu: &MessageMenu, anchor: Option<Rec
                 Span::styled(format!(" {label:<label_width$}  "), style),
                 Span::styled(
                     format!("{key:>key_width$} "),
-                    if i == menu.cursor {
-                        style
-                    } else {
-                        theme::muted()
-                    },
+                    if i == cursor { style } else { theme::muted() },
                 ),
             ])
         })
@@ -195,7 +212,7 @@ fn render_message_menu(frame: &mut Frame, menu: &MessageMenu, anchor: Option<Rec
             Block::bordered()
                 .border_type(BorderType::Rounded)
                 .border_style(Style::new().fg(theme::accent()))
-                .title(Line::styled(" Message ", theme::bold())),
+                .title(Line::styled(format!(" {title} "), theme::bold())),
         ),
         rect,
     );

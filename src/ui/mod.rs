@@ -114,8 +114,9 @@ fn draw(frame: &mut Frame, state: &State) {
             None
         }
         View::Outlook => {
+            outlook::take_anchor();
             outlook::render(frame, main, state);
-            None
+            outlook::take_anchor()
         }
         View::Sentry => {
             sentry::render(frame, main, state);
@@ -706,6 +707,18 @@ mod tests {
         };
         state.outlook_view.selected = Some("e1".into());
         assert_snapshot!("outlook_week_with_an_invitation", render(&state, 100, 20));
+
+        let enter = |state: &mut State| {
+            crate::app::update::update(
+                state,
+                crate::app::msg::Msg::Key(crossterm::event::KeyEvent::from(
+                    crossterm::event::KeyCode::Enter,
+                )),
+            )
+        };
+        enter(&mut state);
+        assert_snapshot!("outlook_meeting_menu", render(&state, 100, 20));
+        state.modal = None;
 
         state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
         assert_snapshot!(

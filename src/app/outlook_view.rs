@@ -15,7 +15,8 @@ use super::msg::OutlookEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::state::{
-    Loadable, Modal, Notice, Outlook, OutlookLayout, OutlookPane, RsvpMenu, State, TextField, View,
+    Loadable, MeetingMenu, Modal, Notice, Outlook, OutlookLayout, OutlookPane, RsvpMenu, State,
+    TextField, View,
 };
 use crate::domain::filter::TextFilter;
 use crate::domain::outlook::{CalendarEvent, OutlookWeek, Response, Rsvp, Upcoming};
@@ -211,7 +212,8 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
             vec![]
         }
-        Action::Open | Action::Right if pane == OutlookPane::List => {
+        Action::Open => open_menu(state),
+        Action::Right if pane == OutlookPane::List => {
             if selected(state).is_some() {
                 state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
             }
@@ -364,6 +366,70 @@ pub fn rsvp_choices(event: &CalendarEvent) -> Vec<(Rsvp, bool)> {
         list.extend(Rsvp::ALL.iter().map(|r| (*r, true)));
     }
     list
+}
+
+/// `⏎` on a meeting: what can be done with it, as the palette lists it.
+fn open_menu(state: &mut State) -> Vec<Cmd> {
+    let Some(id) = selected(state).map(|e| e.id.clone()) else {
+        state.notice = Some(Notice::info("No meeting selected"));
+        return vec![];
+    };
+    let open = state.outlook_view.pane == OutlookPane::List;
+    let items = super::palette::meeting_actions(state, &id)
+        .into_iter()
+        .filter_map(|(what, label, key)| match what {
+            super::palette::Do::Open if open => Some((what, "Open details", key)),
+            super::palette::Do::Open => None,
+            _ => Some((what, label, key)),
+        })
+        .collect();
+    state.modal = Some(Modal::MeetingMenu(Box::new(MeetingMenu {
+        id,
+        items,
+        cursor: 0,
+    })));
+    vec![]
+}
+
+/// Keys of the meeting menu: `j`/`k` and `⏎` pick an item, its own key
+/// does it at once, `esc` closes it.
+pub fn menu_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
+    let Some(Modal::MeetingMenu(menu)) = &mut state.modal else {
+        return vec![];
+    };
+    let ctrl_c = key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c');
+    let count = menu.items.len().max(1);
+    let picked = match key.code {
+        _ if ctrl_c => None,
+        KeyCode::Esc | KeyCode::Char('q' | 'h') | KeyCode::Left => None,
+        KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => {
+            menu.cursor = (menu.cursor + 1) % count;
+            return vec![];
+        }
+        KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => {
+            menu.cursor = (menu.cursor + count - 1) % count;
+            return vec![];
+        }
+        KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
+            menu.items.get(menu.cursor).map(|(what, ..)| *what)
+        }
+        KeyCode::Char(c) => {
+            let mut buf = [0; 4];
+            let pressed: &str = c.encode_utf8(&mut buf);
+            match menu.items.iter().find(|(_, _, key)| *key == pressed) {
+                Some((what, ..)) => Some(*what),
+                None => return vec![],
+            }
+        }
+        _ => return vec![],
+    };
+    let Some(Modal::MeetingMenu(menu)) = state.modal.take() else {
+        return vec![];
+    };
+    match picked {
+        Some(what) => from_palette(state, &menu.id, what),
+        None => vec![],
+    }
 }
 
 /// Why `event` cannot be answered, if it cannot.

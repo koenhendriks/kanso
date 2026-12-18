@@ -171,6 +171,9 @@ pub(super) fn render(
         }
         let rows: Vec<u16> = (top..bottom).map(|r| body.y + r as u16).collect();
         let is_selected = selected == Some(block.event.id.as_str());
+        if is_selected && let Some(&first) = rows.first() {
+            super::outlook::set_anchor(Rect::new(left, first, right - left, rows.len() as u16));
+        }
         draw_block(
             buf,
             (left, right - left),
@@ -211,6 +214,9 @@ pub(super) fn render(
                 buf.set_stringn(x + 1, y, text, usize::from(inner), dim);
             } else if let Some(event) = list.get(shown) {
                 let is_selected = selected == Some(event.id.as_str());
+                if is_selected {
+                    super::outlook::set_anchor(Rect::new(x + 1, y, inner, 1));
+                }
                 draw_block(buf, (x + 1, inner), &[y], event, is_selected, false);
             }
         }
