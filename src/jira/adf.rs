@@ -245,7 +245,12 @@ fn inline(node: &Value, out: &mut String, indent: &str) {
         ),
         "inlineCard" | "blockCard" | "embedCard" => {
             if let Some(url) = attr_str(node, "url") {
-                out.push_str(&format!("<{url}>"));
+                // Jira shows a card to a ticket as its key; the address is
+                // long and holds nothing more.
+                match ticket_of(url) {
+                    Some(key) => out.push_str(&format!("[{key}]({url})")),
+                    None => out.push_str(&format!("<{url}>")),
+                }
             }
         }
         "status" => out.push_str(&format!("[{}]", attr_str(node, "text").unwrap_or(""))),
@@ -752,6 +757,20 @@ fn emphasis(s: &str, i: usize) -> Option<(&str, &'static str, usize)> {
 
 /// `[label](href)` at the start of `s`: the label, the href and the bytes
 /// used. A title after the href is dropped.
+/// The key in a `…/browse/KEY-1` address, before any `?` or `#`.
+fn ticket_of(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("/browse/")?;
+    let key = rest.split(['?', '#', '/']).next()?;
+    let (project, number) = key.split_once('-')?;
+    let valid = project.starts_with(|c: char| c.is_ascii_uppercase())
+        && project
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|c| c.is_ascii_digit());
+    valid.then_some(key)
+}
+
 fn link(s: &str) -> Option<(&str, &str, usize)> {
     let bytes = s.as_bytes();
     let mut depth = 0;
@@ -984,6 +1003,25 @@ mod tests {
                 text(" and "),
                 json!({"type": "inlineCard", "attrs": {"url": "https://x.test/a"}}),
             ])])
+        );
+    }
+
+    #[test]
+    fn a_card_to_a_ticket_reads_as_its_key() {
+        let card = |url: &str| {
+            json!({"type": "doc", "content": [{"type": "paragraph", "content": [
+                {"type": "inlineCard", "attrs": {"url": url}}
+            ]}]})
+        };
+        assert_eq!(
+            to_markdown(&card(
+                "https://acme.atlassian.net/browse/SHOP-142#icft=SHOP-142"
+            )),
+            "[SHOP-142](https://acme.atlassian.net/browse/SHOP-142#icft=SHOP-142)"
+        );
+        assert_eq!(
+            to_markdown(&card("https://acme.example/wiki/spaces/DOC")),
+            "<https://acme.example/wiki/spaces/DOC>"
         );
     }
 

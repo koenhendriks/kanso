@@ -24,22 +24,37 @@ pub(super) const DESCRIPTION_IMAGE_ROWS: u16 = 14;
 /// An image waiting to be drawn over the blank rows kept for it, `line` rows
 /// into the laid-out panel and `col` columns in (its body's indent). Built by
 /// [`markdown_body`], drawn by [`draw_images`].
-pub(super) struct Placed {
-    line: usize,
-    col: i16,
-    key: String,
-    image: ImageData,
-    size: Size,
+pub(super) enum Placed {
+    Image {
+        line: usize,
+        col: i16,
+        key: String,
+        image: ImageData,
+        size: Size,
+    },
+    /// A Markdown link's label on `line`, the cells `cols` of it, which is
+    /// drawn without its address and made a terminal link to it once drawn.
+    Link {
+        line: usize,
+        cols: std::ops::Range<u16>,
+        url: String,
+    },
 }
 
 impl Placed {
     pub(super) fn new(line: usize, col: i16, key: String, image: ImageData, size: Size) -> Self {
-        Self {
+        Self::Image {
             line,
             col,
             key,
             image,
             size,
+        }
+    }
+
+    fn line(&self) -> usize {
+        match self {
+            Self::Image { line, .. } | Self::Link { line, .. } => *line,
         }
     }
 }
@@ -73,9 +88,15 @@ pub(super) fn markdown_body(
     } = layout;
     let col = indent.chars().count() as u16;
     let width = inner_width.saturating_sub(col);
-    for part in markdown_parts(body, width) {
+    let mut urls = Vec::new();
+    for part in parts(body, width, Some(&mut urls)) {
         match part {
-            Part::Lines(text) => lines.extend(wrap_indented(text, inner_width, indent)),
+            Part::Lines(text) => {
+                for line in wrap_indented(text, inner_width, indent) {
+                    let line = place_links(line, lines.len(), &urls, placed);
+                    lines.push(line);
+                }
+            }
             Part::Image(image) => {
                 let loaded = images.get(&image.src);
                 let size = match loaded {
@@ -94,7 +115,7 @@ pub(super) fn markdown_body(
                     spinner,
                 ));
                 if let (Some(size), Some(Loadable::Ready(data))) = (size, loaded) {
-                    placed.push(Placed {
+                    placed.push(Placed::Image {
                         line: lines.len(),
                         col: col as i16,
                         key: image.src.clone(),
@@ -114,7 +135,7 @@ pub(super) fn markdown_body(
 pub(super) fn rows_above(lines: &[Line], placed: &[Placed], width: u16) -> Vec<u16> {
     placed
         .iter()
-        .map(|p| wrapped_rows(&lines[..p.line], width))
+        .map(|p| wrapped_rows(&lines[..p.line()], width))
         .collect()
 }
 
@@ -128,14 +149,28 @@ pub(super) fn draw_images(
 ) {
     for (p, above) in placed.iter().zip(rows_above) {
         let top = i32::from(*above) - i32::from(scroll);
-        super::images::render_inline(
-            frame,
-            inner,
-            &p.key,
-            &p.image.0,
-            p.size,
-            (p.col, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
-        );
+        match p {
+            Placed::Image {
+                col,
+                key,
+                image,
+                size,
+                ..
+            } => super::images::render_inline(
+                frame,
+                inner,
+                key,
+                &image.0,
+                *size,
+                (*col, top.clamp(i16::MIN.into(), i16::MAX.into()) as i16),
+            ),
+            Placed::Link { cols, url, .. } => {
+                if (0..i32::from(inner.height)).contains(&top) {
+                    let xs = inner.x + cols.start..(inner.x + cols.end).min(inner.right());
+                    super::links::link_cells(frame.buffer_mut(), inner.y + top as u16, xs, url);
+                }
+            }
+        }
     }
 }
 
@@ -400,6 +435,14 @@ pub enum Part {
 }
 
 pub fn markdown_parts(body: &str, width: u16) -> Vec<Part> {
+    parts(body, width, None)
+}
+
+/// With `links`, each link is drawn as its label alone, marked (see
+/// [`LINK`]) with its index in `links`, which gets the address; without,
+/// as tui-markdown draws it, `label (address)`, for lines drawn where
+/// nothing places the links.
+fn parts(body: &str, width: u16, mut links: Option<&mut Vec<String>>) -> Vec<Part> {
     let current = theme::current();
     let options = tui_markdown::Options::new(Styles {
         accent: current.accent,
@@ -417,7 +460,12 @@ pub fn markdown_parts(body: &str, width: u16) -> Vec<Part> {
                 tui_markdown::from_str_with_options(&text, &options)
                     .lines
                     .into_iter()
-                    .map(owned),
+                    .map(owned)
+                    .map(quote_bar)
+                    .map(|line| match links.as_deref_mut() {
+                        Some(links) => label_links(line, links),
+                        None => line,
+                    }),
             ),
             Chunk::Code { lang, code } => {
                 if !lines.is_empty() {
@@ -442,6 +490,120 @@ pub fn markdown_parts(body: &str, width: u16) -> Vec<Part> {
         parts.push(Part::Lines(lines));
     }
     parts
+}
+
+/// The red of a link label's underline color marks it while it is wrapped,
+/// its green and blue holding the link's index; [`place_links`] takes it off
+/// before anything is drawn.
+const LINK: u8 = 0x4b;
+
+const QUOTE_BAR: &str = "▎ ";
+
+/// A quote's `>` (one per level) as a bar, like a code block's.
+fn quote_bar(line: Line<'static>) -> Line<'static> {
+    let depth = line
+        .spans
+        .iter()
+        .take_while(|span| span.content == ">")
+        .count();
+    if depth == 0 {
+        return line;
+    }
+    let mut spans: Vec<Span<'static>> = (0..depth)
+        .map(|_| Span::styled(QUOTE_BAR, theme::border()))
+        .collect();
+    let mut rest = line.spans.into_iter().skip(depth).peekable();
+    if rest.peek().is_some_and(|span| span.content == " ") {
+        rest.next();
+    }
+    spans.extend(rest);
+    Line::from(spans).style(line.style)
+}
+
+/// tui-markdown draws a link as `label (address)`, both underlined: here
+/// the address goes into `links` and the label is marked with its index.
+fn label_links(line: Line<'static>, links: &mut Vec<String>) -> Line<'static> {
+    let underlined = |span: &Span| span.style.add_modifier.contains(Modifier::UNDERLINED);
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
+    let mut input = line.spans.into_iter().peekable();
+    while let Some(span) = input.next() {
+        let is_link_tail = span.content == " ("
+            && spans.last().is_some_and(underlined)
+            && input.peek().is_some_and(underlined);
+        if !is_link_tail {
+            spans.push(span);
+            continue;
+        }
+        let Some(address) = input.next() else {
+            break;
+        };
+        if !input.peek().is_some_and(|close| close.content == ")") {
+            spans.push(span);
+            spans.push(address);
+            continue;
+        }
+        input.next();
+        let index = links.len();
+        links.push(address.content.into_owned());
+        let marker = Color::Rgb(LINK, (index >> 8) as u8, index as u8);
+        // A label right after another link's is not part of that one.
+        for label in spans
+            .iter_mut()
+            .rev()
+            .take_while(|s| underlined(s) && s.style.underline_color.is_none())
+        {
+            label.style.underline_color = Some(marker);
+        }
+    }
+    Line::from(spans).style(line.style)
+}
+
+/// Takes the marks [`label_links`] put on `line` (number `at` among the
+/// lines) off, placing each label's cells as a link to its address.
+fn place_links(
+    mut line: Line<'static>,
+    at: usize,
+    links: &[String],
+    placed: &mut Vec<Placed>,
+) -> Line<'static> {
+    let mut col: u16 = 0;
+    let mut open: Option<(usize, std::ops::Range<u16>)> = None;
+    for span in &mut line.spans {
+        let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+        let index = match span.style.underline_color {
+            Some(Color::Rgb(LINK, high, low)) => {
+                span.style.underline_color = None;
+                Some(usize::from(high) << 8 | usize::from(low))
+            }
+            _ => None,
+        };
+        match (&mut open, index) {
+            (Some((current, cols)), Some(index)) if *current == index => cols.end = col + width,
+            (_, index) => {
+                if let Some((current, cols)) = open.take()
+                    && let Some(url) = links.get(current)
+                {
+                    placed.push(Placed::Link {
+                        line: at,
+                        cols,
+                        url: url.clone(),
+                    });
+                }
+                open = index.map(|index| (index, col..col + width));
+            }
+        }
+        col = col.saturating_add(width);
+    }
+    if let Some((current, cols)) = open
+        && let Some(url) = links.get(current)
+    {
+        placed.push(Placed::Link {
+            line: at,
+            cols,
+            url: url.clone(),
+        });
+    }
+    line
 }
 
 fn trim_blank_end(lines: &mut Vec<Line<'static>>) {
@@ -492,8 +654,24 @@ pub fn wrap_indented(lines: Vec<Line<'static>>, width: u16, indent: &str) -> Vec
     let room = usize::from(width).saturating_sub(indent_width).max(8);
     let mut out = Vec::new();
     for line in lines {
-        let hang = hanging_width(&line).min(room / 2);
-        let continuation = format!("{indent}{}", " ".repeat(hang));
+        // A quote's rows each keep its bars (`quote_bar`).
+        let bars = line
+            .spans
+            .iter()
+            .take_while(|span| span.content == QUOTE_BAR)
+            .count();
+        let hang = if bars > 0 {
+            bars * Span::raw(QUOTE_BAR).width()
+        } else {
+            hanging_width(&line)
+        }
+        .min(room / 2);
+        let mut continuation = vec![Span::raw(indent.to_owned())];
+        if bars > 0 {
+            continuation.extend((0..bars).map(|_| Span::styled(QUOTE_BAR, theme::border())));
+        } else {
+            continuation.push(Span::raw(" ".repeat(hang)));
+        }
         let mut rows = Rows {
             out: &mut out,
             style: line.style,
@@ -550,9 +728,9 @@ impl Rows<'_> {
         self.used += width;
     }
 
-    fn next(&mut self, continuation: &str, hang: usize) {
+    fn next(&mut self, continuation: &[Span<'static>], hang: usize) {
         self.finish();
-        self.row.push(Span::raw(continuation.to_owned()));
+        self.row.extend(continuation.iter().cloned());
         self.used = hang;
         self.fresh = false;
     }
@@ -751,6 +929,132 @@ mod tests {
             .iter()
             .map(|l| line_text(l).trim_end().to_owned())
             .collect()
+    }
+
+    fn body(markdown: &str, width: u16) -> (Vec<Line<'static>>, Vec<Placed>) {
+        let mut lines = Vec::new();
+        let mut placed = Vec::new();
+        markdown_body(
+            markdown,
+            BodyLayout {
+                inner_width: width,
+                max_rows: 10,
+                indent: "  ",
+            },
+            (&HashMap::new(), 0),
+            |_, _| false,
+            &mut lines,
+            &mut placed,
+        );
+        (lines, placed)
+    }
+
+    /// Each placed link as its label (the text of its cells) and address.
+    fn links(lines: &[Line], placed: &[Placed]) -> Vec<(String, String)> {
+        placed
+            .iter()
+            .filter_map(|p| match p {
+                Placed::Link { line, cols, url } => {
+                    let text: String = line_text(&lines[*line])
+                        .chars()
+                        .skip(usize::from(cols.start))
+                        .take(usize::from(cols.end - cols.start))
+                        .collect();
+                    Some((text, url.clone()))
+                }
+                Placed::Image { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn links_are_drawn_as_their_label_and_link_to_their_address() {
+        let (lines, placed) = body(
+            "[Robin Vos](https://git.acme.example/robin) mentioned this in \
+             [commit c02dc8db](https://git.acme.example/shop/storefront/-/commit/c02dc8db) \
+             of [https://jira.acme.example/browse/SHOP-142](https://jira.acme.example/browse/SHOP-142)",
+            40,
+        );
+        let shown = text(&lines).join("\n");
+        assert!(
+            !shown.contains("(https"),
+            "no address after a label:\n{shown}"
+        );
+        // A label's pieces on the rows it wraps over, put together again.
+        let mut joined: Vec<(String, String)> = Vec::new();
+        for (label, url) in links(&lines, &placed) {
+            match joined.last_mut() {
+                Some((text, last)) if *last == url => text.push_str(&label),
+                _ => joined.push((label, url)),
+            }
+        }
+        assert_eq!(
+            joined,
+            [
+                (
+                    "Robin Vos".to_owned(),
+                    "https://git.acme.example/robin".to_owned()
+                ),
+                (
+                    "commit c02dc8db".to_owned(),
+                    "https://git.acme.example/shop/storefront/-/commit/c02dc8db".to_owned()
+                ),
+                (
+                    "https://jira.acme.example/browse/SHOP-142".to_owned(),
+                    "https://jira.acme.example/browse/SHOP-142".to_owned()
+                ),
+            ]
+        );
+        assert!(
+            lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .all(|span| span.style.underline_color.is_none()),
+            "the marks are gone before drawing"
+        );
+    }
+
+    #[test]
+    fn a_label_wrapped_over_two_rows_links_on_both() {
+        let (lines, placed) = body(
+            "Reviewed in [the invoice export merge request](https://a.example/1) today",
+            30,
+        );
+        let found = links(&lines, &placed);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|(_, url)| url == "https://a.example/1"));
+        assert_eq!(found[0].1, found[1].1);
+    }
+
+    #[test]
+    fn links_side_by_side_keep_their_own_address() {
+        let (lines, placed) = body("[one](https://a.example/1)[two](https://a.example/2)", 40);
+        assert_eq!(
+            links(&lines, &placed),
+            [
+                ("one".to_owned(), "https://a.example/1".to_owned()),
+                ("two".to_owned(), "https://a.example/2".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn quotes_have_a_bar_on_every_row() {
+        let (lines, _) = body(
+            "Said:\n\n> A failing job now adds its subscription to a separate set\n>\n>> nested",
+            36,
+        );
+        let quoted: Vec<String> = text(&lines).into_iter().skip(2).collect();
+        assert!(quoted.len() >= 4, "{quoted:?}");
+        assert!(
+            quoted.iter().all(|row| row.starts_with("  ▎")),
+            "every row, wrapped ones too, has the bar: {quoted:?}"
+        );
+        assert!(quoted.iter().all(|row| !row.contains('>')), "{quoted:?}");
+        assert!(
+            quoted.last().unwrap().starts_with("  ▎ ▎ nested"),
+            "{quoted:?}"
+        );
     }
 
     #[test]

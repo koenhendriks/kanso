@@ -240,6 +240,7 @@ fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
             value,
         ])
     };
+    let mut placed = Vec::new();
     let mut lines = vec![field(
         "When",
         Span::raw(format!(
@@ -321,7 +322,6 @@ fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
     if event.body.trim().is_empty() {
         lines.push(Line::styled("No description.", theme::muted()));
     } else {
-        let mut placed = Vec::new();
         // A feed's description is plain text, so it holds no images to fetch.
         thread::markdown_body(
             &event.body,
@@ -339,12 +339,15 @@ fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
     let rows = thread::wrapped_rows(&lines, inner.width);
     let scroll = scroll.min(rows.saturating_sub(inner.height));
     SCROLL.set(Some(scroll));
+    let above = thread::rows_above(&lines, &placed, inner.width);
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .scroll((scroll, 0)),
         inner,
     );
+    // The description's links, drawn as their labels.
+    thread::draw_images(frame, inner, &placed, &above, scroll);
 }
 
 fn subject(event: &CalendarEvent) -> String {
