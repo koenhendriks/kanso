@@ -487,6 +487,10 @@ pub struct UiConfig {
     /// With the tray icon up, `q` closes the terminal and leaves Kanso
     /// running behind the icon, whose menu quits it.
     pub quit_to_tray: bool,
+    /// An autostart entry starts Kanso at login (`autostart.rs`).
+    pub start_at_login: bool,
+    /// Started at login, it runs behind the tray icon without a window.
+    pub start_minimized: bool,
 }
 
 impl Default for UiConfig {
@@ -498,6 +502,8 @@ impl Default for UiConfig {
             other_claude_sessions: OthersConfig::default(),
             tray: true,
             quit_to_tray: true,
+            start_at_login: false,
+            start_minimized: true,
         }
     }
 }

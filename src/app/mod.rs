@@ -222,6 +222,9 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
         spawn_mail_tick(tx.clone(), config.sync.mail_interval_secs);
     }
     spawn_signal_handler(tx.clone())?;
+    if let Err(err) = crate::autostart::sync(config.ui.start_at_login) {
+        tracing::warn!(%err, "could not update the autostart entry");
+    }
     // Only the Kanso in its own session: one icon, for the one that a
     // terminal can be brought to.
     if config.ui.tray && crate::singleton::inside() {

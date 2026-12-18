@@ -175,6 +175,13 @@ tray = true
 # With the tray icon, q closes the terminal and leaves Kanso running behind
 # the icon (as Ctrl-z does); Quit Kanso in its menu, or the palette, quits
 quit_to_tray = true
+# Start Kanso when you log in (an autostart entry, ~/.config/autostart/
+# kanso.desktop), so it has synced and written the daily summary by the time
+# you open it
+start_at_login = false
+# Started at login, Kanso runs behind the tray icon without a window until
+# kanso or the icon shows it; false opens it in a terminal
+start_minimized = true
 
 [keys]
 # Give an action another key; its own keys then stop doing it. Keys are

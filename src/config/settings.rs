@@ -659,6 +659,24 @@ const LISTED: &[Field] = &[
         "With the tray icon, q closes the terminal and Kanso keeps running behind the icon; Quit Kanso in its menu quits",
         Restart,
     ),
+    field(
+        "Interface",
+        ("ui", "start_at_login"),
+        "Start at login",
+        Kind::Toggle,
+        "false",
+        "Kanso starts when you log in, so it has synced and written the day's summary by the time you open it",
+        Now,
+    ),
+    field(
+        "Interface",
+        ("ui", "start_minimized"),
+        "Start in the tray",
+        Kind::Toggle,
+        "true",
+        "Started at login, Kanso runs behind the tray icon without a window; kanso or the icon shows it. Off opens it in a terminal",
+        Now,
+    ),
 ];
 
 /// What the settings can change of one `[[repos]]` entry. Changes are

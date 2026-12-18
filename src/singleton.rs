@@ -140,6 +140,57 @@ pub fn set_mouse(on: bool) {
     }
 }
 
+/// Whether Kanso's session runs (and has not ended with an error).
+pub fn running() -> bool {
+    let exists = tmux()
+        .args(["has-session", "-t", SESSION])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    exists && !pane_dead()
+}
+
+/// Starts Kanso in its session without a terminal showing it: behind the
+/// tray icon, syncing, until `kanso` or the icon shows it.
+pub fn start_hidden(config_file: &Path) -> std::io::Result<()> {
+    if let Some(dir) = config_file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(config_file, CONFIG)?;
+    if pane_dead() {
+        let _ = tmux().args(["kill-session", "-t", SESSION]).status();
+    }
+    let status = tmux()
+        .arg("-f")
+        .arg(config_file)
+        // A size to draw at until a terminal attaches and gives its own.
+        .args([
+            "new-session",
+            "-d",
+            "-s",
+            SESSION,
+            "-x",
+            "200",
+            "-y",
+            "50",
+            "-e",
+        ])
+        .arg(format!("{OUTER_TMUX}="))
+        .arg("--")
+        .arg(program()?)
+        .env_remove("TMUX")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("tmux new-session: {status}")))
+    }
+}
+
 /// Ctrl-z: the terminal goes back to the shell, Kanso keeps running.
 pub fn detach() {
     let result = tmux()

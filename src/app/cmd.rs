@@ -2237,6 +2237,9 @@ impl Executor {
         doc.save()
             .map_err(|err| format!("could not write {}: {err}", self.config_path.display()))?;
         tracing::info!(changed = ?names, "settings saved");
+        if let Err(err) = crate::autostart::sync(config.ui.start_at_login) {
+            tracing::warn!(%err, "could not update the autostart entry");
+        }
         self.config = Arc::new(config);
         Ok(Saved {
             file: settings::read(&doc),

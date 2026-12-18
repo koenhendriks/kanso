@@ -24,6 +24,10 @@ pub struct Cli {
     #[arg(long)]
     pub take: bool,
 
+    /// Started at login by the autostart entry (`[ui] start_at_login`)
+    #[arg(long, hide = true)]
+    pub login: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }

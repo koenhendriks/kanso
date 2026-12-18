@@ -1,4 +1,5 @@
 mod app;
+mod autostart;
 mod claude;
 mod cli;
 mod clipboard;
@@ -101,6 +102,13 @@ async fn main() -> Result<()> {
         Some(Command::ServeLink { title, url }) => {
             clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))
         }
+        None if cli.login => {
+            paths
+                .create_dirs()
+                .wrap_err("creating cache/state directories")?;
+            let _log_guard = init_logging(&paths, cli.debug)?;
+            login(&paths)
+        }
         None => {
             paths
                 .create_dirs()
@@ -132,6 +140,31 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// `kanso --login`, from the autostart entry: Kanso started behind its tray
+/// icon without a window (`[ui] start_minimized`), else in a terminal.
+fn login(paths: &Paths) -> Result<()> {
+    if singleton::running() {
+        tracing::info!("started at login, but Kanso runs already");
+        return Ok(());
+    }
+    let minimized = match config::load(&paths.config) {
+        Ok(config) => config.ui.start_minimized,
+        Err(err) => {
+            tracing::warn!(%err, "config not read at login; opening Kanso in a terminal");
+            false
+        }
+    };
+    if minimized {
+        singleton::start_hidden(&paths.cache_dir.join("tmux-ui.conf"))
+            .wrap_err("starting Kanso in its tmux session")?;
+        tracing::info!("started at login, in the tray");
+    } else {
+        tracing::info!("started at login, in a terminal");
+        singleton::show();
+    }
+    Ok(())
 }
 
 /// Stores the published calendar feed URL in the keyring, after checking it
