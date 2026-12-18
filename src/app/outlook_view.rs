@@ -331,7 +331,7 @@ fn refetch(state: &mut State) -> Vec<Cmd> {
 }
 
 /// The event `id` in any week kept.
-fn find<'a>(state: &'a State, id: &str) -> Option<&'a CalendarEvent> {
+pub fn find<'a>(state: &'a State, id: &str) -> Option<&'a CalendarEvent> {
     state
         .outlook
         .on()?
@@ -366,15 +366,25 @@ pub fn rsvp_choices(event: &CalendarEvent) -> Vec<(Rsvp, bool)> {
     list
 }
 
+/// Why `event` cannot be answered, if it cannot.
+pub fn unanswerable(event: &CalendarEvent) -> Option<&'static str> {
+    if event.meeting.item.is_none() {
+        Some("Answering needs the calendar over Exchange: kanso mail login")
+    } else if event.meeting.response == Response::Organizer {
+        Some("You organize this meeting")
+    } else if !event.meeting.answerable() {
+        Some("This is not an invitation")
+    } else if event.cancelled {
+        Some("This meeting is cancelled")
+    } else {
+        None
+    }
+}
+
 fn open_rsvp(state: &mut State) -> Vec<Cmd> {
     let message = match selected(state) {
         None => "No meeting selected",
-        Some(e) if e.meeting.item.is_none() => {
-            "Answering needs the calendar over Exchange: kanso mail login"
-        }
-        Some(e) if e.meeting.response == Response::Organizer => "You organize this meeting",
-        Some(e) if !e.meeting.answerable() => "This is not an invitation",
-        Some(e) if e.cancelled => "This meeting is cancelled",
+        Some(e) if let Some(why) = unanswerable(e) => why,
         Some(e) => {
             let id = e.id.clone();
             state.modal = Some(Modal::Rsvp(Box::new(RsvpMenu {
@@ -464,7 +474,23 @@ fn answer(state: &mut State, chosen: Option<(Rsvp, bool)>) -> Vec<Cmd> {
     let Some((rsvp, series)) = chosen else {
         return vec![];
     };
-    let Some((item, before, subject)) = find(state, &menu.id).and_then(|e| {
+    respond(
+        state,
+        menu.id,
+        rsvp,
+        series,
+        menu.note.0.value().trim().to_owned(),
+    )
+}
+
+/// Answers the meeting `id` as `rsvp` (for its whole series with `series`),
+/// with `note` for the organizer when not empty.
+pub fn respond(state: &mut State, id: String, rsvp: Rsvp, series: bool, note: String) -> Vec<Cmd> {
+    if let Some(why) = find(state, &id).and_then(unanswerable) {
+        state.notice = Some(Notice::info(why));
+        return vec![];
+    }
+    let Some((item, before, subject)) = find(state, &id).and_then(|e| {
         Some((
             e.meeting.item.clone()?,
             e.meeting.response,
@@ -473,20 +499,57 @@ fn answer(state: &mut State, chosen: Option<(Rsvp, bool)>) -> Vec<Cmd> {
     }) else {
         return vec![];
     };
-    set_response(state, &menu.id, rsvp.response());
+    set_response(state, &id, rsvp.response());
     state.notice = Some(Notice::info(format!(
         "{} {subject}{}…",
         rsvp.doing(),
         if series { ", the whole series" } else { "" }
     )));
     vec![Cmd::OutlookRespond {
-        id: menu.id,
+        id,
         item,
         rsvp,
-        note: menu.note.0.value().trim().to_owned(),
+        note,
         series,
         before,
     }]
+}
+
+/// Shows the meeting `id` in the Calendar, at its week, and does `what`.
+pub fn from_palette(state: &mut State, id: &str, what: super::palette::Do) -> Vec<Cmd> {
+    use super::palette::Do;
+    let Some(event) = find(state, id) else {
+        tracing::debug!(id, "the palette asked for a meeting no longer kept");
+        state.notice = Some(Notice::info("That meeting is no longer in the calendar"));
+        return vec![];
+    };
+    let week = crate::outlook::Window::week_of(event.day()).start;
+    let (url, join) = (event.web_url(), event.online_join_url.clone());
+    state.view = View::Outlook;
+    let mut cmds = match state.outlook.on() {
+        Some(on) if on.week_start != week => set_week(state, week),
+        _ => shown(state),
+    };
+    if !shown_events(state).iter().any(|e| e.id == id) {
+        state.outlook_view.filter = super::state::ListFilter::Off;
+    }
+    state.outlook_view.selected = Some(id.to_owned());
+    cmds.extend(match what {
+        Do::Open => {
+            state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+            vec![]
+        }
+        Do::Answer(rsvp, series) => respond(state, id.to_owned(), rsvp, series, String::new()),
+        Do::AnswerMenu => open_rsvp(state),
+        Do::Join => join.map(Cmd::JoinMeeting).into_iter().collect(),
+        Do::Browser => vec![Cmd::OpenUrl(url)],
+        Do::CopyLink => vec![Cmd::Copy {
+            text: url,
+            what: "the link to the meeting".to_owned(),
+        }],
+        _ => vec![],
+    });
+    cmds
 }
 
 /// This week's events, whatever week the view shows.

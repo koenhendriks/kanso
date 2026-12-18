@@ -19,6 +19,7 @@ use crate::claude::Intent;
 use crate::config::settings::FIELDS;
 use crate::domain::ignored::Target as Ignorable;
 use crate::domain::mr::MrRole;
+use crate::domain::outlook::Rsvp;
 use crate::domain::{IssueKey, MergeRequest, MrId, MrState};
 
 /// Results listed at most.
@@ -80,6 +81,10 @@ pub enum Target {
     },
     /// A mail conversation, by its id.
     Mail {
+        id: String,
+    },
+    /// A calendar event, by its id.
+    Meeting {
         id: String,
     },
 }
@@ -236,6 +241,7 @@ pub enum Kind {
     Slack,
     Sentry,
     Mail,
+    Meeting,
     Setting,
     Ignored,
 }
@@ -255,6 +261,7 @@ impl Kind {
             Self::Slack => "Slack",
             Self::Sentry => "Sentry issues",
             Self::Mail => "Mail",
+            Self::Meeting => "Meetings",
             Self::Setting => "Settings",
             Self::Ignored => "Ignored",
         }
@@ -379,6 +386,12 @@ pub enum Do {
     Archive,
     ToggleRead,
     ToggleFlag,
+    /// Answer a meeting, for its whole series with `true`.
+    Answer(Rsvp, bool),
+    /// The answer menu, where a note to the organizer can go along.
+    AnswerMenu,
+    /// Join the online meeting.
+    Join,
 }
 
 /// Narrows the search to some kinds: `>` commands, `#` tickets, `!` merge
@@ -792,6 +805,7 @@ fn candidates(state: &State) -> Vec<Entry> {
     all.extend(slack_entries(state));
     all.extend(sentry_entries(state));
     all.extend(mail_entries(state));
+    all.extend(meeting_entries(state));
     for other in &state.other_sessions {
         all.push(Entry {
             kind: Kind::Session,
@@ -1031,6 +1045,39 @@ fn mail_entries(state: &State) -> Vec<Entry> {
         .collect()
 }
 
+/// The meetings of every week the Calendar keeps, soonest first.
+fn meeting_entries(state: &State) -> Vec<Entry> {
+    let Some(on) = state.outlook.on() else {
+        return vec![];
+    };
+    let mut events: Vec<&crate::domain::outlook::CalendarEvent> = on
+        .weeks
+        .values()
+        .filter_map(|week| match week {
+            super::state::Loadable::Ready(week) => Some(week.events.iter()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    events.sort_by_key(|e| e.start.timestamp());
+    events.dedup_by(|a, b| a.id == b.id);
+    events
+        .into_iter()
+        .map(|e| {
+            let mut detail = vec![e.time_range()];
+            detail.extend(e.location.clone().filter(|l| !l.is_empty()));
+            detail.extend(e.meeting.organizer.as_ref().map(|o| o.label().to_owned()));
+            Entry {
+                kind: Kind::Meeting,
+                target: Target::Meeting { id: e.id.clone() },
+                title: e.start.strftime("%a %-d %b").to_string(),
+                text: e.subject.clone(),
+                detail: detail.join(" · "),
+            }
+        })
+        .collect()
+}
+
 fn sentry_entries(state: &State) -> Vec<Entry> {
     let Some(on) = state.sentry.on() else {
         return vec![];
@@ -1090,6 +1137,37 @@ fn slack_entries(state: &State) -> Vec<Entry> {
         .collect()
 }
 
+fn meeting_actions(state: &State, id: &str) -> Vec<(Do, &'static str, &'static str)> {
+    let mut list = vec![(Do::Open, "Open in the Calendar", "⏎")];
+    let Some(event) = super::outlook_view::find(state, id) else {
+        return list;
+    };
+    if super::outlook_view::unanswerable(event).is_none() {
+        for (rsvp, series) in super::outlook_view::rsvp_choices(event) {
+            // What it is answered already is no choice, for this one.
+            if !series && rsvp.response() == event.meeting.response {
+                continue;
+            }
+            let (label, key) = match (rsvp, series) {
+                (Rsvp::Accept, false) => ("Accept", "a"),
+                (Rsvp::Tentative, false) => ("Answer tentative", "t"),
+                (Rsvp::Decline, false) => ("Decline", "d"),
+                (Rsvp::Accept, true) => ("Accept the whole series", "A"),
+                (Rsvp::Tentative, true) => ("Answer tentative to the whole series", "T"),
+                (Rsvp::Decline, true) => ("Decline the whole series", "D"),
+            };
+            list.push((Do::Answer(rsvp, series), label, key));
+        }
+        list.push((Do::AnswerMenu, "Answer, with a note…", "x"));
+    }
+    if event.online_join_url.is_some() {
+        list.push((Do::Join, "Join the online meeting", "J"));
+    }
+    list.push((Do::Browser, "Open in Outlook", "o"));
+    list.push((Do::CopyLink, "Copy link", "y"));
+    list
+}
+
 fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
     match target {
         Target::Slack { .. } => vec![
@@ -1098,6 +1176,7 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
             (Do::Browser, "Open in the Slack app", "o"),
         ],
         Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
+        Target::Meeting { id } => meeting_actions(state, id),
         Target::Mail { .. } => vec![
             (Do::Open, "Open in the Mail view", "⏎"),
             (Do::Claude, "Start Claude", "c"),
@@ -1536,8 +1615,12 @@ fn in_view(state: &State) -> Vec<Target> {
                 }),
             );
         }
-        // The calendar is read-only and holds nothing the palette acts on.
-        Focus::Outlook(_) | Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
+        Focus::Outlook(_) => {
+            targets.extend(
+                super::outlook_view::selected(state).map(|e| Target::Meeting { id: e.id.clone() }),
+            );
+        }
+        Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
     }
     // The merge request and the ticket of what is selected, in every view.
     let mr = state.mr_in_view().map(|mr| mr.id.clone());
@@ -1625,6 +1708,7 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
         | Target::Repo { .. }
         | Target::Create { .. }
         | Target::Mail { .. }
+        | Target::Meeting { .. }
         | Target::Slack { .. } => None,
     }
 }
@@ -1685,6 +1769,7 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
         | Target::Repo { .. }
         | Target::Create { .. }
         | Target::Mail { .. }
+        | Target::Meeting { .. }
         | Target::Slack { .. } => None,
     }
 }
@@ -1828,6 +1913,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         Target::Slack { id } => super::slack_view::from_palette(state, id, what),
         Target::Sentry { short_id } => super::sentry_view::from_palette(state, short_id, what),
         Target::Mail { id } => super::mail_view::from_palette(state, id, what),
+        Target::Meeting { id } => super::outlook_view::from_palette(state, id, what),
         // Opens its form above, without closing the palette.
         Target::Create { .. } => vec![],
     });
@@ -2254,6 +2340,68 @@ mod tests {
             unique.dedup();
             assert_eq!(keys.len(), unique.len(), "{target:?}: {keys:?}");
         }
+    }
+
+    #[test]
+    fn a_meeting_in_view_tabs_into_answering_joining_and_opening_it() {
+        use crate::domain::outlook::{Response, Rsvp};
+
+        let mut state = state();
+        state.outlook = crate::demo::outlook_for_tests(jiff::Timestamp::now());
+        state.view = View::Outlook;
+        state.outlook_view.selected = Some("e5".into());
+        ctrl(&mut state, 'k');
+        let Some(Modal::Palette(palette)) = &state.modal else {
+            panic!("no palette");
+        };
+        let first = &results(&state, palette.query.0.value())[0];
+        assert_eq!(first.kind, Kind::InView);
+        assert_eq!(first.target, Target::Meeting { id: "e5".into() });
+        assert_eq!(first.text, "Design review: search filters");
+
+        let keys = |state: &State, id: &str| -> Vec<&'static str> {
+            actions(state, &Target::Meeting { id: id.into() })
+                .into_iter()
+                .map(|(_, _, key)| key)
+                .collect()
+        };
+        assert!(keys(&state, "e5").starts_with(&["⏎", "a", "t", "d", "x"]));
+        // Your own meeting has nothing to answer.
+        assert!(!keys(&state, "e1").contains(&"a"));
+        for id in ["e1", "e5"] {
+            let mut unique = keys(&state, id);
+            unique.sort_unstable();
+            unique.dedup();
+            assert_eq!(unique.len(), keys(&state, id).len(), "{id}");
+        }
+
+        // Tab, then `d`: declined at once, from the palette.
+        press(&mut state, KeyCode::Tab);
+        let cmds = press(&mut state, KeyCode::Char('d'));
+        assert!(
+            cmds.iter().any(|cmd| matches!(
+                cmd,
+                Cmd::OutlookRespond { id, rsvp: Rsvp::Decline, series: false, .. } if id == "e5"
+            )),
+            "{cmds:?}"
+        );
+        assert_eq!(state.modal, None);
+        let response = super::super::outlook_view::find(&state, "e5").map(|e| e.meeting.response);
+        assert_eq!(response, Some(Response::Declined));
+        // Declined is no longer offered.
+        assert!(!keys(&state, "e5").contains(&"d"));
+
+        // Found by its subject from anywhere, and opened in the Calendar.
+        state.view = View::Board;
+        ctrl(&mut state, 'k');
+        type_text(&mut state, "design review");
+        press(&mut state, KeyCode::Enter);
+        assert_eq!(state.view, View::Outlook);
+        assert_eq!(state.outlook_view.selected.as_deref(), Some("e5"));
+        assert!(matches!(
+            state.outlook_view.pane,
+            crate::app::state::OutlookPane::Event { .. }
+        ));
     }
 
     #[test]
