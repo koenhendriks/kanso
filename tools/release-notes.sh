@@ -1,5 +1,6 @@
 #!/bin/sh
-# Prints release notes for <tag>: the commits since the previous vX.Y.Z tag, install instructions and a compare link.
+# Prints release notes for <tag>: docs/releases/<tag>.md when written, else the commits since the previous
+# vX.Y.Z tag; then install instructions and a compare link.
 # Used by .github/workflows/release.yml; needs the full history (fetch depth 0).
 # Usage: tools/release-notes.sh <tag> <compare URL prefix, e.g. https://github.com/owner/repo/compare>
 set -eu
@@ -8,9 +9,13 @@ previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$tag^
 range=${previous:+$previous..}$tag
 version=${tag#v}
 
-echo "## Changes"
-echo
-git log --no-merges --invert-grep --grep='^Release [0-9]' --pretty='- %s (%h)' "$range"
+if [ -f "docs/releases/$tag.md" ]; then
+	cat "docs/releases/$tag.md"
+else
+	echo "## Changes"
+	echo
+	git log --no-merges --invert-grep --grep='^Release [0-9]' --pretty='- %s (%h)' "$range"
+fi
 echo
 echo "## Install"
 echo

@@ -375,9 +375,11 @@ Kanso writes a log to the file `kanso log` prints (`~/.local/state/kanso/kanso.l
 
 ## Releasing
 
-`tools/release.sh 0.2.0` releases from a clean `main`: it sets the version in `Cargo.toml` and `Cargo.lock`, writes `CHANGELOG.md` (every release's commits, from `tools/changelog.sh`), commits that as "Release 0.2.0", tags `v0.2.0` and pushes both.
+Write the release's notes first, for people rather than as a list of commits, in `docs/releases/v0.2.0.md` (`##` headings; see the earlier ones) and commit them. Without that file the notes fall back to the commits since the previous tag.
 
-`release.yml` checks that the tag matches `Cargo.toml`, runs CI and builds the x86_64 Linux binary. It then builds both AUR packages as an AUR user would: `kanso-tui-bin` from that binary, and `kanso-tui-git` from the tagged commit with the tests in `check()`. It publishes a GitHub release with the binary, its SHA-256 checksum and notes listing the commits since the previous tag (`tools/release-notes.sh`), with `CHANGELOG.md` attached. Last, it pushes both PKGBUILDs from `packaging/aur` (version and checksum pinned by `tools/aur.sh`) and their `.SRCINFO` to the AUR, using the `AUR_SSH_PRIVATE_KEY` repository secret.
+`tools/release.sh 0.2.0` releases from a clean `main`: it sets the version in `Cargo.toml` and `Cargo.lock`, writes `CHANGELOG.md` (every release's notes, from `tools/changelog.sh`), commits that as "Release 0.2.0", tags `v0.2.0` and pushes both.
+
+`release.yml` checks that the tag matches `Cargo.toml`, runs CI and builds the x86_64 Linux binary. It then builds both AUR packages as an AUR user would: `kanso-tui-bin` from that binary, and `kanso-tui-git` from the tagged commit with the tests in `check()`. It publishes a GitHub release with the binary, its SHA-256 checksum and the release's notes (`tools/release-notes.sh`), with `CHANGELOG.md` attached. Last, it pushes both PKGBUILDs from `packaging/aur` (version and checksum pinned by `tools/aur.sh`) and their `.SRCINFO` to the AUR, using the `AUR_SSH_PRIVATE_KEY` repository secret.
 
 ## License
 
