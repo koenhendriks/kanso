@@ -52,6 +52,11 @@ pub enum Command {
     /// mail (`--json` for scripts and Claude)
     #[command(subcommand)]
     Mail(MailCommand),
+    /// Go back to where you were in the running Kanso, as alt-left does
+    /// (for a mouse's back button)
+    Back,
+    /// Go forward again in the running Kanso, as alt-right does
+    Forward,
     /// Holds a link on the clipboard, as rich text, until something else is
     /// copied; Kanso starts it when it copies a link
     #[command(hide = true)]

@@ -96,6 +96,8 @@ async fn main() -> Result<()> {
             init_stderr_logging(cli.debug);
             mail::cli::run(&paths, command).await
         }
+        Some(Command::Back) => singleton::navigate(-1),
+        Some(Command::Forward) => singleton::navigate(1),
         Some(Command::ServeLink { title, url }) => {
             clipboard::serve_link(&title, &url).map_err(|err| color_eyre::eyre::eyre!(err))
         }

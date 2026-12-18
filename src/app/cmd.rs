@@ -1668,7 +1668,7 @@ impl Executor {
                     tracing::debug!("Outlook fetch without a feed");
                     let _ = tx.send(Msg::Outlook(OutlookEvent::Failed {
                         week_start,
-                        error: "Outlook is not set up".into(),
+                        error: "The calendar is not set up".into(),
                     }));
                     return;
                 };
@@ -1726,7 +1726,7 @@ impl Executor {
                         id,
                         rsvp,
                         before,
-                        result: Err("Outlook is not set up".into()),
+                        result: Err("The calendar is not set up".into()),
                     }));
                     return;
                 };

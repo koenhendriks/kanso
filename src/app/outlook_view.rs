@@ -163,7 +163,7 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     if state.outlook.on().is_none() {
         state.notice = Some(Notice::info(match &state.outlook {
             Outlook::Broken(error) => error.clone(),
-            _ => "Outlook is not set up: kanso outlook login".to_owned(),
+            _ => "The calendar is not set up: kanso mail login".to_owned(),
         }));
         return vec![];
     }
@@ -509,7 +509,7 @@ pub fn join_upcoming(state: &mut State) -> Vec<Cmd> {
     let message = match found {
         Some(Some(url)) => return vec![Cmd::JoinMeeting(url)],
         Some(None) => "That meeting is not online",
-        None if state.outlook.on().is_none() => "Outlook is not set up: kanso outlook login",
+        None if state.outlook.on().is_none() => "The calendar is not set up: kanso mail login",
         None => "No meeting left today",
     };
     state.notice = Some(Notice::info(message));

@@ -2,7 +2,7 @@
 source: src/ui/mod.rs
 expression: "draw(at(5, 11, 17))"
 ---
-" Outlook  3 June - 9 June  updated 07:33                              "
+" Calendar  3 June - 9 June  updated 07:33                             "
 "                                                                      "
 " Monday 3 June                                                        "
 "    10:00 - 11:00  Sprint planning  (online)                          "

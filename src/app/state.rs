@@ -842,6 +842,9 @@ impl Notice {
     }
 }
 
+/// Settings' Alt+number, whatever else is turned off.
+const SETTINGS_NUMBER: usize = 9;
+
 /// A top-level screen, picked with Alt+number from the tabs in the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -896,7 +899,7 @@ impl View {
             Self::Claude => "Claude",
             Self::Slack => "Slack",
             Self::Settings => "Settings",
-            Self::Outlook => "Outlook",
+            Self::Outlook => "Calendar",
             Self::Sentry => "Sentry",
             Self::Mail => "Mail",
         }
@@ -2413,6 +2416,8 @@ pub struct State {
     pub quit: bool,
     /// With `quit`: start again once quit.
     pub restart: bool,
+    /// Where keys took you, for going back and forward.
+    pub history: super::history::History,
     /// `quit` only closes the terminal, leaving Kanso behind its tray icon;
     /// a quit asked from the tray, a signal or the palette clears it.
     pub quit_to_tray: bool,
@@ -2438,12 +2443,27 @@ impl State {
         View::ALL.into_iter().filter(|v| self.shows(*v)).collect()
     }
 
+    /// Its Alt+number: the tabs shown counted from 1, except Settings,
+    /// which is always 9.
     pub fn view_number(&self, view: View) -> Option<usize> {
-        self.views().iter().position(|v| *v == view).map(|i| i + 1)
+        if view == View::Settings {
+            return Some(SETTINGS_NUMBER);
+        }
+        self.views()
+            .iter()
+            .filter(|v| **v != View::Settings)
+            .position(|v| *v == view)
+            .map(|i| i + 1)
     }
 
     pub fn view_at(&self, number: usize) -> Option<View> {
-        self.views().get(number.checked_sub(1)?).copied()
+        if number == SETTINGS_NUMBER {
+            return Some(View::Settings);
+        }
+        self.views()
+            .into_iter()
+            .filter(|v| *v != View::Settings)
+            .nth(number.checked_sub(1)?)
     }
 
     /// The tab `by` places from the current one, wrapping around (`[`
@@ -2514,6 +2534,7 @@ impl State {
             quit: false,
             restart: false,
             quit_to_tray: false,
+            history: super::history::History::default(),
         }
     }
 

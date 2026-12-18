@@ -75,8 +75,8 @@ fn tabs(state: &State, compact: bool) -> Line<'static> {
         ),
         Span::raw(" "),
     ];
-    for (i, view) in state.views().into_iter().enumerate() {
-        let number = i + 1;
+    for view in state.views() {
+        let number = state.view_number(view).unwrap_or_default();
         let active = view == state.view;
         let (number_style, title) = if active {
             (

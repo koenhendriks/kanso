@@ -94,7 +94,7 @@ The Unassigned and Backlog lanes fold away with `u` and `b`; Kanso remembers whi
 
 ## Dashboard
 
-Kanso opens on the Dashboard (Alt+1): what needs you now, in sections. With [Outlook](#outlook) set up, a line above them names today's meeting under way, or the next one and how soon it starts; `J` joins it.
+Kanso opens on the Dashboard (Alt+1): what needs you now, in sections. With the [Calendar](#calendar) set up, a line above them names today's meeting under way, or the next one and how soon it starts; `J` joins it.
 
 - **Claude is done**: a running Claude session finished its turn and waits for you. Kanso reads the end of the session's transcript (`~/.claude/projects/…`) every few seconds and checks Claude Code's own status, so a session still busy (a background agent it waits on, or a permission prompt) counts as working, not done.
 - **Claude is working**: a ticket of yours a Claude session is running on right now (started with `c` on the ticket), its turn not finished. It shows as "in progress" and needs nothing from you; when the turn ends it moves to Claude is done, and such a ticket is not listed again under Your tickets.
@@ -168,11 +168,11 @@ A conversation and a thread have a message box at the bottom. `j` past the newes
 
 A message that names a ticket (`SHOP-142`) or merge request (`storefront!476`, or its link) works like it in the rest of Kanso: `\` opens the ticket, `O` the merge request, `Y` copies the ticket's link, `f` sends it on. `y` copies the message's own link, `o` opens it in the Slack desktop app, at the message, `/` filters the list by name and `c` starts Claude on the conversation or thread (see [Claude Code sessions](#claude-code-sessions)).
 
-## Outlook
+## Calendar
 
-![The Outlook week as a grid](docs/images/outlook.png)
+![The calendar week as a grid](docs/images/outlook.png)
 
-Alt+6 shows your Microsoft 365 calendar, this week as Outlook on the web shows it: a column per day (Monday to Friday, and Saturday or Sunday when they have something), the hours down the side and each meeting a block over its time with its subject, time and place as far as it has room. Meetings that overlap share their day side by side, all-day events sit in a row over the hours, and the block's edge shows how it shows: the accent for busy, blue for tentative, gray for free or cancelled (struck through), magenta for out of office. The hours fit the screen from 8:00 to 18:00 (wider when a meeting falls outside them); a short terminal scrolls to the working day and to the selected meeting. In the current week a red line across today marks the present, with the time in the hour column. `h`/`l` step to the meeting on the previous or next day nearest in time, `j`/`k` through the meetings in time order.
+Alt+6 shows the Calendar, your Microsoft 365 (Outlook) calendar, this week as Outlook on the web shows it: a column per day (Monday to Friday, and Saturday or Sunday when they have something), the hours down the side and each meeting a block over its time with its subject, time and place as far as it has room. Meetings that overlap share their day side by side, all-day events sit in a row over the hours, and the block's edge shows how it shows: the accent for busy, blue for tentative, gray for free or cancelled (struck through), magenta for out of office. The hours fit the screen from 8:00 to 18:00 (wider when a meeting falls outside them); a short terminal scrolls to the working day and to the selected meeting. In the current week a red line across today marks the present, with the time in the hour column. `h`/`l` step to the meeting on the previous or next day nearest in time, `j`/`k` through the meetings in time order.
 
 `w` switches to the agenda and back, and Kanso remembers which you used: this week's meetings as a list grouped by day, with the time, the subject, the location, an `(online)` mark for a Teams meeting and a `[free]`, `[tentative]` or `[out of office]` tag where it is not a plain busy block. There a meeting under way gets a red box with the time in its border, and between meetings a red line with the time shows where now falls; `l` opens a meeting and `h` closes it.
 
@@ -198,8 +198,9 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 
 | Key | Action |
 |---|---|
-| `Alt+1` to `Alt+9` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Outlook / Sentry / Mail / Settings (shown as tabs in the title bar). Slack, Outlook, Sentry and Mail are there only while turned on (`enabled` in their section, On in the settings); the numbers follow the tabs shown, so the Alt+numbers in this README are those with everything on. Turning one off in the settings takes it away at once, with its keys (`E`, `f`/`F`, `J`) and palette entries; turning one on applies after a restart |
+| `Alt+1` to `Alt+9` | switch view: Dashboard / Board / Merge requests / Claude / Slack / Calendar / Sentry / Mail / Settings (shown as tabs in the title bar). Slack, Calendar (`[outlook]` in the config), Sentry and Mail are there only while turned on (`enabled` in their section, On in the settings); the numbers follow the tabs shown, so the Alt+numbers in this README are those with everything on. Settings is always Alt+9. Turning one off in the settings takes it away at once, with its keys (`E`, `f`/`F`, `J`) and palette entries; turning one on applies after a restart |
 | `[` / `]` | the previous / next view, wrapping around |
+| `Alt+←` / `Alt+→` | back to where you were, and forward again, as in a browser: each view, ticket, merge request panel, Claude session, Slack conversation, meeting, Sentry issue or mail thread you open is a step; moving through a list is not. Going somewhere new after going back drops what was ahead. Also in the palette, and as `kanso back` / `kanso forward` for a mouse's side buttons (see below); in a Claude session `Alt+←`/`Alt+→` go to Claude |
 | `h j k l` / arrows | move between columns and cards; `j`/`k` also stop on each lane's title, where `Enter` folds or unfolds the lane |
 | `g` / `G`, `Ctrl-d` / `Ctrl-u` | first / last card, half page |
 | `Enter` | action menu: open details, move to another status, Claude, worktree, open in Jira or the merge request (`Esc` closes, `Enter` twice opens the details; on wide terminals they open in a side panel next to the board) |
@@ -233,6 +234,21 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `?` | every key of the screen you are on |
 | `Ctrl-z` | leave Kanso running in the background; `kanso`, in any terminal, brings it back (with `--here`, it suspends like a shell job and `fg` brings it back) |
 | `q`, `Ctrl-c` | quit; with the tray icon, close the terminal and leave Kanso running behind it |
+
+A mouse's back and forward buttons cannot reach a terminal program, so let the desktop run `kanso back` and `kanso forward` (they tell the running Kanso, whatever has its keys) while the Kanso window, titled `kanso`, has focus. On Hyprland (Omarchy), in `~/.config/hypr/bindings.lua`:
+
+```lua
+local function kanso_focused()
+  local window = hl.get_active_window()
+  return window ~= nil and window.title == "kanso"
+end
+o.bind("mouse:275", "Kanso: back", function()
+  if kanso_focused() then hl.dispatch(hl.dsp.exec_cmd("kanso back")) end
+end, { non_consuming = true })
+o.bind("mouse:276", "Kanso: forward", function()
+  if kanso_focused() then hl.dispatch(hl.dsp.exec_cmd("kanso forward")) end
+end, { non_consuming = true })
+```
 
 Any of these can be moved to another key under `[keys]` in the config, for example `refresh = "f5"`; the status bar and `?` then show the new key. `config.example.toml` lists the action names.
 
@@ -340,7 +356,7 @@ Each notification plays a sound: Kanso's `default` unless you pick another. Kans
 
 ## Settings
 
-Alt+9 (the last tab) shows the settings: Jira, GitLab, Sentry, Mail, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, a sound from the list of sounds, a notification opens its own settings, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
+Alt+9 (always, the last tab) shows the settings: Jira, GitLab, Sentry, Mail, your repositories, worktrees, Claude, sync intervals, notifications and the interface, each with what it does and its default. `Enter` changes the selected one (a toggle flips, a choice moves to the next option, the board is picked from the boards Jira lists, a sound from the list of sounds, a notification opens its own settings, the rest is typed in place), `x` puts it back to its default and `t` signs in to Jira and GitLab with what you entered, before saving. `s` saves the changes together; comments and anything else in the config file stay as they were. Tokens are typed as `env:NAME`, `cmd:COMMAND`, `keyring:ENTRY` or the token itself, which goes to the system keyring (into the file only when there is no keyring) and is never shown. What Kanso sets up at start (the sites, tokens, board, sync intervals and colors) applies after a restart, the rest right away. `u` drops unsaved changes; `q` does not quit while there are any.
 
 Under Repositories, after GitLab, are the checkouts Claude works in (`[[repos]]` in the config), with the GitLab project each one checks out. `Enter` on a repository moves into its settings beside the list: its aliases (other names tickets use for it, such as `rf`), the Jira projects, components and labels whose tickets go to it, whether it is a default, its worktree strategy and the setup commands run in a new worktree. `Enter` types a list (comma-separated, the commands separated by `;`) or flips the others, `x` clears one and `Esc` goes back. While you type Jira projects, components or labels, what Jira has is listed below them, the ones on your board first, and narrowed down as you type: `↑`/`↓` pick one and `Tab` puts it in place of the word you are typing; `Enter` does the same for a word that is not one of them yet, and keeps the list once it is. Components come from the repository's Jira projects, or from the projects on your board when it has none. `Enter` on "Add a repository" types the path of another one (`Tab` completes it) and adds it once it is a git checkout not listed yet; `x` on a repository removes it from the config, after asking, and leaves the checkout itself alone. All of this is written right away, without `s`, and only the key changed is touched. Claude can start in a new repository at once; merge requests from its `origin` show after a restart.
 

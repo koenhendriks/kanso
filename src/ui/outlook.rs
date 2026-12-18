@@ -41,7 +41,7 @@ pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff:
             return note(
                 frame,
                 area,
-                "Outlook is not set up. Run kanso outlook login.",
+                "The calendar is not set up. Run kanso mail login, or kanso outlook login for a feed.",
                 theme::muted(),
             );
         }
@@ -49,7 +49,7 @@ pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff:
             return note(
                 frame,
                 area,
-                &format!("⚠ Outlook: {error}"),
+                &format!("⚠ Calendar: {error}"),
                 Style::new().fg(theme::error()),
             );
         }
@@ -69,7 +69,7 @@ pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff:
             return note(
                 frame,
                 body,
-                &format!("⚠ Outlook: {error}"),
+                &format!("⚠ Calendar: {error}"),
                 Style::new().fg(theme::error()),
             );
         }
@@ -132,7 +132,7 @@ fn header_line(state: &State, on: &OutlookOn) -> Line<'static> {
         month_name(week_end.month()),
     );
     let mut spans = vec![
-        Span::styled("Outlook  ", theme::bold().fg(theme::accent())),
+        Span::styled("Calendar  ", theme::bold().fg(theme::accent())),
         Span::styled(range, theme::bold()),
     ];
     if outlook_view::this_week() == week_start {
@@ -527,7 +527,7 @@ fn month_name(month: i8) -> &'static str {
 
 fn note(frame: &mut Frame, area: Rect, text: &str, style: Style) {
     let lines = vec![
-        Line::styled("Outlook", theme::bold().fg(theme::accent())),
+        Line::styled("Calendar", theme::bold().fg(theme::accent())),
         Line::default(),
         Line::styled(text.to_owned(), style),
     ];

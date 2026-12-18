@@ -7,6 +7,7 @@ use super::claude_view;
 use super::cmd::Cmd;
 use super::create;
 use super::dashboard;
+use super::history;
 use super::ignore;
 use super::keymap::{self, Action};
 use super::launch;
@@ -52,7 +53,16 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     );
     // What can open a thread, or bring its details.
     let may_open_thread = matches!(msg, Msg::Key(_) | Msg::MrDetail { .. });
+    // Only what you do takes you somewhere; a sync that changes the lists
+    // under you is not a place to go back to.
+    let navigates = matches!(msg, Msg::Key(_) | Msg::Mouse(_));
+    if navigates && !state.history.started() {
+        state.history.visit(history::Place::of(state));
+    }
     let mut cmds = handle(state, msg);
+    if navigates {
+        state.history.visit(history::Place::of(state));
+    }
     if changes_dashboard {
         cmds.extend(dashboard::notify(state));
     }
@@ -307,6 +317,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
                 state.dirty = true;
             }
             vec![]
+        }
+        Msg::Navigate(by) => {
+            state.dirty = true;
+            state.modal = None;
+            history::go(state, by)
         }
         Msg::Quit => {
             state.quit = true;
@@ -717,6 +732,11 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             state.view = view;
         }
         return shown(state);
+    }
+    match action {
+        Action::GoBack => return history::go(state, -1),
+        Action::GoForward => return history::go(state, 1),
+        _ => {}
     }
     if action == Action::Quit && settings::stop_quit(state) {
         return vec![];
@@ -1729,7 +1749,8 @@ fn mr_list(state: &mut State, action: Action) -> Vec<Cmd> {
 /// Opens the merge request's ticket in the detail. One the board does not
 /// show is fetched from Jira now, the first time it is asked for.
 /// What a view needs once it comes into view.
-fn shown(state: &mut State) -> Vec<Cmd> {
+/// What a view needs fetched as it comes into view.
+pub(super) fn shown(state: &mut State) -> Vec<Cmd> {
     match state.view {
         View::MergeRequests => {
             let mut cmds = fetch_selected_mr_detail(state);
@@ -2251,6 +2272,60 @@ mod tests {
         update(&mut state, key('m'));
         assert_eq!(state.scope, Scope::All);
         assert_eq!(state.visible_issue_count(), 2);
+    }
+
+    #[test]
+    fn alt_arrows_go_back_and_forward_through_where_keys_took_you() {
+        use super::super::history::Place;
+
+        let back = || Msg::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        let forward = || Msg::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT));
+        let mut state = board_state();
+        let selected = selected(&state).map(str::to_owned);
+        update(&mut state, key('j'));
+        update(&mut state, key('k'));
+        // The menu's first item opens the ticket.
+        update(&mut state, press(KeyCode::Enter));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.mode(), Mode::Detail);
+        update(&mut state, alt('3'));
+        update(&mut state, alt('9'));
+        assert_eq!(state.view, View::Settings);
+
+        update(&mut state, back());
+        assert_eq!(state.view, View::MergeRequests);
+        update(&mut state, back());
+        assert_eq!(
+            Place::of(&state),
+            Place::Ticket(crate::domain::IssueKey(selected.clone().unwrap())),
+            "the cursor moving on the board was no place"
+        );
+        update(&mut state, back());
+        assert_eq!(Place::of(&state), Place::View(View::Board));
+        update(&mut state, back());
+        assert_eq!(
+            Place::of(&state),
+            Place::View(View::Board),
+            "nothing before"
+        );
+
+        update(&mut state, forward());
+        assert_eq!(state.mode(), Mode::Detail);
+        update(&mut state, forward());
+        assert_eq!(state.view, View::MergeRequests);
+
+        // Going somewhere new drops what was ahead.
+        update(&mut state, alt('1'));
+        update(&mut state, forward());
+        assert_eq!(state.view, View::Dashboard);
+        update(&mut state, back());
+        assert_eq!(state.view, View::MergeRequests);
+
+        // `kanso forward`, from a mouse button: whatever has the keys.
+        state.modal = Some(crate::app::state::Modal::Help);
+        update(&mut state, Msg::Navigate(1));
+        assert_eq!(state.view, View::Dashboard);
+        assert!(state.modal.is_none());
     }
 
     #[test]
@@ -3116,17 +3191,20 @@ mod tests {
                 View::Settings
             ]
         );
+        update(&mut state, alt('4'));
+        assert_eq!(state.view, View::Claude, "alt+4 is the fourth tab shown");
         update(&mut state, alt('5'));
-        assert_eq!(state.view, View::Settings, "alt+5 is the fifth tab shown");
+        assert_eq!(state.view, View::Claude, "no fifth tab");
+        update(&mut state, alt('9'));
+        assert_eq!(state.view, View::Settings, "alt+9 is always the settings");
         update(&mut state, key(']'));
         assert_eq!(state.view, View::Dashboard, "] wraps past what is off");
-        update(&mut state, alt('8'));
-        assert_eq!(state.view, View::Dashboard, "no eighth tab");
 
         // Set up but failing still shows, so its error can be read.
         state.sentry = crate::app::state::Sentry::Broken("no sentry CLI".into());
         assert_eq!(state.view_number(View::Sentry), Some(5));
-        assert_eq!(state.view_at(6), Some(View::Settings));
+        assert_eq!(state.view_at(6), None);
+        assert_eq!(state.view_number(View::Settings), Some(9));
         assert_eq!(state.view_at(0), None);
     }
 

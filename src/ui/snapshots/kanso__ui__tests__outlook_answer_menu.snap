@@ -2,9 +2,9 @@
 source: src/ui/mod.rs
 expression: "render(&state, 120, 30)"
 ---
-" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Outlook   6 Settings                                Me "
+" kanso   1 Dashboard   2 Board   3 Merge requests   4 Claude   5 Calendar   9 Settings                               Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
-" Outlook  3 June - 9 June  updated 07:33                                                                                "
+" Calendar  3 June - 9 June  updated 07:33                                                                               "
 "                                                                                                                        "
 " Monday 3 June                                        ╭ Sprint planning ───────────────────────────────────────────────╮"
 "  ▸ 10:00 - 11:00  Sprint planning  (online)  [not an │ When      Monday 3 June, 10:00 - 11:00                         │"

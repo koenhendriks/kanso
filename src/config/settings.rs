@@ -306,16 +306,16 @@ const LISTED: &[Field] = &[
         Restart,
     ),
     field(
-        "Outlook",
+        "Calendar",
         ("outlook", "enabled"),
         "On",
         Kind::Toggle,
         "false",
-        "The Outlook view: your calendar and meeting reminders; kanso mail login turns it on",
+        "The Calendar view: your Outlook calendar and meeting reminders; kanso mail login turns it on",
         Restart,
     ),
     field(
-        "Outlook",
+        "Calendar",
         ("outlook", "source"),
         "Calendar from",
         Kind::Choice(&["auto", "ews", "feed"]),
@@ -324,7 +324,7 @@ const LISTED: &[Field] = &[
         Restart,
     ),
     field(
-        "Outlook",
+        "Calendar",
         ("outlook", "remind_minutes"),
         "Remind",
         Kind::Number,

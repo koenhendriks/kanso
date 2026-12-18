@@ -486,6 +486,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 pub const EVERYWHERE: &[Key] = &[
     ("alt+number", "the view with that number in the tabs"),
     ("[/]", "previous / next view"),
+    ("alt-left/right", "back / forward to where you were"),
     ("g/G", "first / last"),
     ("ctrl-d/u", "half a page down / up"),
     ("ctrl-k", "search everything, act on it"),

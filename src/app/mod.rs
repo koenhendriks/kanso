@@ -5,6 +5,7 @@ pub mod cmd;
 mod comment;
 pub(crate) mod create;
 pub mod dashboard;
+pub mod history;
 mod ignore;
 pub mod keymap;
 mod launch;
@@ -584,6 +585,9 @@ fn spawn_signal_handler(tx: UnboundedSender<Msg>) -> Result<()> {
     // and must not kill Kanso then. Listening replaces the default "terminate"
     // disposition; child processes still get the default after exec.
     let mut int = signal(SignalKind::interrupt())?;
+    // `kanso back` and `kanso forward`, for a mouse's side buttons.
+    let mut usr1 = signal(SignalKind::user_defined1())?;
+    let mut usr2 = signal(SignalKind::user_defined2())?;
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -599,6 +603,12 @@ fn spawn_signal_handler(tx: UnboundedSender<Msg>) -> Result<()> {
                     break;
                 }
                 _ = int.recv() => continue,
+                _ = usr1.recv() => {
+                    let _ = tx.send(Msg::Navigate(-1));
+                }
+                _ = usr2.recv() => {
+                    let _ = tx.send(Msg::Navigate(1));
+                }
             }
         }
         let _ = tx.send(Msg::Quit);

@@ -71,6 +71,10 @@ pub enum Action {
     /// `[` / `]`: the view left or right of this one.
     PreviousView,
     NextView,
+    /// `alt-left` / `alt-right`: back and forward through where you have
+    /// been (`app::history`).
+    GoBack,
+    GoForward,
     /// `M`: write a comment on the ticket in view.
     Comment,
     /// In an open review thread: write a reply (`r`) or resolve it (`x`).
@@ -167,6 +171,8 @@ impl Action {
         ("suspend", Action::Suspend),
         ("group_by_project", Action::GroupByProject),
         ("previous_view", Action::PreviousView),
+        ("go_back", Action::GoBack),
+        ("go_forward", Action::GoForward),
         ("comment", Action::Comment),
         ("reply", Action::Reply),
         ("resolve", Action::Resolve),
@@ -405,6 +411,13 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         && let Some(number) = c.to_digit(10).filter(|n| *n > 0)
     {
         return Some(SwitchView(number as usize));
+    }
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        match key.code {
+            KeyCode::Left => return Some(GoBack),
+            KeyCode::Right => return Some(GoForward),
+            _ => {}
+        }
     }
 
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);

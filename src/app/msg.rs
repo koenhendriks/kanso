@@ -20,6 +20,9 @@ pub enum Msg {
     Paste(String),
     Tick,
     Quit,
+    /// Back (-1) or forward (1) through where you have been, from `kanso
+    /// back` and `kanso forward`.
+    Navigate(isize),
     /// Quit, then start again in the same place (`singleton::restart`).
     Restart,
     Sync(SyncEvent),

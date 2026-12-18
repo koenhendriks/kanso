@@ -175,6 +175,7 @@ quit_to_tray = true
 # sessions, finish, link_chat, palette, worktree, browser, open_mr, ignore,
 # verdict, share, share_edit, help, suspend,
 # group_by_project, ticket, description, threads, previous_view, next_view,
+# go_back, go_forward,
 # in a review thread reply and resolve, and on the settings screen reset,
 # save, test, discard. Alt+number always switches views, and Ctrl-] always
 # leaves a Claude session shown in the Claude view.

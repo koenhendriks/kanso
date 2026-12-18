@@ -106,13 +106,15 @@ pub enum Command {
     FoldBacklog,
     GroupByProject,
     Help,
+    Back,
+    Forward,
     Suspend,
     Restart,
     Quit,
 }
 
 impl Command {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -132,6 +134,8 @@ impl Command {
         Self::FoldBacklog,
         Self::GroupByProject,
         Self::Help,
+        Self::Back,
+        Self::Forward,
         Self::Suspend,
         Self::Restart,
         Self::Quit,
@@ -145,7 +149,7 @@ impl Command {
             Self::Claude => "Go to Claude sessions",
             Self::Slack => "Go to Slack",
             Self::Settings => "Go to Settings",
-            Self::Outlook => "Go to Outlook",
+            Self::Outlook => "Go to the Calendar",
             Self::Sentry => "Go to Sentry",
             Self::Mail => "Go to Mail",
             Self::JoinMeeting => "Join the meeting under way or next",
@@ -158,6 +162,8 @@ impl Command {
             Self::FoldBacklog => "Board: fold the Backlog lane",
             Self::GroupByProject => "Merge requests: group by project",
             Self::Help => "Show the keys of this screen",
+            Self::Back => "Go back to where you were",
+            Self::Forward => "Go forward again",
             Self::Suspend => "Suspend Kanso",
             Self::Restart => "Restart Kanso",
             Self::Quit => "Quit Kanso",
@@ -203,6 +209,8 @@ impl Command {
             Self::FoldBacklog => "b",
             Self::GroupByProject => "p",
             Self::Help => "?",
+            Self::Back => "alt-left",
+            Self::Forward => "alt-right",
             Self::Suspend => "ctrl-z",
             Self::Restart => "",
             // `q` hides Kanso to the tray when it has one.
@@ -1865,6 +1873,8 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
             state.modal = Some(Modal::Help);
             vec![]
         }
+        Command::Back => update::act(state, Action::GoBack),
+        Command::Forward => update::act(state, Action::GoForward),
         Command::Suspend => vec![Cmd::Suspend],
         Command::Restart => {
             // Unsaved settings stop it as they stop quitting.

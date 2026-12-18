@@ -332,6 +332,36 @@ fn window_of(clients: &[u8], pids: &[u32]) -> Option<String> {
     })
 }
 
+/// `kanso back` / `kanso forward`: tells the running Kanso to go back
+/// (`by` -1) or forward, with SIGUSR1 or SIGUSR2, so it works whatever has
+/// the keys there (even a Claude session).
+pub fn navigate(by: isize) -> color_eyre::Result<()> {
+    let out = tmux()
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            SESSION,
+            "#{pane_pid} #{pane_dead}",
+        ])
+        .stderr(Stdio::null())
+        .output()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pid = match text.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [pid, "0"] if out.status.success() => pid.parse::<i32>().ok(),
+        _ => None,
+    };
+    let Some(pid) = pid else {
+        color_eyre::eyre::bail!("Kanso is not running");
+    };
+    let signal = if by < 0 { libc::SIGUSR1 } else { libc::SIGUSR2 };
+    // SAFETY: kill only sends a signal.
+    if unsafe { libc::kill(pid, signal) } != 0 {
+        color_eyre::eyre::bail!("could not reach Kanso: {}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn tmux() -> Command {
     let mut command = Command::new("tmux");
     command.args(["-L", SOCKET]);
