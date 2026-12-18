@@ -417,7 +417,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
 
     if key.modifiers.contains(KeyModifiers::ALT)
         && let KeyCode::Char(c) = key.code
-        && let Some(number) = c.to_digit(10).filter(|n| *n > 0)
+        && let Some(number) = c.to_digit(10)
     {
         return Some(SwitchView(number as usize));
     }
@@ -480,6 +480,33 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('F') => Some(ShareEdit),
             KeyCode::Char('c') => Some(Claude),
             KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('/') => Some(Filter),
+            KeyCode::Esc => Some(Back),
+            KeyCode::Char('?') => Some(Help),
+            _ => None,
+        };
+    }
+
+    if view == View::Notifications {
+        return match key.code {
+            KeyCode::Char('q') => Some(Quit),
+            KeyCode::Char('j') | KeyCode::Down => Some(Down),
+            KeyCode::Char('k') | KeyCode::Up => Some(Up),
+            KeyCode::Char('g') | KeyCode::Home => Some(Top),
+            KeyCode::Char('G') | KeyCode::End => Some(Bottom),
+            KeyCode::PageDown => Some(HalfPageDown),
+            KeyCode::PageUp => Some(HalfPageUp),
+            KeyCode::Enter => Some(Open),
+            KeyCode::Char('c') => Some(Claude),
+            KeyCode::Char('C') => Some(ClaudeEdit),
+            KeyCode::Char('O') => Some(OpenMr),
+            KeyCode::Char('A') => Some(AssignMrToMe),
+            KeyCode::Char('R') => Some(ReviewMr),
+            KeyCode::Char('v') => Some(Verdict),
+            KeyCode::Char('y') => Some(CopyLink),
+            KeyCode::Char('Y') => Some(CopyTicketLink),
+            KeyCode::Char('f') => Some(Share),
+            KeyCode::Char('F') => Some(ShareEdit),
             KeyCode::Char('/') => Some(Filter),
             KeyCode::Esc => Some(Back),
             KeyCode::Char('?') => Some(Help),

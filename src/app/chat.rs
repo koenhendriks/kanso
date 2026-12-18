@@ -36,6 +36,7 @@ pub fn open(state: &mut State) -> Vec<Cmd> {
         | Focus::Outlook(_)
         | Focus::Sentry(_)
         | Focus::Mail(_)
+        | Focus::Notifications
         | Focus::Dashboard => {
             return vec![];
         }
@@ -97,6 +98,7 @@ fn show(state: &mut State) {
         | Focus::Outlook(_)
         | Focus::Sentry(_)
         | Focus::Mail(_)
+        | Focus::Notifications
         | Focus::Dashboard => {}
     }
 }

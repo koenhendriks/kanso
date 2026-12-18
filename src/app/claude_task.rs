@@ -91,6 +91,7 @@ fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
         Focus::Slack(_) => super::slack_view::task(state),
         Focus::Sentry(_) => super::sentry_view::task(state),
         Focus::Mail(_) => super::mail_view::task(state),
+        Focus::Notifications => super::notifications_view::task(state),
     }
 }
 

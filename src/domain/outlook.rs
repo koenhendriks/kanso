@@ -295,6 +295,7 @@ pub fn reminders(
             Notification {
                 id: format!("meeting:{}", e.id),
                 subject: e.id.clone(),
+                opens: super::notify::Opens::Meeting(e.id.clone()),
                 kind: EventKind::Meeting,
                 title: if e.subject.is_empty() {
                     "Meeting".to_owned()

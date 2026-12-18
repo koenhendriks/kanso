@@ -1,0 +1,22 @@
+---
+source: src/ui/mod.rs
+expression: terminal.backend().to_string()
+---
+" ╭ Today 5 ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮ "
+" │ ▸ 09:57 ● claude done      Claude is done with storefront!476  Round VAT per invoice on credit notes by Robin Vos  │ "
+" │   09:12 ● approved         Approved: storefront!482  Mila Peters approved Export invoices as CSV                   │ "
+" │   08:50 ● pipeline failed  Pipeline failed: storefront!476  Round VAT per invoice on credit notes                  │ "
+" │   07:55   meeting          Daily standup  in 5 min, 10:00 - 10:15, Microsoft Teams Meeting                         │ "
+" │   07:00   review asked     Review requested: storefront!488  Brand and price filters on search by Lars Smit        │ "
+" ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ "
+"                                                                                                                        "
+" ╭ Yesterday 1 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮ "
+" │   08:00   assigned to you  Assigned to you: SHOP-142  Export invoices as CSV for the accountant                    │ "
+" ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ "
+"                                                                                                                        "
+"                                                                                                                        "
+"                                                                                                                        "
+"                                                                                                                        "
+"                                                                                                                        "
+"                                                                                                                        "
+"                                                                                                                        "

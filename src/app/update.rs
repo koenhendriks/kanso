@@ -14,6 +14,7 @@ use super::launch;
 use super::mail_view;
 use super::menu;
 use super::msg::{GitlabEvent, Msg, SyncEvent};
+use super::notifications_view;
 use super::outlook_view;
 use super::palette;
 use super::review;
@@ -55,7 +56,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     let may_open_thread = matches!(msg, Msg::Key(_) | Msg::MrDetail { .. });
     // Only what you do takes you somewhere; a sync that changes the lists
     // under you is not a place to go back to.
-    let navigates = matches!(msg, Msg::Key(_) | Msg::Mouse(_));
+    let navigates = matches!(msg, Msg::Key(_) | Msg::Mouse(_) | Msg::OpenNotification(_));
     if navigates && !state.history.started() {
         state.history.visit(history::Place::of(state));
     }
@@ -325,6 +326,18 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             state.modal = None;
             history::go(state, by)
+        }
+        Msg::Sent(sent) => {
+            state.dirty = true;
+            notifications_view::sent(state, sent);
+            vec![]
+        }
+        Msg::OpenNotification(opens) => {
+            tracing::info!(?opens, "notification clicked");
+            state.dirty = true;
+            state.modal = None;
+            state.notice = None;
+            notifications_view::open(state, &opens)
         }
         Msg::Quit => {
             state.quit = true;
@@ -885,6 +898,9 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             },
             _ => sentry_view::act(state, action),
         };
+    }
+    if state.view == View::Notifications {
+        return notifications_view::act(state, action);
     }
     if state.view == View::Outlook {
         return match action {
@@ -1775,6 +1791,7 @@ pub(super) fn shown(state: &mut State) -> Vec<Cmd> {
         View::Outlook => outlook_view::shown(state),
         View::Sentry => sentry_view::shown(state),
         View::Mail => mail_view::shown(state),
+        View::Notifications => notifications_view::shown(state),
         View::Board | View::Claude => vec![],
     }
 }
@@ -2002,7 +2019,7 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
         View::Sentry => sentry_view::reselect(state),
         View::Mail => mail_view::reselect(state),
         View::Claude => claude_view::reselect(state),
-        View::Dashboard => {}
+        View::Dashboard | View::Notifications => {}
     }
 }
 
@@ -3198,13 +3215,14 @@ mod tests {
                 View::Board,
                 View::MergeRequests,
                 View::Claude,
+                View::Notifications,
                 View::Settings
             ]
         );
         update(&mut state, alt('4'));
         assert_eq!(state.view, View::Claude, "alt+4 is the fourth tab shown");
-        update(&mut state, alt('5'));
-        assert_eq!(state.view, View::Claude, "no fifth tab");
+        update(&mut state, alt('6'));
+        assert_eq!(state.view, View::Claude, "no sixth tab");
         update(&mut state, alt('9'));
         assert_eq!(state.view, View::Settings, "alt+9 is always the settings");
         update(&mut state, key(']'));
@@ -3213,9 +3231,21 @@ mod tests {
         // Set up but failing still shows, so its error can be read.
         state.sentry = crate::app::state::Sentry::Broken("no sentry CLI".into());
         assert_eq!(state.view_number(View::Sentry), Some(5));
-        assert_eq!(state.view_at(6), None);
+        assert_eq!(state.view_number(View::Notifications), Some(6));
+        assert_eq!(state.view_at(7), None);
         assert_eq!(state.view_number(View::Settings), Some(9));
         assert_eq!(state.view_at(0), None);
+
+        // With every view on, the ninth tab would be Settings' 9: it is 0.
+        state.slack = crate::app::state::Slack::Broken("signed out".into());
+        state.outlook = crate::app::state::Outlook::Broken("signed out".into());
+        state.mail = crate::app::state::Mail::Broken("signed out".into());
+        assert_eq!(state.view_number(View::Mail), Some(8));
+        assert_eq!(state.view_number(View::Notifications), Some(0));
+        update(&mut state, alt('0'));
+        assert_eq!(state.view, View::Notifications);
+        update(&mut state, alt('9'));
+        assert_eq!(state.view, View::Settings);
     }
 
     #[test]
@@ -5631,6 +5661,36 @@ mod tests {
         assert_eq!(var(&task, "uid"), "214");
         assert!(var(&task, "thread").contains("can the fix go out before Friday?"));
         assert!(var(&task, "thread").contains("(uid 31 in Sent Items)"));
+
+        // Notifications: what the notification is about, as from its own view.
+        state.notifications.sent = vec![
+            crate::domain::notify::Sent {
+                id: "review".into(),
+                at: jiff::Timestamp::now(),
+                kind: crate::domain::notify::EventKind::ReviewRequested,
+                title: "Review requested: api!9".into(),
+                body: String::new(),
+                urgent: false,
+                opens: crate::domain::notify::Opens::Mr(MrId::new("group/api", 9)),
+            },
+            crate::domain::notify::Sent {
+                id: "assigned".into(),
+                at: jiff::Timestamp::now(),
+                kind: crate::domain::notify::EventKind::AssignedToMe,
+                title: "Assigned to you: KAN-1".into(),
+                body: String::new(),
+                urgent: false,
+                opens: crate::domain::notify::Opens::Ticket("KAN-1".into()),
+            },
+        ];
+        to_view(&mut state, View::Notifications);
+        assert_eq!(state.view, View::Notifications);
+        assert_eq!(
+            claude_for(&state),
+            (PromptKind::Review, "Fix !9".to_owned())
+        );
+        update(&mut state, key('j'));
+        assert_eq!(claude_for(&state), (PromptKind::Ticket, "KAN-1".to_owned()));
     }
 
     #[test]

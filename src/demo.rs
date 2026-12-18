@@ -581,6 +581,8 @@ pub fn state(now: Timestamp) -> State {
     state.sentry = sentry(now);
     state.mail = mail(now);
     state.summary = summary(now);
+    state.notifications.sent = sent(now);
+    state.notifications.seen = Some(now - 2.hours());
 
     let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
@@ -1431,6 +1433,75 @@ fn sentry_detail(
         ],
         request: None,
     }
+}
+
+/// Notifications Kanso showed, newest first, for the Notifications view.
+fn sent(now: Timestamp) -> Vec<crate::domain::notify::Sent> {
+    use crate::domain::notify::{EventKind, Opens, Sent};
+
+    let mr = |iid| crate::domain::MrId::new(PROJECT, iid);
+    let entry = |id: &str, ago: jiff::Span, kind, title: &str, body: &str, opens| Sent {
+        id: id.into(),
+        at: now - ago,
+        kind,
+        title: title.into(),
+        body: body.into(),
+        urgent: kind == EventKind::PipelineFailed,
+        opens,
+    };
+    vec![
+        entry(
+            "demo:claude",
+            3.minutes(),
+            EventKind::ClaudeDone,
+            "Claude is done with storefront!476",
+            "Round VAT per invoice on credit notes by Robin Vos",
+            Opens::Claude {
+                session: "8a7b4c3d-demo-job".into(),
+                ticket: crate::domain::IssueKey(mr(476).0),
+            },
+        ),
+        entry(
+            "demo:approved",
+            48.minutes(),
+            EventKind::MrApproved,
+            "Approved: storefront!482",
+            "Mila Peters approved Export invoices as CSV",
+            Opens::Mr(mr(482)),
+        ),
+        entry(
+            "demo:pipeline",
+            70.minutes(),
+            EventKind::PipelineFailed,
+            "Pipeline failed: storefront!476",
+            "Round VAT per invoice on credit notes",
+            Opens::Mr(mr(476)),
+        ),
+        entry(
+            "demo:meeting",
+            125.minutes(),
+            EventKind::Meeting,
+            "Daily standup",
+            "in 5 min, 10:00 - 10:15, Microsoft Teams Meeting",
+            Opens::Meeting("e3".into()),
+        ),
+        entry(
+            "demo:review",
+            3.hours(),
+            EventKind::ReviewRequested,
+            "Review requested: storefront!488",
+            "Brand and price filters on search by Lars Smit",
+            Opens::Mr(mr(488)),
+        ),
+        entry(
+            "demo:assigned",
+            26.hours(),
+            EventKind::AssignedToMe,
+            "Assigned to you: SHOP-142",
+            "Export invoices as CSV for the accountant",
+            Opens::Ticket("SHOP-142".into()),
+        ),
+    ]
 }
 
 fn summary(now: Timestamp) -> crate::app::state::Summary {

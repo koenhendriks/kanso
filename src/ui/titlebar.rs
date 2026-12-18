@@ -67,6 +67,20 @@ fn claude_badge(state: &State) -> Vec<Span<'static>> {
     spans
 }
 
+/// How many notifications came since the Notifications view was opened.
+fn unseen_badge(state: &State, view: View) -> Option<Span<'static>> {
+    if view != View::Notifications || state.view == View::Notifications {
+        return None;
+    }
+    let unseen = crate::app::notifications_view::unseen(state);
+    (unseen > 0).then(|| {
+        Span::styled(
+            format!(" ● {unseen}"),
+            ratatui::style::Style::new().fg(theme::current().blue),
+        )
+    })
+}
+
 fn tabs(state: &State, compact: bool) -> Line<'static> {
     let mut spans = vec![
         Span::styled(
@@ -94,12 +108,14 @@ fn tabs(state: &State, compact: bool) -> Line<'static> {
             if view == View::Claude {
                 spans.extend(claude_badge(state));
             }
+            spans.extend(unseen_badge(state, view));
             spans.push(Span::raw("  "));
         } else {
             spans.push(Span::styled(format!(" {number}"), number_style));
             if view == View::Claude {
                 spans.extend(claude_badge(state));
             }
+            spans.extend(unseen_badge(state, view));
         }
     }
     if compact && spans.last().is_some_and(|s| s.content != "  ") {

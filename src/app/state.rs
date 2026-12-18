@@ -898,6 +898,16 @@ impl Notice {
 /// Settings' Alt+number, whatever else is turned off.
 const SETTINGS_NUMBER: usize = 9;
 
+/// The Alt+number of the tab `at` places in, Settings left out: from 1,
+/// and the ninth, which would be Settings' 9, is 0.
+fn number_of(at: usize) -> Option<usize> {
+    match at + 1 {
+        SETTINGS_NUMBER => Some(0),
+        n if n < SETTINGS_NUMBER => Some(n),
+        _ => None,
+    }
+}
+
 /// A top-level screen, picked with Alt+number from the tabs in the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -910,6 +920,7 @@ pub enum View {
     Outlook,
     Sentry,
     Mail,
+    Notifications,
 }
 
 impl View {
@@ -926,13 +937,14 @@ impl View {
             Self::Outlook => Focus::Outlook(OutlookFocus::List),
             Self::Sentry => Focus::Sentry(SentryFocus::List),
             Self::Mail => Focus::Mail(MailFocus::List),
+            Self::Notifications => Focus::Notifications,
         }
     }
 
     /// Tab order. Views of what is turned off are left out
     /// (`State::views`), and Alt+number counts the ones shown. Adding a
     /// view means adding it here and giving it a renderer in `ui::view`.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -941,6 +953,7 @@ impl View {
         Self::Outlook,
         Self::Sentry,
         Self::Mail,
+        Self::Notifications,
         Self::Settings,
     ];
 
@@ -955,6 +968,7 @@ impl View {
             Self::Outlook => "Calendar",
             Self::Sentry => "Sentry",
             Self::Mail => "Mail",
+            Self::Notifications => "Notifications",
         }
     }
 }
@@ -979,6 +993,7 @@ pub enum Focus {
     Outlook(OutlookFocus),
     Sentry(SentryFocus),
     Mail(MailFocus),
+    Notifications,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1251,6 +1266,22 @@ impl ClaudePane {
             *side = to;
         }
     }
+}
+
+/// The Notifications view: what Kanso showed, newest first, and its cursor
+/// kept on its notification as new ones arrive on top.
+#[derive(Debug, Clone, Default)]
+pub struct NotificationsView {
+    pub sent: Vec<crate::domain::notify::Sent>,
+    pub selected: Option<String>,
+    pub row: usize,
+    pub filter: ListFilter,
+    /// The newest notification when the view was last opened; newer ones
+    /// are counted on its tab.
+    pub seen: Option<jiff::Timestamp>,
+    /// `seen` as it was when the view was opened this time: newer ones are
+    /// marked new in the list.
+    pub marked_since: Option<jiff::Timestamp>,
 }
 
 /// The Dashboard's cursor, kept on its item when the list changes, and
@@ -2503,6 +2534,7 @@ pub struct State {
     pub mail: Mail,
     pub summary: Summary,
     pub mail_view: MailView,
+    pub notifications: NotificationsView,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
     pub create_types: Option<(String, Loadable<Vec<crate::domain::issue::IssueType>>)>,
@@ -2527,9 +2559,12 @@ impl State {
             View::Outlook => !matches!(self.outlook, Outlook::Off),
             View::Sentry => !matches!(self.sentry, Sentry::Off),
             View::Mail => !matches!(self.mail, Mail::Off),
-            View::Dashboard | View::Board | View::MergeRequests | View::Claude | View::Settings => {
-                true
-            }
+            View::Dashboard
+            | View::Board
+            | View::MergeRequests
+            | View::Claude
+            | View::Notifications
+            | View::Settings => true,
         }
     }
 
@@ -2548,7 +2583,7 @@ impl State {
             .iter()
             .filter(|v| **v != View::Settings)
             .position(|v| *v == view)
-            .map(|i| i + 1)
+            .and_then(number_of)
     }
 
     pub fn view_at(&self, number: usize) -> Option<View> {
@@ -2558,7 +2593,9 @@ impl State {
         self.views()
             .into_iter()
             .filter(|v| *v != View::Settings)
-            .nth(number.checked_sub(1)?)
+            .enumerate()
+            .find(|(at, _)| number_of(*at) == Some(number))
+            .map(|(_, view)| view)
     }
 
     /// The tab `by` places from the current one, wrapping around (`[`
@@ -2624,6 +2661,7 @@ impl State {
             mail: Mail::Off,
             summary: Summary::Off,
             mail_view: MailView::default(),
+            notifications: NotificationsView::default(),
             create_types: None,
             spinner: 0,
             dirty: true,
@@ -2660,6 +2698,7 @@ impl State {
                 _ => SettingsFocus::List,
             }),
             (View::MergeRequests, _) => Focus::Mr(self.gitlab.pane),
+            (View::Notifications, _) => Focus::Notifications,
             (View::Claude, _) => Focus::Claude(match self.claude_view.pane {
                 ClaudePane::List => ClaudeFocus::List,
                 ClaudePane::Opening {
@@ -2729,6 +2768,7 @@ impl State {
                 Some(self.sentry_tickets(issue).first()?.key.clone())
             }
             Focus::Mail(_) => None,
+            Focus::Notifications => super::notifications_view::ticket_in_view(self),
             Focus::Claude(ClaudeFocus::List | ClaudeFocus::Sidebar) => {
                 use super::claude_view::{Row, cursor, rows};
                 let rows = rows(self, jiff::Timestamp::now());
@@ -2786,6 +2826,7 @@ impl State {
                 self.sentry_mrs(issue).into_iter().next()
             }
             Focus::Mail(_) => None,
+            Focus::Notifications => super::notifications_view::mr_in_view(self),
             Focus::Ticket(pane) => {
                 let key = self.selected_key()?;
                 let index = match pane {
@@ -2845,6 +2886,7 @@ impl State {
                 (self.sentry_view.pane == SentryPane::List).then_some(&self.sentry_view.filter)
             }
             View::Mail => (self.mail_view.pane == MailPane::List).then_some(&self.mail_view.filter),
+            View::Notifications => Some(&self.notifications.filter),
             View::Settings => match &self.settings {
                 Loadable::Ready(settings) if settings.pane == SettingsPane::List => {
                     Some(&settings.filter)
@@ -2865,6 +2907,7 @@ impl State {
             View::Outlook => &mut self.outlook_view.filter,
             View::Sentry => &mut self.sentry_view.filter,
             View::Mail => &mut self.mail_view.filter,
+            View::Notifications => &mut self.notifications.filter,
             View::Settings => match &mut self.settings {
                 Loadable::Ready(settings) => &mut settings.filter,
                 _ => return None,

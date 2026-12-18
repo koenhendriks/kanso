@@ -6,12 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::issue::{Issue, IssueKey, Me};
 use super::mr::{MergeRequest, MrId, MrState, PipelineStatus};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     /// A pipeline of my merge request failed.
@@ -77,6 +77,49 @@ pub struct Notification {
     pub body: String,
     /// Shown as critical: something of mine broke.
     pub urgent: bool,
+    /// Where clicking it takes Kanso.
+    pub opens: Opens,
+}
+
+/// What a notification is about, opened in its view when it is clicked or
+/// picked in the Notifications view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Opens {
+    Mr(MrId),
+    Ticket(IssueKey),
+    /// A Claude session, by its id; its ticket when it is gone.
+    Claude {
+        session: String,
+        ticket: IssueKey,
+    },
+    Meeting(String),
+}
+
+/// A notification Kanso showed, as the Notifications view lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub id: String,
+    pub at: jiff::Timestamp,
+    pub kind: EventKind,
+    pub title: String,
+    pub body: String,
+    pub urgent: bool,
+    pub opens: Opens,
+}
+
+impl Sent {
+    pub fn new(notification: &Notification, at: jiff::Timestamp) -> Self {
+        Self {
+            id: notification.id.clone(),
+            at,
+            kind: notification.kind,
+            title: notification.title.clone(),
+            body: notification.body.clone(),
+            urgent: notification.urgent,
+            opens: notification.opens.clone(),
+        }
+    }
 }
 
 impl EventKind {
@@ -151,6 +194,7 @@ pub fn gitlab_changes(
             out.push(Notification {
                 id: format!("review_requested:{id}"),
                 subject: id.0.clone(),
+                opens: Opens::Mr(id.clone()),
                 kind: EventKind::ReviewRequested,
                 title: format!("Review requested: {name}"),
                 body: format!("{} by {}", mr.title, mr.author.name),
@@ -170,6 +214,7 @@ pub fn gitlab_changes(
                 Some(PipelineStatus::Failed) => out.push(Notification {
                     id: format!("pipeline_failed:{id}:{run}"),
                     subject: id.0.clone(),
+                    opens: Opens::Mr(id.clone()),
                     kind: EventKind::PipelineFailed,
                     title: format!("Pipeline failed: {name}"),
                     body: mr.title.clone(),
@@ -184,6 +229,7 @@ pub fn gitlab_changes(
                     out.push(Notification {
                         id: format!("pipeline_passed:{id}:{run}"),
                         subject: id.0.clone(),
+                        opens: Opens::Mr(id.clone()),
                         kind: EventKind::PipelinePassed,
                         title: format!("Pipeline passed: {name}"),
                         body: mr.title.clone(),
@@ -201,6 +247,7 @@ pub fn gitlab_changes(
             out.push(Notification {
                 id: format!("mr_approved:{id}:{approver}"),
                 subject: id.0.clone(),
+                opens: Opens::Mr(id.clone()),
                 kind: EventKind::MrApproved,
                 title: format!("Approved: {name}"),
                 body: format!("{approver} approved {}", mr.title),
@@ -212,6 +259,7 @@ pub fn gitlab_changes(
             out.push(Notification {
                 id: format!("new_thread:{id}:{}", mr.updated_at.as_second()),
                 subject: id.0.clone(),
+                opens: Opens::Mr(id.clone()),
                 kind: EventKind::NewThread,
                 title: format!("New review thread: {name}"),
                 body: match new {
@@ -255,6 +303,7 @@ pub fn jira_changes(
             out.push(Notification {
                 id: format!("assigned_to_me:{key}:{updated}"),
                 subject: key.0.clone(),
+                opens: Opens::Ticket(key.clone()),
                 kind: EventKind::AssignedToMe,
                 title: format!("Assigned to you: {key}"),
                 body: issue.summary.clone(),
@@ -264,6 +313,7 @@ pub fn jira_changes(
             out.push(Notification {
                 id: format!("status_changed:{key}:{}:{updated}", issue.status.id),
                 subject: key.0.clone(),
+                opens: Opens::Ticket(key.clone()),
                 kind: EventKind::StatusChangedByOther,
                 title: format!("{key} moved to {}", issue.status.name),
                 body: issue.summary.clone(),
@@ -304,6 +354,7 @@ mod tests {
             title: String::new(),
             body: String::new(),
             urgent: false,
+            opens: Opens::Mr(MrId(subject.into())),
         };
         let mut recent = Recent::default();
         let at = 1_000_000;

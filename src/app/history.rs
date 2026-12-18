@@ -225,7 +225,7 @@ fn close(state: &mut State, view: View) -> Vec<Cmd> {
         View::Outlook => state.outlook_view.pane = OutlookPane::List,
         View::Sentry => state.sentry_view.pane = SentryPane::List,
         View::Mail => state.mail_view.pane = MailPane::List,
-        View::Claude | View::Dashboard | View::Settings => {}
+        View::Claude | View::Dashboard | View::Settings | View::Notifications => {}
     }
     vec![]
 }

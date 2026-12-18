@@ -14,7 +14,7 @@ use super::state::{DetailState, State};
 use crate::claude::transcript::Activity;
 use crate::domain::filter::is_mine;
 use crate::domain::ignored::Target;
-use crate::domain::notify::{EventKind, Notification};
+use crate::domain::notify::{EventKind, Notification, Opens};
 use crate::domain::{
     IssueKey, MergeRequest, MrId, MrState, MyReview, PipelineStatus, StatusCategory,
 };
@@ -692,6 +692,14 @@ fn notification(state: &State, item: &Item) -> Option<Notification> {
         Subject::Ticket(key) => key.0.clone(),
         Subject::Mr(id) => id.0.clone(),
     };
+    let opens = match (&item.reason, &item.subject) {
+        (Reason::ClaudeDone { session, .. }, Subject::Ticket(key)) => Opens::Claude {
+            session: session.clone(),
+            ticket: key.clone(),
+        },
+        (_, Subject::Ticket(key)) => Opens::Ticket(key.clone()),
+        (_, Subject::Mr(id)) => Opens::Mr(id.clone()),
+    };
     Some(Notification {
         id: format!("dashboard:{}:{version}", item.id()),
         subject,
@@ -699,6 +707,7 @@ fn notification(state: &State, item: &Item) -> Option<Notification> {
         title,
         body: about,
         urgent: false,
+        opens,
     })
 }
 

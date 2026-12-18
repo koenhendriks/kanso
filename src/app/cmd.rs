@@ -21,7 +21,7 @@ use crate::config::{Config, ConfigDoc, RepoConfig, settings};
 use crate::domain::ClaudeSession;
 use crate::domain::ignored::{Ignored, Target};
 use crate::domain::mr::MrRole;
-use crate::domain::notify::Notification;
+use crate::domain::notify::{Notification, Sent};
 use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
 use crate::jira::JiraSnapshot;
@@ -174,6 +174,7 @@ pub enum Cmd {
     /// `claude -p`; answers with `SummaryEvent::Done`.
     GenerateSummary(Box<super::summary::Job>),
     SaveSummary(Box<crate::domain::summary::DailySummary>),
+    SaveNotificationsSeen(jiff::Timestamp),
     /// Answers a meeting invitation over Exchange.
     OutlookRespond {
         id: String,
@@ -486,17 +487,44 @@ fn teams_handler() -> Option<String> {
     }
 }
 
-/// Talks to the desktop's notification daemon, which can block.
-fn show_notification(notification: &Notification) {
-    match show(&notification.title, &notification.body, notification.urgent) {
-        Ok(()) => tracing::info!(id = %notification.id, "notified"),
-        Err(err) => tracing::warn!(id = %notification.id, %err, "could not show a notification"),
-    }
+/// Talks to the desktop's notification daemon, then waits until the
+/// notification is clicked or closed. A click brings Kanso to what it is
+/// about, and its window up when it is the Kanso in its own session (one
+/// started with `--here` is already in a terminal of its own).
+fn show_notification(notification: &Notification, tx: &UnboundedSender<Msg>) {
+    let handle = match show(&notification.title, &notification.body, notification.urgent) {
+        Ok(handle) => handle,
+        Err(err) => {
+            tracing::warn!(id = %notification.id, %err, "could not show a notification");
+            return;
+        }
+    };
+    tracing::info!(id = %notification.id, "notified");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    handle.wait_for_action(|action| {
+        if action != CLICKED {
+            return;
+        }
+        tracing::info!(id = %notification.id, "notification clicked");
+        if crate::singleton::inside() {
+            crate::singleton::show();
+        }
+        let _ = tx.send(Msg::OpenNotification(notification.opens.clone()));
+    });
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = (handle, tx);
 }
 
-fn show(title: &str, body: &str, urgent: bool) -> Result<(), String> {
+/// The action a click on the notification itself invokes.
+const CLICKED: &str = "default";
+
+fn show(title: &str, body: &str, urgent: bool) -> Result<notify_rust::NotificationHandle, String> {
     let mut shown = notify_rust::Notification::new();
-    shown.appname("kanso").summary(title).body(body);
+    shown
+        .appname("kanso")
+        .summary(title)
+        .body(body)
+        .action(CLICKED, "Open in Kanso");
     #[cfg(all(unix, not(target_os = "macos")))]
     if urgent {
         shown.urgency(notify_rust::Urgency::Critical);
@@ -505,7 +533,6 @@ fn show(title: &str, body: &str, urgent: bool) -> Result<(), String> {
     let _ = urgent;
     shown
         .show()
-        .map(|_| ())
         .map_err(|err| format!("no notification shown: {err}"))
 }
 
@@ -713,6 +740,7 @@ impl Executor {
                     return;
                 }
                 let (store, recent) = (self.store.clone(), self.notified.clone());
+                let tx = self.tx.clone();
                 let (sounds, settings) = (self.sounds.clone(), settings.clone());
                 tokio::spawn(async move {
                     let ids: Vec<String> = wanted.iter().map(|n| n.id.clone()).collect();
@@ -754,8 +782,26 @@ impl Executor {
                             }
                         });
                     }
+                    if !shown.is_empty() {
+                        let at = jiff::Timestamp::now();
+                        let sent: Vec<Sent> = shown.iter().map(|n| Sent::new(n, at)).collect();
+                        if let Some(store) = &store
+                            && let Err(err) = store.log_sent(sent.clone()).await
+                        {
+                            tracing::warn!(%err, "could not keep the notifications shown");
+                        }
+                        let _ = tx.send(Msg::Sent(sent));
+                    }
+                    // A thread of its own, not `spawn_blocking`: it waits until the
+                    // notification is closed, and quitting would wait for it too.
                     for notification in shown {
-                        tokio::task::spawn_blocking(move || show_notification(&notification));
+                        let tx = tx.clone();
+                        let spawned = std::thread::Builder::new()
+                            .name("notification".into())
+                            .spawn(move || show_notification(&notification, &tx));
+                        if let Err(err) = spawned {
+                            tracing::warn!(%err, "no thread to show a notification on");
+                        }
                     }
                 });
             }
@@ -1766,6 +1812,17 @@ impl Executor {
                     let _ = tx.send(Msg::Summary(SummaryEvent::Done(result)));
                 });
             }
+            Cmd::SaveNotificationsSeen(at) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let key = super::notifications_view::SEEN_KEY;
+                    if let Err(err) = store.save_value(key, at).await {
+                        tracing::warn!(%err, "could not save when the notifications were seen");
+                    }
+                });
+            }
             Cmd::SaveSummary(summary) => {
                 let Some(store) = self.store.clone() else {
                     return;
@@ -1978,7 +2035,7 @@ impl Executor {
             } => {
                 let (sounds, tx) = (self.sounds.clone(), self.tx.clone());
                 tokio::task::spawn_blocking(move || {
-                    let shown = show(&title, &body, false);
+                    let shown = show(&title, &body, false).map(|_| ());
                     let played = sounds.play(&sound, volume);
                     let result = shown.and(played);
                     match &result {

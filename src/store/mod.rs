@@ -6,6 +6,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::domain::ignored::{Ignored, Target};
+use crate::domain::notify::Sent;
+
+/// Notifications the Notifications view keeps.
+pub const SENT_KEPT: i64 = 1000;
 use crate::domain::{BoardLayout, ClaudeSession, Issue, Me, Sprint};
 use crate::gitlab::GitlabSnapshot;
 use crate::jira::JiraSnapshot;
@@ -95,6 +99,11 @@ impl Store {
                  CREATE TABLE IF NOT EXISTS notified (
                      id TEXT PRIMARY KEY,
                      at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS sent_notifications (
+                     id TEXT PRIMARY KEY,
+                     at INTEGER NOT NULL,
+                     json TEXT NOT NULL
                  );
                  CREATE TABLE IF NOT EXISTS ignored (
                      id TEXT PRIMARY KEY,
@@ -227,6 +236,52 @@ impl Store {
             })
             .await?;
         Ok(())
+    }
+
+    /// Adds notifications shown to the Notifications view's history, which
+    /// keeps the latest [`SENT_KEPT`].
+    pub async fn log_sent(&self, sent: Vec<Sent>) -> Result<(), StoreError> {
+        self.conn
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                for entry in &sent {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO sent_notifications (id, at, json) VALUES (?1, ?2, ?3)",
+                        params![entry.id, entry.at.as_second(), serde_json::to_string(entry)?],
+                    )?;
+                }
+                tx.execute(
+                    "DELETE FROM sent_notifications WHERE id NOT IN
+                     (SELECT id FROM sent_notifications ORDER BY at DESC LIMIT ?1)",
+                    params![SENT_KEPT],
+                )?;
+                tx.commit()?;
+                Ok::<_, StoreError>(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// The notifications shown, newest first; ones a later Kanso no longer
+    /// reads are skipped.
+    pub async fn load_sent(&self) -> Result<Vec<Sent>, StoreError> {
+        let sent = self
+            .conn
+            .call(|conn| {
+                let mut statement = conn
+                    .prepare("SELECT json FROM sent_notifications ORDER BY at DESC, rowid DESC")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+                let mut sent = Vec::new();
+                for json in rows {
+                    match serde_json::from_str::<Sent>(&json?) {
+                        Ok(entry) => sent.push(entry),
+                        Err(err) => tracing::debug!(%err, "a sent notification not read"),
+                    }
+                }
+                Ok::<_, StoreError>(sent)
+            })
+            .await?;
+        Ok(sent)
     }
 
     /// Records notifications as shown and returns the ids that were not
@@ -446,6 +501,37 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(store.mark_notified(ids(&["b", "c"])).await.unwrap(), ["c"]);
+    }
+
+    #[tokio::test]
+    async fn sent_notifications_come_back_newest_first() {
+        use crate::domain::notify::{EventKind, Opens};
+        let store = Store::open_in_memory().await.unwrap();
+        let sent = |id: &str, second| Sent {
+            id: id.into(),
+            at: Timestamp::from_second(second).unwrap(),
+            kind: EventKind::PipelineFailed,
+            title: format!("Pipeline failed: {id}"),
+            body: String::new(),
+            urgent: true,
+            opens: Opens::Mr(crate::domain::MrId::new("shop/storefront", 482)),
+        };
+        store
+            .log_sent(vec![sent("a", 1_800_000_000), sent("b", 1_800_000_060)])
+            .await
+            .unwrap();
+        store
+            .log_sent(vec![sent("c", 1_800_000_030)])
+            .await
+            .unwrap();
+        let ids: Vec<String> = store
+            .load_sent()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, ["b", "c", "a"]);
     }
 
     #[tokio::test]

@@ -1626,6 +1626,18 @@ fn in_view(state: &State) -> Vec<Target> {
                 super::outlook_view::selected(state).map(|e| Target::Meeting { id: e.id.clone() }),
             );
         }
+        Focus::Notifications => {
+            use crate::domain::notify::Opens;
+            match super::notifications_view::selected(state).map(|sent| &sent.opens) {
+                Some(Opens::Meeting(id)) => targets.push(Target::Meeting { id: id.clone() }),
+                Some(Opens::Claude { session, .. }) if state.sessions.get(session).is_some() => {
+                    targets.push(Target::Session {
+                        id: session.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
         Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
     }
     // The merge request and the ticket of what is selected, in every view.
@@ -1633,7 +1645,7 @@ fn in_view(state: &State) -> Vec<Target> {
     let mut ticket = match focus {
         Focus::Board | Focus::Ticket(_) => state.selected_key().cloned(),
         Focus::Slack(_) => super::slack_view::ticket_in_view(state),
-        Focus::Sentry(_) => state.ticket_in_view(),
+        Focus::Sentry(_) | Focus::Notifications => state.ticket_in_view(),
         Focus::Dashboard => match super::dashboard::selected(state).map(|e| e.subject) {
             Some(super::dashboard::Subject::Ticket(key)) => Some(key),
             _ => None,

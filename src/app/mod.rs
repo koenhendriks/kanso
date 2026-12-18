@@ -12,6 +12,7 @@ mod launch;
 pub mod mail_view;
 mod menu;
 pub mod msg;
+pub mod notifications_view;
 pub mod outlook_view;
 pub mod palette;
 mod review;
@@ -209,6 +210,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
     if outlook.is_some() {
         spawn_outlook_tick(tx.clone(), config.sync.outlook_interval_secs);
     }
+    load_sent(store.as_ref(), &mut state).await;
     if config.summary.enabled {
         start_summary(store.as_ref(), &mut state).await;
         spawn_summary_tick(tx.clone());
@@ -763,6 +765,31 @@ fn spawn_sentry_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
 /// changes slowly, so the interval is in minutes, not seconds. A second
 /// ticker marks each minute, for the line showing the present.
 /// The daily summary, with the last one written shown until today's is.
+/// The notifications shown before, for the Notifications view; without a
+/// record of when it was opened, all of them count as seen.
+async fn load_sent(store: Option<&Store>, state: &mut State) {
+    let Some(store) = store else {
+        return;
+    };
+    let view = &mut state.notifications;
+    match store.load_sent().await {
+        Ok(sent) => view.sent = sent,
+        Err(err) => tracing::warn!(%err, "the notifications shown before were not read"),
+    }
+    view.seen = match store
+        .load_value::<jiff::Timestamp>(self::notifications_view::SEEN_KEY)
+        .await
+    {
+        Ok(Some(seen)) => Some(seen),
+        Ok(None) => view.sent.first().map(|sent| sent.at),
+        Err(err) => {
+            tracing::debug!(%err, "when the notifications were seen is not read");
+            view.sent.first().map(|sent| sent.at)
+        }
+    };
+    tracing::debug!(count = view.sent.len(), "notifications shown before loaded");
+}
+
 async fn start_summary(store: Option<&Store>, state: &mut State) {
     let mut on = state::SummaryOn {
         folded: state.lane_prefs.summary_folded,

@@ -13,6 +13,7 @@ mod mail_body;
 mod merge_requests;
 mod modal;
 mod mr;
+mod notifications;
 mod outlook;
 mod outlook_grid;
 mod palette;
@@ -125,6 +126,10 @@ fn draw(frame: &mut Frame, state: &State) {
         }
         View::Mail => {
             mail::render(frame, main, state);
+            None
+        }
+        View::Notifications => {
+            notifications::render(frame, main, state);
             None
         }
     };
@@ -734,6 +739,19 @@ mod tests {
             )),
         );
         assert_snapshot!("outlook_answer_menu", render(&state, 120, 30));
+    }
+
+    #[test]
+    fn notifications_list_what_was_shown_by_day_with_the_new_ones_marked() {
+        let now = Timestamp::from_second(1_780_480_800).unwrap();
+        let mut state = crate::demo::state(now);
+        state.view = View::Notifications;
+        state.notifications.marked_since = state.notifications.seen;
+        let mut terminal = Terminal::new(TestBackend::new(120, 18)).unwrap();
+        terminal
+            .draw(|frame| notifications::render_at(frame, frame.area(), &state, now))
+            .unwrap();
+        assert_snapshot!("notifications", terminal.backend().to_string());
     }
 
     #[test]

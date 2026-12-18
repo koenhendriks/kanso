@@ -28,6 +28,22 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("ctrl-o", "continue in Claude Code"),
             ("esc", "leave"),
         ],
+        Focus::Notifications => &[
+            ("j/k", "move"),
+            ("⏎", "open"),
+            ("/", "filter"),
+            ("c/C", "claude"),
+            ("O", "mr"),
+            ("y", "copy link"),
+            ("Y", "copy ticket link"),
+            ("A", "assign me"),
+            ("R", "review"),
+            ("v", "verdict"),
+            ("f/F", "slack"),
+            ("[/]", "views"),
+            ("q", "quit"),
+            ("?", "help"),
+        ],
         Focus::Dashboard => &[
             ("j/k", "move"),
             ("/", "filter"),
@@ -558,6 +574,7 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
             Some((View::Claude, Mode::Board))
         }
         Focus::Dashboard => Some((View::Dashboard, Mode::Board)),
+        Focus::Notifications => Some((View::Notifications, Mode::Board)),
         Focus::Board => Some((View::Board, Mode::Board)),
         Focus::Ticket(_) => Some((View::Board, Mode::Detail)),
         Focus::Mr(_) => Some((View::MergeRequests, Mode::Board)),
