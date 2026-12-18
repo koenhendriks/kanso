@@ -1,6 +1,42 @@
 # Changelog
 
-What changed in each release, from the commits between the release tags (`tools/changelog.sh`).
+What changed in each release (`tools/changelog.sh`): its notes in `docs/releases`, or the commits between the release tags.
+
+## 0.8.0 (2026-12-18)
+
+### Highlights
+
+#### A daily summary on the Dashboard
+
+The Dashboard now opens with what to focus on today. Claude writes it once a day from what Kanso already knows: your tickets, your merge requests and reviews, unread Slack direct messages and mentions, unread and flagged mail, and today's meetings. It gives a headline for the day, then the work in order of importance, each item with a priority (HIGH, MED, LOW), why it matters and the tickets and merge requests it is about. After that come the meetings still ahead with what to prepare, and what can wait.
+
+- It is written about a minute after Kanso starts and Jira has synced, never before 05:00, and kept for the day, also across restarts.
+- `S` writes it again, `z` folds it to a single line.
+- `Tab` selects the tickets and merge requests it names. Move with the arrow keys: up and down between items, left and right along an item's references. Then use the Dashboard's keys as on any item: `Enter` opens a merge request beside the list or a ticket in its detail, and `c` (Claude), `O`, `y`, `A`, `R`, `v`, `f` and the palette work too.
+- It runs `claude -p` with your own Claude Code sign-in, without tools, MCP servers or your settings, so it stays small (a few thousand tokens, about half a minute).
+- Settings has a new Daily summary section: turn it on or off, and pick the model (`opus` by default) and effort (`medium`). What Claude is asked is the prompt file `prompts/daily.md`, editable from Settings.
+
+#### Start at login, behind the tray icon
+
+- **Start at login** (Settings, Interface) adds an autostart entry, so Kanso is already running when you sit down. The board has synced and the daily summary is written by the time you open it.
+- **Start in the tray** (on by default) keeps it out of sight until `kanso` or a click on the tray icon shows it. Turn it off to open Kanso in a terminal at login instead.
+- `q` now closes the terminal and leaves Kanso running behind its tray icon, so notifications keep coming. Quit Kanso in the tray menu or the palette quits it. `quit_to_tray = false` brings the old `q` back.
+
+#### Back and forward
+
+- `Alt+←` and `Alt+→` go back to where you were and forward again, as in a browser: every view, ticket, merge request, Claude session, Slack conversation, meeting, Sentry issue or mail thread you open is a step.
+- `kanso back` and `kanso forward` do the same from outside, so the desktop can bind your mouse's back and forward buttons to them. The README shows how on Hyprland.
+
+#### Calendar
+
+- The Outlook view is now called Calendar.
+- `Enter` on a meeting opens a menu: open its details, accept, accept tentatively or decline (this meeting or the whole series), answer with a note, join, open in the browser or copy the link.
+- The same actions are in the command palette (`Ctrl+K`), where meetings can also be searched.
+
+### Other changes
+
+- Settings is always `Alt+9`, whichever views are on.
+- Slack, Calendar, Sentry and Mail disappear completely while turned off: no tab, no `Alt` number, no hints or palette commands. The other tabs keep counting from 1. Turning one off in Settings takes effect at once.
 
 ## 0.7.0 (2026-12-17)
 
