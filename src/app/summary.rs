@@ -11,7 +11,9 @@ use jiff::ZonedDateTime as Zoned;
 use jiff::civil::Date;
 
 use super::cmd::Cmd;
-use super::state::{Notice, State, Summary, SummaryRun};
+use super::dashboard::Subject;
+use super::keymap::Action;
+use super::state::{DashboardPane, Notice, State, Summary, SummaryRun};
 use crate::domain::StatusCategory;
 use crate::domain::summary::DailySummary;
 
@@ -147,7 +149,142 @@ pub fn fold(state: &mut State) -> Vec<Cmd> {
     };
     on.folded = !on.folded;
     state.lane_prefs.summary_folded = on.folded;
+    if on.folded {
+        state.dashboard.pane = DashboardPane::List;
+    }
     vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())]
+}
+
+/// What a reference in the summary opens: a ticket key, or a merge request
+/// Kanso knows. People, channels and times open nothing.
+pub fn subject_of(state: &State, reference: &str) -> Option<Subject> {
+    let reference = reference.trim();
+    if reference.contains('!') {
+        return state.gitlab.find(reference).map(Subject::Mr);
+    }
+    match crate::domain::link::keys_in(reference).as_slice() {
+        [key] if key.0 == reference => Some(Subject::Ticket(key.clone())),
+        _ => None,
+    }
+}
+
+/// The summary's references that open something, in reading order:
+/// `(item, reference, subject)`. None while it is folded.
+pub fn picks(state: &State) -> Vec<(usize, usize, Subject)> {
+    let Some(summary) = state
+        .summary
+        .on()
+        .filter(|on| !on.folded)
+        .and_then(|on| on.shown.as_ref())
+    else {
+        return Vec::new();
+    };
+    summary
+        .focus
+        .iter()
+        .enumerate()
+        .flat_map(|(item, focus)| {
+            focus
+                .refs
+                .iter()
+                .enumerate()
+                .filter_map(move |(at, text)| subject_of(state, text).map(|s| (item, at, s)))
+        })
+        .collect()
+}
+
+/// The pick at `(item, reference)`, else the next one, else the last.
+fn nearest(picks: &[(usize, usize, Subject)], item: usize, reference: usize) -> Option<usize> {
+    if picks.is_empty() {
+        return None;
+    }
+    let at = picks
+        .iter()
+        .position(|(i, r, _)| (*i, *r) >= (item, reference));
+    Some(at.unwrap_or(picks.len() - 1))
+}
+
+/// The selected reference, `(item, reference)`, while the summary has the keys.
+pub fn cursor(state: &State) -> Option<(usize, usize)> {
+    let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
+        return None;
+    };
+    let picks = picks(state);
+    nearest(&picks, item, reference).map(|at| (picks[at].0, picks[at].1))
+}
+
+/// What the selected reference opens, while the summary has the keys.
+pub fn picked(state: &State) -> Option<Subject> {
+    let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
+        return None;
+    };
+    let mut picks = picks(state);
+    nearest(&picks, item, reference).map(|at| picks.swap_remove(at).2)
+}
+
+/// `Tab`: the keys to the summary's references, or back to the list.
+pub fn focus(state: &mut State) -> Vec<Cmd> {
+    if matches!(state.dashboard.pane, DashboardPane::Summary { .. }) {
+        state.dashboard.pane = DashboardPane::List;
+        return vec![];
+    }
+    match picks(state).first() {
+        Some((item, reference, _)) => {
+            state.dashboard.pane = DashboardPane::Summary {
+                item: *item,
+                reference: *reference,
+            };
+        }
+        None => {
+            let why = match state.summary.on() {
+                None => "The daily summary is off: turn it on in Settings",
+                Some(on) if on.folded => "The summary is folded: z unfolds it",
+                Some(_) => "Nothing in the summary to open",
+            };
+            state.notice = Some(Notice::info(why));
+        }
+    }
+    vec![]
+}
+
+/// Moving between the summary's references, and `esc` back to the list,
+/// while it has the keys; `None` for the rest, which act on the selected
+/// reference as they do on the list's entry (`dashboard::selected`).
+pub fn key(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
+    let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
+        return None;
+    };
+    let picks = picks(state);
+    let Some(at) = nearest(&picks, item, reference) else {
+        state.dashboard.pane = DashboardPane::List;
+        return None;
+    };
+    let last = picks.len() - 1;
+    let to = match action {
+        Action::Down => (at + 1).min(last),
+        Action::Up => at.saturating_sub(1),
+        Action::Top => 0,
+        Action::Bottom => last,
+        // A whole focus item on.
+        Action::HalfPageDown => picks
+            .iter()
+            .position(|(i, _, _)| *i > picks[at].0)
+            .unwrap_or(last),
+        Action::HalfPageUp => picks
+            .iter()
+            .position(|(i, _, _)| *i + 1 >= picks[at].0)
+            .unwrap_or(0),
+        Action::Back => {
+            state.dashboard.pane = DashboardPane::List;
+            return Some(vec![]);
+        }
+        _ => return None,
+    };
+    state.dashboard.pane = DashboardPane::Summary {
+        item: picks[to].0,
+        reference: picks[to].1,
+    };
+    Some(vec![])
 }
 
 fn job(state: &State, now: &Zoned) -> Job {
@@ -606,5 +743,102 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("read already"), "{text}");
+    }
+
+    #[test]
+    fn references_open_what_kanso_knows() {
+        let state = crate::demo::state(jiff::Timestamp::now());
+        let mr = |r: &str| match subject_of(&state, r) {
+            Some(Subject::Mr(id)) => Some(id.0),
+            _ => None,
+        };
+        assert_eq!(
+            mr("shop/storefront!482").as_deref(),
+            Some("shop/storefront!482")
+        );
+        assert_eq!(mr("storefront!482").as_deref(), Some("shop/storefront!482"));
+        assert_eq!(mr("storefront!99999"), None, "not one Kanso knows");
+        assert_eq!(
+            subject_of(&state, "SHOP-142"),
+            Some(Subject::Ticket("SHOP-142".into()))
+        );
+        assert_eq!(subject_of(&state, "#storefront"), None);
+        assert_eq!(subject_of(&state, "13:00"), None);
+        assert_eq!(subject_of(&state, "Mila (SHOP-142)"), None);
+    }
+
+    #[test]
+    fn tab_picks_a_reference_that_the_dashboards_keys_then_act_on() {
+        use crate::app::msg::Msg;
+        use crate::app::state::{Focus, MrPane, View};
+        use crate::app::update::update;
+        use crate::domain::MrId;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let press = |code| Msg::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.view = View::Dashboard;
+        let listed = super::super::dashboard::selected(&state).map(|e| e.subject);
+
+        update(&mut state, press(KeyCode::Tab));
+        assert_eq!(
+            super::super::dashboard::selected(&state).map(|e| e.subject),
+            Some(Subject::Mr(MrId::new("shop/storefront", 482)))
+        );
+        let task = super::super::claude_task::current(&state).expect("a task");
+        assert!(task.label.contains("!482"), "c works on it: {}", task.label);
+
+        update(&mut state, press(KeyCode::Char('j')));
+        assert_eq!(
+            super::super::dashboard::selected(&state).map(|e| e.subject),
+            Some(Subject::Ticket("SHOP-142".into()))
+        );
+        update(&mut state, press(KeyCode::Char('G')));
+        assert_eq!(
+            super::super::dashboard::selected(&state).map(|e| e.subject),
+            Some(Subject::Ticket("SHOP-131".into())),
+            "the channel and the time open nothing and are passed over"
+        );
+        update(&mut state, press(KeyCode::Tab));
+        assert_eq!(
+            super::super::dashboard::selected(&state).map(|e| e.subject),
+            listed,
+            "tab gives the keys back to the list, where it was"
+        );
+
+        update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(
+            state.focus(),
+            Focus::Mr(MrPane::Panel {
+                cursor: 0,
+                scroll: 0
+            })
+        );
+        assert_eq!(
+            state.gitlab.selected().map(|mr| mr.id.clone()),
+            Some(MrId::new("shop/storefront", 482)),
+            "a merge request opens beside the list"
+        );
+        update(&mut state, press(KeyCode::Esc));
+        assert_eq!(state.focus(), Focus::Dashboard);
+        update(&mut state, press(KeyCode::Char('j')));
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.view, View::Board, "a ticket opens in its detail");
+        assert_eq!(state.selected_key(), Some(&"SHOP-142".into()));
+    }
+
+    #[test]
+    fn folded_or_off_tab_says_why() {
+        use crate::app::state::View;
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.view = View::Dashboard;
+        fold(&mut state);
+        focus(&mut state);
+        assert_eq!(state.dashboard.pane, DashboardPane::List);
+        assert!(state.notice.is_some());
+        state.summary = Summary::Off;
+        focus(&mut state);
+        assert_eq!(state.dashboard.pane, DashboardPane::List);
     }
 }

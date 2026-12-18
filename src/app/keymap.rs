@@ -79,6 +79,8 @@ pub enum Action {
     RegenerateSummary,
     /// `z` on the Dashboard: the summary down to its headline, or back.
     FoldSummary,
+    /// `Tab` on the Dashboard: the keys to the summary's references, or back.
+    FocusSummary,
     /// `M`: write a comment on the ticket in view.
     Comment,
     /// In an open review thread: write a reply (`r`) or resolve it (`x`).
@@ -179,6 +181,7 @@ impl Action {
         ("go_forward", Action::GoForward),
         ("regenerate_summary", Action::RegenerateSummary),
         ("fold_summary", Action::FoldSummary),
+        ("focus_summary", Action::FocusSummary),
         ("comment", Action::Comment),
         ("reply", Action::Reply),
         ("resolve", Action::Resolve),
@@ -449,6 +452,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('J') => Some(JoinMeeting),
             KeyCode::Char('S') => Some(RegenerateSummary),
             KeyCode::Char('z') => Some(FoldSummary),
+            KeyCode::Tab | KeyCode::BackTab => Some(FocusSummary),
             KeyCode::Char('M') => Some(Comment),
             KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('q') => Some(Quit),

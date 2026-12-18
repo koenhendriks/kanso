@@ -770,6 +770,39 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_picked_in_the_summary_is_drawn_reversed() {
+        use crate::app::state::DashboardPane;
+        use ratatui::style::Modifier;
+
+        let now = Timestamp::from_second(1_780_480_800).unwrap();
+        let mut state = crate::demo::state(now);
+        state.view = View::Dashboard;
+        state.dashboard.pane = DashboardPane::Summary {
+            item: 1,
+            reference: 1,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
+        terminal
+            .draw(|frame| {
+                summary::render(frame, frame.area(), &state, now);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let reversed: String = buffer
+            .content()
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            reversed.contains("SHOP-150"),
+            "the picked ticket, beside the badges: {reversed:?}"
+        );
+        assert!(!reversed.contains("SHOP-142"), "{reversed:?}");
+        assert_snapshot!("daily_summary_picking", terminal.backend().to_string());
+    }
+
+    #[test]
     fn mail_lists_the_conversations_with_the_selected_one_beside() {
         use crate::app::state::MailPane;
 

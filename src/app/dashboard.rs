@@ -29,11 +29,14 @@ pub enum Section {
     MyMrs,
     Reviews,
     Tickets,
+    /// A reference picked in the daily summary, not a list section.
+    Today,
 }
 
 impl Section {
     pub fn title(self) -> &'static str {
         match self {
+            Self::Today => "Today",
             Self::Claude => "Claude is done",
             Self::Working => "Claude is working",
             Self::MyMrs => "Your merge requests",
@@ -500,7 +503,16 @@ pub fn cursor(state: &State, entries: &[Entry]) -> Option<usize> {
         .or(Some(view.row.min(entries.len() - 1)))
 }
 
+/// The list's selected entry, or the summary's reference when the summary
+/// has the keys, so every action on the Dashboard acts on that.
 pub fn selected(state: &State) -> Option<Entry> {
+    if let Some(subject) = super::summary::picked(state) {
+        return Some(Entry {
+            section: Section::Today,
+            subject,
+            reasons: Vec::new(),
+        });
+    }
     let entries = entries(state);
     cursor(state, &entries).map(|row| entries[row].clone())
 }
@@ -533,22 +545,57 @@ pub fn fetch_details(state: &mut State) -> Vec<Cmd> {
 }
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
-    let items = entries(state);
     match action {
         Action::GroupByProject => return super::update::group_by_project(state),
         Action::RegenerateSummary => return super::summary::regenerate(state),
         Action::FoldSummary => return super::summary::fold(state),
+        Action::FocusSummary => return super::summary::focus(state),
+        Action::Quit => {
+            state.quit = true;
+            return vec![];
+        }
+        Action::Refresh => return vec![Cmd::Refresh],
         _ => {}
     }
-    let Some(row) = cursor(state, &items) else {
-        return match action {
-            Action::Quit => {
-                state.quit = true;
-                vec![]
+    if let Some(cmds) = super::summary::key(state, action) {
+        return cmds;
+    }
+    if let Some(entry) = selected(state) {
+        let subject = &entry.subject;
+        match action {
+            Action::Open => return open(state, &entry),
+            Action::Ignore => return super::ignore::ignore(state, subject.target()),
+            Action::Sessions => {
+                let key = match subject {
+                    Subject::Ticket(key) => key.clone(),
+                    Subject::Mr(id) => IssueKey(id.0.clone()),
+                };
+                return super::claude_view::show_item(state, key);
             }
-            Action::Refresh => vec![Cmd::Refresh],
-            _ => vec![],
-        };
+            Action::OpenInBrowser => {
+                let url = match subject {
+                    Subject::Mr(id) => state.gitlab.get(id).map(|mr| mr.web_url.clone()),
+                    Subject::Ticket(key) => state.issue(key).map(|issue| issue.url.clone()),
+                };
+                return url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default();
+            }
+            Action::CopyLink => {
+                return match subject {
+                    Subject::Mr(id) => state.gitlab.get(id).map(super::update::copy_mr_link),
+                    Subject::Ticket(key) => state.issue(key).map(|issue| Cmd::Copy {
+                        text: issue.url.clone(),
+                        what: format!("the link to {key}"),
+                    }),
+                }
+                .into_iter()
+                .collect();
+            }
+            _ => {}
+        }
+    }
+    let items = entries(state);
+    let Some(row) = cursor(state, &items) else {
+        return vec![];
     };
     let last = items.len() - 1;
     let go = |state: &mut State, row: usize| {
@@ -556,41 +603,12 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         state.dashboard.selected = Some(items[row].id());
     };
     match action {
-        Action::Quit => state.quit = true,
-        Action::Refresh => return vec![Cmd::Refresh],
         Action::Up => go(state, row.saturating_sub(1)),
         Action::Down => go(state, (row + 1).min(last)),
         Action::HalfPageUp => go(state, row.saturating_sub(PAGE)),
         Action::HalfPageDown => go(state, (row + PAGE).min(last)),
         Action::Top => go(state, 0),
         Action::Bottom => go(state, last),
-        Action::Open => return open(state, &items[row]),
-        Action::Ignore => return super::ignore::ignore(state, items[row].subject.target()),
-        Action::Sessions => {
-            let key = match &items[row].subject {
-                Subject::Ticket(key) => key.clone(),
-                Subject::Mr(id) => IssueKey(id.0.clone()),
-            };
-            return super::claude_view::show_item(state, key);
-        }
-        Action::OpenInBrowser => {
-            let url = match &items[row].subject {
-                Subject::Mr(id) => state.gitlab.get(id).map(|mr| mr.web_url.clone()),
-                Subject::Ticket(key) => state.issue(key).map(|issue| issue.url.clone()),
-            };
-            return url.map(|url| vec![Cmd::OpenUrl(url)]).unwrap_or_default();
-        }
-        Action::CopyLink => {
-            return match &items[row].subject {
-                Subject::Mr(id) => state.gitlab.get(id).map(super::update::copy_mr_link),
-                Subject::Ticket(key) => state.issue(key).map(|issue| Cmd::Copy {
-                    text: issue.url.clone(),
-                    what: format!("the link to {key}"),
-                }),
-            }
-            .into_iter()
-            .collect();
-        }
         _ => {}
     }
     vec![]

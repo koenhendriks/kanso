@@ -59,6 +59,9 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         return message(frame, area, text);
     }
     let cursor = dashboard::cursor(state, &entries);
+    // With the summary's references having the keys, the list keeps its
+    // place but shows no cursor.
+    let listing = crate::app::summary::cursor(state).is_none();
     // The titles start in one column, after the longest reason.
     let width = entries
         .iter()
@@ -123,7 +126,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         if cursor == Some(index) {
             selected = Some((at, lines.len()));
         }
-        lines.extend(rows(state, entry, cursor == Some(index), width));
+        lines.extend(rows(state, entry, listing && cursor == Some(index), width));
         // Space after one with several reasons, so they read as its own;
         // the end of the box already shows where the last one stops.
         let next_in_section = entries
@@ -133,7 +136,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
             lines.push(Line::default());
         }
     }
-    if let Some((at, _)) = selected {
+    if let Some((at, _)) = selected.filter(|_| listing) {
         boxes[at].active = true;
     }
     let (lines, starts) = sections::boxed(boxes, area.width);

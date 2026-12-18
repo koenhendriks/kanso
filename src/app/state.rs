@@ -1271,6 +1271,18 @@ pub struct DashboardView {
     /// view's selection is this merge request and its pane is not the list.
     pub panel: Option<MrId>,
     pub filter: ListFilter,
+    pub pane: DashboardPane,
+}
+
+/// Which part of the Dashboard has the keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DashboardPane {
+    #[default]
+    List,
+    /// A reference in the daily summary (`Tab`): the `reference`th of its
+    /// `item`th focus item, which stay put until the summary is written
+    /// again.
+    Summary { item: usize, reference: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2190,6 +2202,35 @@ impl GitlabState {
             .filter_map(|id| id.0.rsplit_once('!').map(|(project, _)| project))
             .collect();
         projects.into_iter().map(str::to_owned).collect()
+    }
+
+    /// A merge request named as `group/api!4`, or as `api!4` or `!4` when
+    /// only one known merge request fits.
+    pub fn find(&self, reference: &str) -> Option<MrId> {
+        let (project, iid) = reference.rsplit_once('!')?;
+        let iid: u64 = iid.parse().ok()?;
+        let full = MrId::new(project, iid);
+        if self.get(&full).is_some() {
+            return Some(full);
+        }
+        let fits = |id: &&MrId| {
+            id.0.rsplit_once('!').is_some_and(|(path, number)| {
+                number.parse() == Ok(iid)
+                    && (project.is_empty() || path.ends_with(&format!("/{project}")))
+            })
+        };
+        let found: std::collections::BTreeSet<&MrId> = self
+            .mrs
+            .keys()
+            .chain(self.partial.keys())
+            .chain(self.searched.keys())
+            .chain(self.merged.iter().map(|mr| &mr.id))
+            .filter(fits)
+            .collect();
+        match found.len() {
+            1 => found.into_iter().next().cloned(),
+            _ => None,
+        }
     }
 
     pub fn get(&self, id: &MrId) -> Option<&MergeRequest> {

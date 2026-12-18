@@ -32,44 +32,80 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp
         );
         return rest;
     }
+    let marks = Marks {
+        openable: crate::app::summary::picks(state)
+            .into_iter()
+            .map(|(item, reference, _)| (item, reference))
+            .collect(),
+        selected: crate::app::summary::cursor(state),
+    };
     let beside = area.width >= BESIDE_FROM && !state.dashboard_panel_open();
     let (rect, rest) = if beside {
         let [rest, rect] =
             Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
                 .areas(area);
-        let lines = lines(on, rect.width.saturating_sub(4), now);
+        let (lines, _) = lines(on, &marks, rect.width.saturating_sub(4), now);
         let height = (lines.len() as u16 + 2).min(rect.height);
         (Rect { height, ..rect }, rest)
     } else {
-        let lines = lines(on, area.width.saturating_sub(4), now);
+        let (lines, _) = lines(on, &marks, area.width.saturating_sub(4), now);
         let most = (area.height * 45 / 100).max(5);
         let height = (lines.len() as u16 + 2).min(most).min(area.height);
         let [rect, rest] =
             Layout::vertical([Constraint::Length(height + 1), Constraint::Min(0)]).areas(area);
         (Rect { height, ..rect }, rest)
     };
-    let lines = lines(on, rect.width.saturating_sub(4), now);
+    let (lines, at) = lines(on, &marks, rect.width.saturating_sub(4), now);
+    // The pick stays marked while what it opened is beside the list.
+    let focused = marks.selected.is_some() && state.focus() == crate::app::state::Focus::Dashboard;
+    let hint = if focused {
+        format!(
+            " {} open · {} claude · {} back ",
+            key(state, Action::Open, "⏎"),
+            key(state, Action::Claude, "c"),
+            key(state, Action::FocusSummary, "tab")
+        )
+    } else {
+        format!(
+            " {} select · {} write again · {} fold ",
+            key(state, Action::FocusSummary, "tab"),
+            key(state, Action::RegenerateSummary, "S"),
+            key(state, Action::FoldSummary, "z")
+        )
+    };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(theme::border())
+        .border_style(if focused {
+            Style::new().fg(theme::accent())
+        } else {
+            theme::border()
+        })
         .title(title(on, now))
         .title(
             Line::from(about(on, state.spinner))
                 .alignment(Alignment::Right)
                 .style(theme::muted()),
         )
-        .title_bottom(Line::styled(
-            format!(
-                " {} write again · {} fold ",
-                key(state, Action::RegenerateSummary, "S"),
-                key(state, Action::FoldSummary, "z")
-            ),
-            theme::muted(),
-        ));
+        .title_bottom(Line::styled(hint, theme::muted()));
     let inner = block.inner(rect).inner(ratatui::layout::Margin::new(1, 0));
     frame.render_widget(block, rect);
-    frame.render_widget(Paragraph::new(lines), inner);
+    // The selected reference in sight, with a row of what follows it.
+    let scroll = at
+        .map(|at| (at + 2).saturating_sub(usize::from(inner.height)))
+        .unwrap_or(0);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        inner,
+    );
     rest
+}
+
+/// Which references open something, and the selected one, each as
+/// `(item, reference)`.
+#[derive(Default)]
+struct Marks {
+    openable: Vec<(usize, usize)>,
+    selected: Option<(usize, usize)>,
 }
 
 /// The key that does `action`, moved under `[keys]` or not.
@@ -148,8 +184,13 @@ fn folded(on: &SummaryOn, spinner: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The box's rows at `width`, wrapped.
-fn lines(on: &SummaryOn, width: u16, now: jiff::Timestamp) -> Vec<Line<'static>> {
+/// The box's rows at `width`, wrapped, and the row of the selected reference.
+fn lines(
+    on: &SummaryOn,
+    marks: &Marks,
+    width: u16,
+    now: jiff::Timestamp,
+) -> (Vec<Line<'static>>, Option<usize>) {
     let width = usize::from(width).max(20);
     let mut out = Vec::new();
     if let SummaryRun::Failed(error) = &on.run {
@@ -167,11 +208,11 @@ fn lines(on: &SummaryOn, width: u16, now: jiff::Timestamp) -> Vec<Line<'static>>
             SummaryRun::Generating { .. } => {
                 "Claude is writing today's summary from your tickets, merge requests, Slack, mail and calendar."
             }
-            SummaryRun::Failed(_) => return out,
+            SummaryRun::Failed(_) => return (out, None),
             SummaryRun::Idle => "Today's summary is written once Jira has synced, or with S.",
         };
         out.extend(wrap(waiting, width, "", "", theme::muted()));
-        return out;
+        return (out, None);
     };
     if summary.day != super::thread::local(now).date() {
         let note = if matches!(on.run, SummaryRun::Generating { .. }) {
@@ -181,16 +222,22 @@ fn lines(on: &SummaryOn, width: u16, now: jiff::Timestamp) -> Vec<Line<'static>>
         };
         out.push(Line::styled(note, theme::muted()));
     }
-    body(summary, width, &mut out);
-    out
+    let at = body(summary, marks, width, &mut out);
+    (out, at)
 }
 
-fn body(summary: &DailySummary, width: usize, out: &mut Vec<Line<'static>>) {
+fn body(
+    summary: &DailySummary,
+    marks: &Marks,
+    width: usize,
+    out: &mut Vec<Line<'static>>,
+) -> Option<usize> {
+    let mut selected_row = None;
     out.extend(wrap(&summary.headline, width, "", "", theme::bold()));
     if !summary.focus.is_empty() {
         out.push(Line::default());
     }
-    for item in &summary.focus {
+    for (index, item) in summary.focus.iter().enumerate() {
         let mut rows = wrap(&item.title, width, "", &" ".repeat(HANG), Style::new());
         if let Some(first) = rows.first_mut() {
             let mut spans = vec![badge(item.priority), Span::raw(" ")];
@@ -203,14 +250,29 @@ fn body(summary: &DailySummary, width: usize, out: &mut Vec<Line<'static>>) {
             out.extend(wrap(&item.why, width, &hang, &hang, theme::muted()));
         }
         if !item.refs.is_empty() {
-            let refs: Vec<String> = item.refs.iter().map(|r| short_ref(r)).collect();
-            out.extend(wrap(
-                &refs.join(" · "),
-                width,
-                &hang,
-                &hang,
-                Style::new().fg(theme::accent()),
-            ));
+            let refs: Vec<Span<'static>> = item
+                .refs
+                .iter()
+                .enumerate()
+                .map(|(at, reference)| {
+                    let mark = (index, at);
+                    let style = if marks.selected == Some(mark) {
+                        Style::new()
+                            .fg(theme::accent())
+                            .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                    } else if marks.openable.contains(&mark) {
+                        Style::new().fg(theme::accent())
+                    } else {
+                        theme::muted()
+                    };
+                    Span::styled(short_ref(reference), style)
+                })
+                .collect();
+            let (rows, row) = wrap_spans(refs, width, &hang);
+            if marks.selected.is_some_and(|(i, _)| i == index) {
+                selected_row = Some(out.len() + row.unwrap_or(0));
+            }
+            out.extend(rows);
         }
     }
     if !summary.meetings.is_empty() {
@@ -253,6 +315,38 @@ fn body(summary: &DailySummary, width: usize, out: &mut Vec<Line<'static>>) {
             theme::muted(),
         ));
     }
+    selected_row
+}
+
+/// `parts` joined by ` · ` and wrapped to `width` after `hang`, a part kept
+/// whole on one row; with the row of the part drawn reversed (selected).
+fn wrap_spans(
+    parts: Vec<Span<'static>>,
+    width: usize,
+    hang: &str,
+) -> (Vec<Line<'static>>, Option<usize>) {
+    let room = width.saturating_sub(hang.width()).max(8);
+    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut used = 0;
+    let mut selected = None;
+    for part in parts {
+        let wide = part.content.width();
+        if rows.is_empty() || (used > 0 && used + 3 + wide > room) {
+            rows.push(vec![Span::raw(hang.to_owned())]);
+            used = 0;
+        }
+        let row = rows.last_mut().expect("a row was just pushed");
+        if used > 0 {
+            row.push(Span::styled(" · ", theme::muted()));
+            used += 3;
+        }
+        if part.style.add_modifier.contains(Modifier::REVERSED) {
+            selected = Some(rows.len() - 1);
+        }
+        used += wide;
+        rows.last_mut().expect("a row was just pushed").push(part);
+    }
+    (rows.into_iter().map(Line::from).collect(), selected)
 }
 
 fn badge(priority: Priority) -> Span<'static> {
