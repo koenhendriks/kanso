@@ -453,6 +453,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('S') => Some(RegenerateSummary),
             KeyCode::Char('z') => Some(FoldSummary),
             KeyCode::Tab | KeyCode::BackTab => Some(FocusSummary),
+            KeyCode::Char('h') | KeyCode::Left => Some(Left),
+            KeyCode::Char('l') | KeyCode::Right => Some(Right),
             KeyCode::Char('M') => Some(Comment),
             KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('q') => Some(Quit),

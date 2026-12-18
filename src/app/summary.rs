@@ -247,7 +247,8 @@ pub fn focus(state: &mut State) -> Vec<Cmd> {
     vec![]
 }
 
-/// Moving between the summary's references, and `esc` back to the list,
+/// Moving between the summary's references (up and down between its focus
+/// items, left and right along one's references), and `esc` back to the list,
 /// while it has the keys; `None` for the rest, which act on the selected
 /// reference as they do on the list's entry (`dashboard::selected`).
 pub fn key(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
@@ -260,20 +261,30 @@ pub fn key(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
         return None;
     };
     let last = picks.len() - 1;
+    let item = picks[at].0;
+    // Each focus item is a row and its references the columns: up and down
+    // go to the nearest item with something to open, in the same column
+    // as far as it has one.
+    let column = picks[..at].iter().filter(|(i, _, _)| *i == item).count();
+    let in_item = |item: usize| {
+        let row: Vec<usize> = (0..picks.len()).filter(|&p| picks[p].0 == item).collect();
+        row[column.min(row.len() - 1)]
+    };
     let to = match action {
-        Action::Down => (at + 1).min(last),
-        Action::Up => at.saturating_sub(1),
-        Action::Top => 0,
-        Action::Bottom => last,
-        // A whole focus item on.
-        Action::HalfPageDown => picks
+        Action::Down | Action::HalfPageDown => picks[at..]
             .iter()
-            .position(|(i, _, _)| *i > picks[at].0)
-            .unwrap_or(last),
-        Action::HalfPageUp => picks
+            .find(|(i, _, _)| *i > item)
+            .map_or(at, |(i, _, _)| in_item(*i)),
+        Action::Up | Action::HalfPageUp => picks[..at]
             .iter()
-            .position(|(i, _, _)| *i + 1 >= picks[at].0)
-            .unwrap_or(0),
+            .rev()
+            .find(|(i, _, _)| *i < item)
+            .map_or(at, |(i, _, _)| in_item(*i)),
+        Action::Right if at < last && picks[at + 1].0 == item => at + 1,
+        Action::Left if at > 0 && picks[at - 1].0 == item => at - 1,
+        Action::Right | Action::Left => at,
+        Action::Top => in_item(picks[0].0),
+        Action::Bottom => in_item(picks[last].0),
         Action::Back => {
             state.dashboard.pane = DashboardPane::List;
             return Some(vec![]);
@@ -788,16 +799,41 @@ mod tests {
         let task = super::super::claude_task::current(&state).expect("a task");
         assert!(task.label.contains("!482"), "c works on it: {}", task.label);
 
-        update(&mut state, press(KeyCode::Char('j')));
+        let picked = |state: &State| super::super::dashboard::selected(state).map(|e| e.subject);
+        update(&mut state, press(KeyCode::Right));
         assert_eq!(
-            super::super::dashboard::selected(&state).map(|e| e.subject),
-            Some(Subject::Ticket("SHOP-142".into()))
+            picked(&state),
+            Some(Subject::Ticket("SHOP-142".into())),
+            "right: the item's next reference"
         );
-        update(&mut state, press(KeyCode::Char('G')));
+        update(&mut state, press(KeyCode::Right));
+        assert_eq!(picked(&state), Some(Subject::Ticket("SHOP-142".into())));
+        update(&mut state, press(KeyCode::Down));
         assert_eq!(
-            super::super::dashboard::selected(&state).map(|e| e.subject),
+            picked(&state),
+            Some(Subject::Ticket("SHOP-150".into())),
+            "down: the next item, in the same column"
+        );
+        update(&mut state, press(KeyCode::Left));
+        assert_eq!(
+            picked(&state),
+            Some(Subject::Mr(MrId::new("shop/storefront", 476)))
+        );
+        update(&mut state, press(KeyCode::Down));
+        assert_eq!(
+            picked(&state),
             Some(Subject::Ticket("SHOP-131".into())),
-            "the channel and the time open nothing and are passed over"
+            "the channel and the time open nothing, so their item is passed over"
+        );
+        update(&mut state, press(KeyCode::Up));
+        assert_eq!(
+            picked(&state),
+            Some(Subject::Mr(MrId::new("shop/storefront", 476)))
+        );
+        update(&mut state, press(KeyCode::Char('g')));
+        assert_eq!(
+            picked(&state),
+            Some(Subject::Mr(MrId::new("shop/storefront", 482)))
         );
         update(&mut state, press(KeyCode::Tab));
         assert_eq!(
@@ -822,7 +858,7 @@ mod tests {
         );
         update(&mut state, press(KeyCode::Esc));
         assert_eq!(state.focus(), Focus::Dashboard);
-        update(&mut state, press(KeyCode::Char('j')));
+        update(&mut state, press(KeyCode::Char('l')));
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(state.view, View::Board, "a ticket opens in its detail");
         assert_eq!(state.selected_key(), Some(&"SHOP-142".into()));
