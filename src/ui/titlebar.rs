@@ -75,9 +75,10 @@ fn tabs(state: &State, compact: bool) -> Line<'static> {
         ),
         Span::raw(" "),
     ];
-    for view in View::ALL {
+    for (i, view) in state.views().into_iter().enumerate() {
+        let number = i + 1;
         let active = view == state.view;
-        let (number, title) = if active {
+        let (number_style, title) = if active {
             (
                 theme::bold().fg(theme::accent()),
                 theme::bold()
@@ -88,14 +89,14 @@ fn tabs(state: &State, compact: bool) -> Line<'static> {
             (theme::muted(), theme::muted())
         };
         if active || !compact {
-            spans.push(Span::styled(format!(" {} ", view.number()), number));
+            spans.push(Span::styled(format!(" {number} "), number_style));
             spans.push(Span::styled(view.title(), title));
             if view == View::Claude {
                 spans.extend(claude_badge(state));
             }
             spans.push(Span::raw("  "));
         } else {
-            spans.push(Span::styled(format!(" {}", view.number()), number));
+            spans.push(Span::styled(format!(" {number}"), number_style));
             if view == View::Claude {
                 spans.extend(claude_badge(state));
             }

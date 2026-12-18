@@ -873,8 +873,9 @@ impl View {
         }
     }
 
-    /// Tab order; position + 1 is the Alt+number shortcut. Adding a view
-    /// means adding it here and giving it a renderer in `ui::view`.
+    /// Tab order. Views of what is turned off are left out
+    /// (`State::views`), and Alt+number counts the ones shown. Adding a
+    /// view means adding it here and giving it a renderer in `ui::view`.
     pub const ALL: [Self; 9] = [
         Self::Dashboard,
         Self::Board,
@@ -899,24 +900,6 @@ impl View {
             Self::Sentry => "Sentry",
             Self::Mail => "Mail",
         }
-    }
-
-    pub fn number(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|v| *v == self)
-            .map_or(0, |i| i + 1)
-    }
-
-    pub fn from_number(number: usize) -> Option<Self> {
-        Self::ALL.get(number.checked_sub(1)?).copied()
-    }
-
-    /// The tab `by` places further, wrapping around (`[` and `]`).
-    pub fn step(self, by: isize) -> Self {
-        let count = Self::ALL.len() as isize;
-        let at = Self::ALL.iter().position(|v| *v == self).unwrap_or(0) as isize;
-        Self::ALL[(at + by).rem_euclid(count) as usize]
     }
 }
 
@@ -2436,6 +2419,41 @@ pub struct State {
 }
 
 impl State {
+    /// Whether `view` is in the tabs: Slack, Outlook, Sentry and Mail only
+    /// while turned on (set up, even if failing, so the error shows).
+    pub fn shows(&self, view: View) -> bool {
+        match view {
+            View::Slack => !matches!(self.slack, Slack::Off),
+            View::Outlook => !matches!(self.outlook, Outlook::Off),
+            View::Sentry => !matches!(self.sentry, Sentry::Off),
+            View::Mail => !matches!(self.mail, Mail::Off),
+            View::Dashboard | View::Board | View::MergeRequests | View::Claude | View::Settings => {
+                true
+            }
+        }
+    }
+
+    /// The tabs, in order; position + 1 is the Alt+number shortcut.
+    pub fn views(&self) -> Vec<View> {
+        View::ALL.into_iter().filter(|v| self.shows(*v)).collect()
+    }
+
+    pub fn view_number(&self, view: View) -> Option<usize> {
+        self.views().iter().position(|v| *v == view).map(|i| i + 1)
+    }
+
+    pub fn view_at(&self, number: usize) -> Option<View> {
+        self.views().get(number.checked_sub(1)?).copied()
+    }
+
+    /// The tab `by` places from the current one, wrapping around (`[`
+    /// and `]`).
+    pub fn step_view(&self, by: isize) -> View {
+        let views = self.views();
+        let at = views.iter().position(|v| *v == self.view).unwrap_or(0) as isize;
+        views[(at + by).rem_euclid(views.len() as isize) as usize]
+    }
+
     pub fn new(scope: Scope) -> Self {
         Self {
             view: View::Board,

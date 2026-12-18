@@ -164,18 +164,35 @@ impl Command {
         }
     }
 
-    /// The key that does the same outside the palette.
+    /// The view it goes to.
+    pub fn view(self) -> Option<View> {
+        Some(match self {
+            Self::Dashboard => View::Dashboard,
+            Self::Board => View::Board,
+            Self::MergeRequests => View::MergeRequests,
+            Self::Claude => View::Claude,
+            Self::Slack => View::Slack,
+            Self::Outlook => View::Outlook,
+            Self::Sentry => View::Sentry,
+            Self::Mail => View::Mail,
+            Self::Settings => View::Settings,
+            _ => return None,
+        })
+    }
+
+    /// The key that does the same outside the palette; a view's is its
+    /// place among the tabs (`State::view_number`).
     pub fn key(self) -> &'static str {
         match self {
-            Self::Dashboard => "alt+1",
-            Self::Board => "alt+2",
-            Self::MergeRequests => "alt+3",
-            Self::Claude => "alt+4",
-            Self::Slack => "alt+5",
-            Self::Outlook => "alt+6",
-            Self::Sentry => "alt+7",
-            Self::Mail => "alt+8",
-            Self::Settings => "alt+9",
+            Self::Dashboard
+            | Self::Board
+            | Self::MergeRequests
+            | Self::Claude
+            | Self::Slack
+            | Self::Outlook
+            | Self::Sentry
+            | Self::Mail
+            | Self::Settings => "",
             Self::JoinMeeting => "J",
             Self::Refresh => "r",
             Self::Scope => "m",
@@ -679,12 +696,23 @@ fn candidates(state: &State) -> Vec<Entry> {
         .into_iter()
         .map(|(project, kind)| create_entry(project, kind))
         .collect();
-    all.extend(Command::ALL.into_iter().map(|command| Entry {
-        kind: Kind::Command,
-        target: Target::Command { command },
-        title: command.title().to_owned(),
-        text: String::new(),
-        detail: command.key().to_owned(),
+    all.extend(Command::ALL.into_iter().filter_map(|command| {
+        // A view that is turned off, and what only it does, is not offered;
+        // its Alt+number is where it sits among the views shown.
+        let detail = match command.view() {
+            Some(view) => format!("alt+{}", state.view_number(view)?),
+            None => command.key().to_owned(),
+        };
+        if command == Command::JoinMeeting && !state.shows(View::Outlook) {
+            return None;
+        }
+        Some(Entry {
+            kind: Kind::Command,
+            target: Target::Command { command },
+            title: command.title().to_owned(),
+            text: String::new(),
+            detail,
+        })
     }));
 
     let mut issues: Vec<_> = state
@@ -1799,7 +1827,13 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
 }
 
 fn go(state: &mut State, view: View) -> Vec<Cmd> {
-    update::act(state, Action::SwitchView(view.number()))
+    match state.view_number(view) {
+        Some(number) => update::act(state, Action::SwitchView(number)),
+        None => {
+            tracing::debug!(?view, "palette asked for a view that is turned off");
+            vec![]
+        }
+    }
 }
 
 fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {

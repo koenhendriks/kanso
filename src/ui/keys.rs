@@ -243,7 +243,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
         Focus::Claude(ClaudeFocus::Session) => &[
             ("ctrl-]", "sessions"),
             ("ctrl-k", "palette"),
-            ("alt+1..9", "views"),
+            ("alt+number", "views"),
             ("", "other keys go to Claude"),
         ],
         Focus::Claude(ClaudeFocus::Sidebar) => &[
@@ -484,10 +484,7 @@ pub fn keys(focus: Focus) -> &'static [Key] {
 
 /// Keys that work on every screen, except while typing.
 pub const EVERYWHERE: &[Key] = &[
-    (
-        "alt+1..9",
-        "dashboard / board / merge requests / claude / slack / outlook / sentry / mail / settings",
-    ),
+    ("alt+number", "the view with that number in the tabs"),
     ("[/]", "previous / next view"),
     ("g/G", "first / last"),
     ("ctrl-d/u", "half a page down / up"),
@@ -497,9 +494,24 @@ pub const EVERYWHERE: &[Key] = &[
     ("?", "this help"),
 ];
 
+/// The keys of the screen in view, without those of what is turned off
+/// (`E` for Sentry, `f`/`F` for Slack, `J` for a meeting).
+pub fn here(state: &crate::app::state::State) -> Vec<Key> {
+    keys(state.focus())
+        .iter()
+        .copied()
+        .filter(|(_, what)| match *what {
+            "sentry" if !matches!(state.focus(), Focus::Sentry(_)) => state.shows(View::Sentry),
+            "slack" => state.shows(View::Slack),
+            "join meeting" => state.shows(View::Outlook),
+            _ => true,
+        })
+        .collect()
+}
+
 /// The status bar's line: ` ⏎ menu  / filter  …`.
-pub fn hint_line(focus: Focus, keymap: &Keymap) -> String {
-    let parts: Vec<String> = shown(focus, keys(focus), keymap)
+pub fn hint_line(focus: Focus, list: &[Key], keymap: &Keymap) -> String {
+    let parts: Vec<String> = shown(focus, list, keymap)
         .into_iter()
         .map(|(key, what)| {
             if key.is_empty() {
@@ -626,7 +638,7 @@ mod tests {
             ("half_page_up".to_owned(), "b".to_owned()),
         ]))
         .unwrap();
-        let line = hint_line(Focus::Board, &keymap);
+        let line = hint_line(Focus::Board, keys(Focus::Board), &keymap);
         assert!(line.contains("f5 refresh"), "{line}");
         assert!(line.contains("ctrl-k/C claude"), "{line}");
         let everywhere = shown(Focus::Board, EVERYWHERE, &keymap);
@@ -634,7 +646,11 @@ mod tests {
             everywhere.iter().any(|(key, _)| key == "ctrl-d/b"),
             "{everywhere:?}"
         );
-        let typing = hint_line(Focus::Filter(View::Board), &keymap);
+        let typing = hint_line(
+            Focus::Filter(View::Board),
+            keys(Focus::Filter(View::Board)),
+            &keymap,
+        );
         assert!(typing.contains("⏎ keep"), "{typing}");
     }
 }

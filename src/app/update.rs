@@ -707,9 +707,9 @@ fn claude_titles(state: &mut State, titles: HashMap<String, String>) -> Vec<Cmd>
 
 pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     let switch = match action {
-        Action::SwitchView(number) => Some(View::from_number(number)),
-        Action::PreviousView => Some(Some(state.view.step(-1))),
-        Action::NextView => Some(Some(state.view.step(1))),
+        Action::SwitchView(number) => Some(state.view_at(number)),
+        Action::PreviousView => Some(Some(state.step_view(-1))),
+        Action::NextView => Some(Some(state.step_view(1))),
         _ => None,
     };
     if let Some(view) = switch {
@@ -3093,13 +3093,63 @@ mod tests {
         assert_eq!(selected(&state), Some("A-2"));
     }
 
+    /// Alt+number for `view`, wherever it is among the tabs shown.
+    fn to_view(state: &mut State, view: View) -> Vec<Cmd> {
+        let number = state.view_number(view).expect("the view is turned on");
+        update(
+            state,
+            alt(char::from_digit(number as u32, 10).expect("one digit")),
+        )
+    }
+
     #[test]
-    fn views_are_numbered_in_tab_order() {
-        for (i, view) in View::ALL.iter().enumerate() {
-            assert_eq!(view.number(), i + 1);
-            assert_eq!(View::from_number(i + 1), Some(*view));
-        }
-        assert_eq!(View::from_number(0), None);
+    fn views_are_numbered_in_tab_order_without_those_turned_off() {
+        let mut state = board_state();
+        let on = |state: &State| state.views();
+        assert_eq!(
+            on(&state),
+            [
+                View::Dashboard,
+                View::Board,
+                View::MergeRequests,
+                View::Claude,
+                View::Settings
+            ]
+        );
+        update(&mut state, alt('5'));
+        assert_eq!(state.view, View::Settings, "alt+5 is the fifth tab shown");
+        update(&mut state, key(']'));
+        assert_eq!(state.view, View::Dashboard, "] wraps past what is off");
+        update(&mut state, alt('8'));
+        assert_eq!(state.view, View::Dashboard, "no eighth tab");
+
+        // Set up but failing still shows, so its error can be read.
+        state.sentry = crate::app::state::Sentry::Broken("no sentry CLI".into());
+        assert_eq!(state.view_number(View::Sentry), Some(5));
+        assert_eq!(state.view_at(6), Some(View::Settings));
+        assert_eq!(state.view_at(0), None);
+    }
+
+    #[test]
+    fn turning_a_service_off_in_the_settings_takes_its_view_away_at_once() {
+        let mut state = settings_state();
+        state.sentry = crate::app::state::Sentry::Broken("no sentry CLI".into());
+        assert!(state.shows(View::Sentry));
+        let mut file = settings(&state).file.clone();
+        let enabled = crate::config::settings::FIELDS
+            .iter()
+            .position(|f| f.table == "sentry" && f.key == "enabled")
+            .unwrap();
+        file[enabled] = Some("false".into());
+        update(
+            &mut state,
+            Msg::Settings(SettingsEvent::Saved(Ok(crate::app::msg::Saved {
+                file,
+                on_restart: vec!["On"],
+            }))),
+        );
+        assert!(!state.shows(View::Sentry));
+        assert!(!state.views().contains(&View::Sentry));
     }
 
     fn gitlab_snapshot(mrs: Vec<crate::domain::MergeRequest>) -> Msg {
@@ -5437,7 +5487,7 @@ mod tests {
 
         // A Slack conversation that names a ticket: about it, with the talk.
         state.slack = slack_on();
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         update(&mut state, press(KeyCode::Enter));
         update(&mut state, slack_history("C1"));
         let task = super::super::claude_task::current(&state).unwrap();
@@ -5447,7 +5497,8 @@ mod tests {
         assert!(var(&task, "thread").contains("Is KAN-1 done?"));
 
         // The calendar is read-only: `c` opts out there, like the settings.
-        update(&mut state, alt('6'));
+        state.outlook = crate::demo::outlook_for_tests(jiff::Timestamp::now());
+        to_view(&mut state, View::Outlook);
         assert_eq!(state.view, View::Outlook);
         assert!(
             super::super::claude_task::current(&state).is_err(),
@@ -5462,7 +5513,7 @@ mod tests {
             .get_mut(&MrId::new("group/api", 4))
             .unwrap()
             .sentry_refs = vec!["API-7".into()];
-        update(&mut state, alt('7'));
+        to_view(&mut state, View::Sentry);
         assert_eq!(state.view, View::Sentry);
         let task = super::super::claude_task::current(&state).unwrap();
         assert_eq!(task.kind, PromptKind::Sentry);
@@ -5479,7 +5530,7 @@ mod tests {
         // Mail: the inbox row is about the whole inbox, a conversation
         // about itself with its thread, both in the mail folder.
         state.mail = crate::demo::mail_for_tests(jiff::Timestamp::now());
-        update(&mut state, alt('8'));
+        to_view(&mut state, View::Mail);
         assert_eq!(state.view, View::Mail);
         let task = super::super::claude_task::current(&state).unwrap();
         assert_eq!(task.kind, PromptKind::Inbox);
@@ -5501,7 +5552,7 @@ mod tests {
 
         let mut state = kan_board();
         state.outlook = crate::demo::outlook_for_tests(jiff::Timestamp::now());
-        update(&mut state, alt('6'));
+        to_view(&mut state, View::Outlook);
         let response = |state: &State, id: &str| {
             state
                 .outlook
@@ -5588,7 +5639,7 @@ mod tests {
 
         let mut state = kan_board();
         state.mail = crate::demo::mail_for_tests(jiff::Timestamp::now());
-        update(&mut state, alt('8'));
+        to_view(&mut state, View::Mail);
         update(&mut state, key('j'));
         let unread = |state: &State| super::super::mail_view::selected(state).unwrap().unread();
         assert_eq!(unread(&state), 1);
@@ -5687,7 +5738,7 @@ mod tests {
 
         let mut state = board_state();
         state.sentry = crate::app::state::Sentry::On(Box::new(crate::app::state::SentryOn::new()));
-        let cmds = update(&mut state, alt('7'));
+        let cmds = to_view(&mut state, View::Sentry);
         assert!(matches!(cmds.as_slice(), [Cmd::SentryList]), "{cmds:?}");
         assert!(
             update(&mut state, key('r')).is_empty(),
@@ -5780,7 +5831,7 @@ mod tests {
 
         let mut state = board_state();
         state.sentry = sentry_on(vec![sentry_issue("API-1", "1")]);
-        update(&mut state, alt('7'));
+        to_view(&mut state, View::Sentry);
         update(&mut state, key('x'));
         assert!(matches!(state.modal, Some(Modal::SentryStatus { .. })));
         update(&mut state, key('j'));
@@ -5851,7 +5902,7 @@ mod tests {
         let mut state = board_state();
         state.slack = slack_on();
         state.sentry = sentry_on(vec![sentry_issue("API-1", "1")]);
-        update(&mut state, alt('7'));
+        to_view(&mut state, View::Sentry);
         update(&mut state, key('f'));
         let Some(Modal::Send(send)) = &state.modal else {
             panic!("no send modal: {:?}", state.modal);
@@ -5908,7 +5959,7 @@ mod tests {
             }),
         );
         state.outlook = Outlook::On(Box::new(on));
-        update(&mut state, alt('6'));
+        to_view(&mut state, View::Outlook);
         assert_eq!(
             state.focus(),
             Focus::Outlook(OutlookFocus::Grid),
@@ -6006,7 +6057,7 @@ mod tests {
         );
         state.outlook = Outlook::On(Box::new(on));
 
-        let cmds = update(&mut state, alt('6'));
+        let cmds = to_view(&mut state, View::Outlook);
         assert_eq!(
             state.outlook_view.selected.as_deref(),
             Some("a"),
@@ -6015,7 +6066,7 @@ mod tests {
         assert_eq!(fetches(&cmds), [week], "and refreshed behind it");
         update(&mut state, alt('1'));
         assert!(
-            fetches(&update(&mut state, alt('6'))).is_empty(),
+            fetches(&to_view(&mut state, View::Outlook)).is_empty(),
             "no second fetch while one is under way"
         );
 
@@ -6030,7 +6081,7 @@ mod tests {
         );
         update(&mut state, alt('1'));
         assert!(
-            fetches(&update(&mut state, alt('6'))).is_empty(),
+            fetches(&to_view(&mut state, View::Outlook)).is_empty(),
             "fresh: not fetched again"
         );
 
@@ -6210,7 +6261,7 @@ mod tests {
                 })
                 .collect()
         };
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         assert_eq!(
             titles(&state),
             [
@@ -6301,7 +6352,7 @@ mod tests {
         };
         let mut state = kan_board();
         state.slack = slack_on();
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         update(&mut state, press(KeyCode::Enter));
         update(
             &mut state,
@@ -6502,7 +6553,7 @@ mod tests {
                 })
                 .collect()
         };
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         assert_eq!(
             listed(&state),
             [
@@ -6551,7 +6602,7 @@ mod tests {
             Some(ListRow::Section(section)) => section.section.clone(),
             other => panic!("{other:?}"),
         };
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         assert_eq!(first(&state), SlackSection::Unread);
 
         update(&mut state, press(KeyCode::Enter));
@@ -6621,7 +6672,7 @@ mod tests {
 
         let mut state = kan_board();
         state.slack = slack_on();
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         update(&mut state, press(KeyCode::Enter));
         let message = |ts: &str, files: Vec<File>| Message {
             ts: ts.into(),
@@ -6706,19 +6757,13 @@ mod tests {
         use crate::app::state::{SlackFocus, SlackPane};
 
         let mut state = kan_board();
-        update(&mut state, alt('5'));
-        assert_eq!(state.view, View::Slack);
-        assert!(update(&mut state, press(KeyCode::Enter)).is_empty());
         assert!(
-            state
-                .notice
-                .as_ref()
-                .is_some_and(|n| n.text.contains("kanso slack login")),
-            "without Slack the view says how to set it up"
+            !state.views().contains(&View::Slack),
+            "without Slack there is no Slack view"
         );
 
         state.slack = slack_on();
-        let cmds = update(&mut state, alt('5'));
+        let cmds = to_view(&mut state, View::Slack);
         assert!(matches!(cmds.as_slice(), [Cmd::SlackCounts { .. }]));
         assert_eq!(state.slack_view.conversation(), Some("C1"));
 
@@ -6820,7 +6865,7 @@ mod tests {
         update(&mut state, key('\\'));
         assert_eq!(state.view, View::Board);
         assert_eq!(selected(&state), Some("KAN-1"));
-        update(&mut state, alt('5'));
+        to_view(&mut state, View::Slack);
         update(&mut state, press(KeyCode::Esc));
         assert_eq!(state.focus(), Focus::Slack(SlackFocus::List));
     }
@@ -6828,7 +6873,7 @@ mod tests {
     #[test]
     fn c_on_the_settings_says_what_claude_is_for() {
         let mut state = board_state();
-        update(&mut state, alt('9'));
+        to_view(&mut state, View::Settings);
         update(
             &mut state,
             Msg::Settings(SettingsEvent::Loaded(Ok(vec![
@@ -6852,7 +6897,7 @@ mod tests {
 
     fn settings_state() -> State {
         let mut state = board_state();
-        let cmds = update(&mut state, alt('9'));
+        let cmds = to_view(&mut state, View::Settings);
         assert!(matches!(cmds.as_slice(), [Cmd::LoadSettings]));
         let mut file = vec![None; crate::config::settings::FIELDS.len()];
         file[field("Board")] = Some("42".into());
@@ -7076,7 +7121,7 @@ mod tests {
         assert_eq!(state.view, View::Settings, "the changes are shown");
 
         assert!(
-            update(&mut state, alt('9')).is_empty(),
+            to_view(&mut state, View::Settings).is_empty(),
             "the file is not read over the changes"
         );
         update(&mut state, key('u'));

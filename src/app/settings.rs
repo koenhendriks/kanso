@@ -1103,6 +1103,7 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
             };
             match result {
                 Ok(saved) => {
+                    let off = turned_off(&saved.file);
                     settings.file = saved.file;
                     settings.changes.clear();
                     state.notice = Some(Notice::info(if saved.on_restart.is_empty() {
@@ -1113,6 +1114,7 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
                             saved.on_restart.join(", ")
                         )
                     }));
+                    turn_off(state, &off);
                 }
                 Err(error) => state.notice = Some(Notice::error(format!("Not saved: {error}"))),
             }
@@ -1196,4 +1198,43 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
         }
     }
     vec![]
+}
+
+/// The views of what `file` turns off, among Slack, Outlook, Sentry and
+/// Mail. Turning one on needs a restart, which makes its client.
+fn turned_off(file: &[Option<String>]) -> Vec<View> {
+    [
+        ("slack", View::Slack),
+        ("outlook", View::Outlook),
+        ("sentry", View::Sentry),
+        ("mail", View::Mail),
+    ]
+    .into_iter()
+    .filter(|(table, _)| {
+        FIELDS
+            .iter()
+            .position(|f| f.table == *table && f.key == "enabled")
+            .and_then(|i| file.get(i)?.as_deref())
+            == Some("false")
+    })
+    .map(|(_, view)| view)
+    .collect()
+}
+
+/// Leaves what was turned off at once: its view goes from the tabs and its
+/// items from the palette and the other views, as after a restart.
+fn turn_off(state: &mut State, views: &[View]) {
+    for view in views {
+        if !state.shows(*view) {
+            continue;
+        }
+        tracing::info!(?view, "turned off in the settings");
+        match view {
+            View::Slack => state.slack = super::state::Slack::Off,
+            View::Outlook => state.outlook = super::state::Outlook::Off,
+            View::Sentry => state.sentry = super::state::Sentry::Off,
+            View::Mail => state.mail = super::state::Mail::Off,
+            _ => {}
+        }
+    }
 }

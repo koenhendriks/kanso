@@ -803,8 +803,9 @@ fn render_help(frame: &mut Frame, state: &State) {
         lines
     };
     let focus = state.focus();
+    let here = super::keys::here(state);
     let keys = |list| super::keys::shown(focus, list, &state.keymap);
-    let mut lines = section("Here", keys(super::keys::keys(focus)));
+    let mut lines = section("Here", keys(&here));
     lines.extend(section("Everywhere", keys(super::keys::EVERYWHERE)));
     lines.push(Line::default());
     popup(frame, "Keys", lines, " any key closes ", false);
