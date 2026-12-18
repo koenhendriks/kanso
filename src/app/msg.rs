@@ -30,6 +30,7 @@ pub enum Msg {
     Slack(SlackEvent),
     Outlook(OutlookEvent),
     Sentry(SentryEvent),
+    Summary(SummaryEvent),
     Mail(MailEvent),
     /// `updated_at`, `updated` and `status` below say which version a
     /// request was made for; an answer for an older one is dropped, so a
@@ -349,6 +350,13 @@ pub enum MailEvent {
     },
     /// The poll: list again.
     Tick,
+}
+
+#[derive(Debug)]
+pub enum SummaryEvent {
+    /// Every 30 seconds, to write the day's summary when it is due.
+    Tick,
+    Done(Result<Box<crate::domain::summary::DailySummary>, String>),
 }
 
 #[derive(Debug)]

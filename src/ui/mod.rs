@@ -22,6 +22,7 @@ mod settings;
 mod share;
 mod slack;
 pub mod statusbar;
+mod summary;
 pub mod theme;
 mod thread;
 mod titlebar;
@@ -733,6 +734,39 @@ mod tests {
             )),
         );
         assert_snapshot!("outlook_answer_menu", render(&state, 120, 30));
+    }
+
+    #[test]
+    fn the_daily_summary_shows_the_focus_by_priority_and_folds_to_a_line() {
+        use crate::app::state::{Summary, SummaryRun};
+
+        let now = Timestamp::from_second(1_780_480_800).unwrap();
+        let mut state = state();
+        state.view = View::Dashboard;
+        state.summary = crate::demo::state(now).summary;
+        if let Summary::On(on) = &mut state.summary
+            && let Some(shown) = &mut on.shown
+        {
+            shown.day = jiff::civil::date(2026, 6, 3);
+        }
+        let draw = |state: &State, width, height| {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal
+                .draw(|frame| {
+                    summary::render(frame, frame.area(), state, now);
+                })
+                .unwrap();
+            terminal.backend().to_string()
+        };
+        // Beside the list on a wide screen, so its own column.
+        assert_snapshot!("daily_summary", draw(&state, 160, 34));
+
+        let Summary::On(on) = &mut state.summary else {
+            panic!("off");
+        };
+        on.run = SummaryRun::Failed("Not logged in".into());
+        on.folded = true;
+        assert_snapshot!("daily_summary_folded", draw(&state, 100, 3));
     }
 
     #[test]

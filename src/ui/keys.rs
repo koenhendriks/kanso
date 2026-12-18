@@ -47,6 +47,8 @@ pub fn keys(focus: Focus) -> &'static [Key] {
             ("p", "by project"),
             ("i", "ignore"),
             ("J", "join meeting"),
+            ("S", "summary again"),
+            ("z", "fold summary"),
             ("[/]", "views"),
             ("r", "refresh"),
             ("q", "quit"),
@@ -506,6 +508,7 @@ pub fn here(state: &crate::app::state::State) -> Vec<Key> {
             "sentry" if !matches!(state.focus(), Focus::Sentry(_)) => state.shows(View::Sentry),
             "slack" => state.shows(View::Slack),
             "join meeting" => state.shows(View::Outlook),
+            "summary again" | "fold summary" => state.summary.on().is_some(),
             _ => true,
         })
         .collect()

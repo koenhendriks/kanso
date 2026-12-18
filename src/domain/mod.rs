@@ -12,6 +12,7 @@ pub mod repo;
 pub mod sentry;
 pub mod session;
 pub mod slack;
+pub mod summary;
 
 pub use board::{BoardLayout, ColumnDef};
 pub use filter::Scope;

@@ -296,6 +296,8 @@ pub struct LanePrefs {
     pub collapsed_people: Vec<String>,
     /// The Outlook view shows the agenda rather than the week grid (`w`).
     pub outlook_agenda: bool,
+    /// The Dashboard's daily summary shows only its headline (`z`).
+    pub summary_folded: bool,
 }
 
 impl Store {

@@ -1,0 +1,610 @@
+//! The daily summary on the Dashboard: when it is written, what Claude is
+//! shown to write it, and its answer coming back. `Cmd::GenerateSummary`
+//! runs `claude -p` (see `Executor`), after fetching the unread Slack
+//! messages the snapshot names.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::time::Instant;
+
+use jiff::ZonedDateTime as Zoned;
+use jiff::civil::Date;
+
+use super::cmd::Cmd;
+use super::state::{Notice, State, Summary, SummaryRun};
+use crate::domain::StatusCategory;
+use crate::domain::summary::DailySummary;
+
+/// Not before this hour on its own, so a Kanso left running overnight does
+/// not write the day's summary at midnight from yesterday's state.
+const EARLIEST_HOUR: i8 = 5;
+/// Ticks (`SummaryEvent::Tick`, every 30 s) after the start before it is
+/// written on its own: the other services have loaded by then.
+const SETTLED_TICKS: u32 = 2;
+const MAX_LISTED: usize = 20;
+/// Slack conversations whose unread messages are fetched for it.
+pub const MAX_SLACK: usize = 8;
+/// Unread messages kept per Slack conversation.
+pub const MAX_SLACK_MESSAGES: usize = 8;
+
+/// A Slack conversation with unread direct messages or mentions, whose
+/// messages after `last_read` the summary reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackAsk {
+    pub id: String,
+    pub label: String,
+    pub last_read: Option<String>,
+    pub mentions: u32,
+}
+
+/// What `Cmd::GenerateSummary` needs: the prompt's variables, the snapshot
+/// of everything but Slack, and what to fetch from Slack to finish it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub day: Date,
+    pub vars: Vec<(String, String)>,
+    pub snapshot: String,
+    /// `None` while Slack is off.
+    pub slack: Option<Vec<SlackAsk>>,
+    /// Slack user ids to names, for the messages' authors.
+    pub names: HashMap<String, String>,
+}
+
+/// Every 30 seconds: writes today's summary once the day has one due.
+pub fn tick(state: &mut State, now: &Zoned) -> Vec<Cmd> {
+    let Summary::On(on) = &mut state.summary else {
+        return vec![];
+    };
+    on.ticks = on.ticks.saturating_add(1);
+    if !due(state, now) {
+        return vec![];
+    }
+    tracing::info!("writing today's summary");
+    start(state, now, false)
+}
+
+/// Today has no summary yet, none was tried today, Jira has synced and the
+/// rest had time to load.
+fn due(state: &State, now: &Zoned) -> bool {
+    let Summary::On(on) = &state.summary else {
+        return false;
+    };
+    let today = now.date();
+    !matches!(on.run, SummaryRun::Generating { .. })
+        && on.shown.as_ref().is_none_or(|s| s.day != today)
+        && on.tried != Some(today)
+        && now.hour() >= EARLIEST_HOUR
+        && on.ticks >= SETTLED_TICKS
+        && state.sync.last_ok.is_some()
+}
+
+/// `S` on the Dashboard, and the palette: today's summary written again.
+pub fn regenerate(state: &mut State) -> Vec<Cmd> {
+    let message = match &state.summary {
+        Summary::Off => "The daily summary is off: turn it on in Settings",
+        Summary::On(on) if matches!(on.run, SummaryRun::Generating { .. }) => {
+            "Today's summary is being written"
+        }
+        Summary::On(_) => {
+            tracing::info!("writing today's summary again");
+            return start(state, &Zoned::now(), true);
+        }
+    };
+    state.notice = Some(Notice::info(message));
+    vec![]
+}
+
+fn start(state: &mut State, now: &Zoned, asked: bool) -> Vec<Cmd> {
+    let job = job(state, now);
+    let Summary::On(on) = &mut state.summary else {
+        return vec![];
+    };
+    on.run = SummaryRun::Generating {
+        since: Instant::now(),
+        asked,
+    };
+    on.tried = Some(now.date());
+    state.dirty = true;
+    vec![Cmd::GenerateSummary(Box::new(job))]
+}
+
+/// Claude's answer, or why there is none.
+pub fn done(state: &mut State, result: Result<Box<DailySummary>, String>) -> Vec<Cmd> {
+    let Summary::On(on) = &mut state.summary else {
+        tracing::debug!("a summary came back while it is off");
+        return vec![];
+    };
+    let asked = matches!(on.run, SummaryRun::Generating { asked: true, .. });
+    match result {
+        Ok(summary) => {
+            tracing::info!(model = %summary.model, items = summary.focus.len(), "today's summary written");
+            on.shown = Some((*summary).clone());
+            on.run = SummaryRun::Idle;
+            if asked {
+                state.notice = Some(Notice::info("Today's summary is written"));
+            }
+            vec![Cmd::SaveSummary(summary)]
+        }
+        Err(error) => {
+            on.run = SummaryRun::Failed(error.clone());
+            if asked {
+                state.notice = Some(Notice::error(format!(
+                    "Could not write today's summary: {error}"
+                )));
+            }
+            vec![]
+        }
+    }
+}
+
+/// `z` on the Dashboard: the summary down to its headline, or back.
+pub fn fold(state: &mut State) -> Vec<Cmd> {
+    let Summary::On(on) = &mut state.summary else {
+        state.notice = Some(Notice::info(
+            "The daily summary is off: turn it on in Settings",
+        ));
+        return vec![];
+    };
+    on.folded = !on.folded;
+    state.lane_prefs.summary_folded = on.folded;
+    vec![Cmd::SaveLanePrefs(state.lane_prefs.clone())]
+}
+
+fn job(state: &State, now: &Zoned) -> Job {
+    let user = state
+        .me
+        .as_ref()
+        .map(|me| me.display_name.clone())
+        .unwrap_or_else(|| "a developer".to_owned());
+    let vars = vec![
+        ("user".to_owned(), user),
+        ("today".to_owned(), now.strftime("%A %-d %B %Y").to_string()),
+        ("now".to_owned(), now.strftime("%H:%M").to_string()),
+    ];
+    let (slack, names) = match state.slack.on() {
+        Some(_) => {
+            let (asks, names) = slack_asks(state);
+            (Some(asks), names)
+        }
+        None => (None, HashMap::new()),
+    };
+    Job {
+        day: now.date(),
+        vars,
+        snapshot: snapshot(state, now),
+        slack,
+        names,
+    }
+}
+
+/// What Kanso knows right now, as Markdown for Claude: what the Dashboard
+/// lists and why, my tickets, my merge requests and reviews, mail and the
+/// calendar. Slack follows from `slack_section`, once fetched.
+pub fn snapshot(state: &State, now: &Zoned) -> String {
+    let mut out = String::new();
+
+    let _ = writeln!(out, "## Needs me now (the Dashboard, with why)");
+    let entries = super::dashboard::entries(state);
+    if entries.is_empty() {
+        let _ = writeln!(out, "Nothing.");
+    }
+    for entry in entries.iter().take(MAX_LISTED * 2) {
+        let what = match &entry.subject {
+            super::dashboard::Subject::Ticket(key) => match state.issue(key) {
+                Some(issue) => format!("{key} \"{}\"", issue.summary),
+                None => key.0.clone(),
+            },
+            super::dashboard::Subject::Mr(id) => match state.gitlab.get(id) {
+                Some(mr) => format!("{id} \"{}\" by {}", mr.title, mr.author.name),
+                None => id.0.clone(),
+            },
+        };
+        let why: Vec<String> = entry.reasons.iter().map(|r| r.text()).collect();
+        let _ = writeln!(
+            out,
+            "- {}: {what}: {}",
+            entry.section.title(),
+            why.join(", ")
+        );
+    }
+
+    let _ = writeln!(out, "\n## My tickets (assigned to me, not done)");
+    let mut mine: Vec<&crate::domain::Issue> = state
+        .issues
+        .values()
+        .filter(|issue| {
+            issue.status.category != StatusCategory::Done
+                && issue
+                    .assignee
+                    .as_ref()
+                    .zip(state.me.as_ref())
+                    .is_some_and(|(a, me)| a.account_id == me.account_id)
+        })
+        .collect();
+    mine.sort_by_key(|issue| {
+        (
+            issue.status.category != StatusCategory::InProgress,
+            issue.rank,
+        )
+    });
+    if mine.is_empty() {
+        let _ = writeln!(out, "None.");
+    }
+    for issue in mine.iter().take(MAX_LISTED) {
+        let mut tags = vec![issue.issue_type.clone()];
+        tags.extend(issue.priority.clone());
+        tags.push(issue.status.name.clone());
+        let sprint = issue
+            .sprint
+            .as_ref()
+            .map(|s| format!(" (sprint {})", s.name))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "- {} [{}] {}{sprint}",
+            issue.key,
+            tags.join(", "),
+            issue.summary
+        );
+    }
+
+    if state.gitlab.enabled {
+        let [authored, waiting, ..] = state.gitlab.my_lists();
+        let _ = writeln!(out, "\n## My open merge requests");
+        if authored.is_empty() {
+            let _ = writeln!(out, "None.");
+        }
+        for mr in authored.iter().take(MAX_LISTED) {
+            let _ = writeln!(out, "- {} \"{}\" [{}]", mr.id, mr.title, mr_state(mr));
+        }
+        let _ = writeln!(out, "\n## Merge requests waiting for my review");
+        if waiting.is_empty() {
+            let _ = writeln!(out, "None.");
+        }
+        for mr in waiting.iter().take(MAX_LISTED) {
+            let _ = writeln!(
+                out,
+                "- {} \"{}\" by {} [{}]",
+                mr.id,
+                mr.title,
+                mr.author.name,
+                mr_state(mr)
+            );
+        }
+    }
+
+    if state.mail.on().is_some() {
+        let _ = writeln!(out, "\n## Mail: unread or flagged in the inbox");
+        let rows = super::mail_view::rows_unfiltered(state);
+        let wanted: Vec<_> = rows
+            .iter()
+            .filter(|c| c.unread() > 0 || c.flagged())
+            .take(MAX_LISTED)
+            .collect();
+        if wanted.is_empty() {
+            let _ = writeln!(out, "Nothing.");
+        }
+        for c in wanted {
+            let m = c.latest();
+            let when = m
+                .date
+                .map(|at| {
+                    at.to_zoned_datetime(now.time_zone().clone())
+                        .strftime("%a %-d %b %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let mut marks = Vec::new();
+            if c.unread() > 0 {
+                marks.push(format!("{} unread", c.unread()));
+            }
+            if c.flagged() {
+                marks.push("flagged".to_owned());
+            }
+            let _ = writeln!(
+                out,
+                "- {when} · {} <{}> · {} ({})",
+                m.from.label(),
+                m.from.email,
+                m.subject,
+                marks.join(", ")
+            );
+        }
+    }
+
+    if let Some(events) = super::outlook_view::this_weeks_events(state) {
+        let _ = writeln!(
+            out,
+            "\n## Calendar today (it is {} now)",
+            now.strftime("%H:%M")
+        );
+        let today: Vec<_> = events.iter().filter(|e| e.day() == now.date()).collect();
+        if today.is_empty() {
+            let _ = writeln!(out, "No meetings.");
+        }
+        for e in today {
+            let mut about = Vec::new();
+            if e.cancelled {
+                about.push("cancelled".to_owned());
+            }
+            about.extend(e.location.clone().filter(|l| !l.is_empty()));
+            if e.online_join_url.is_some() {
+                about.push("online".to_owned());
+            }
+            if let Some(organizer) = &e.meeting.organizer {
+                about.push(format!("organizer {}", organizer.label()));
+            }
+            let answer = e.meeting.response.label();
+            if !answer.is_empty() {
+                about.push(format!("my answer: {answer}"));
+            }
+            let _ = writeln!(
+                out,
+                "- {} {} ({})",
+                e.time_range(),
+                e.subject,
+                about.join("; ")
+            );
+        }
+    }
+    out
+}
+
+fn mr_state(mr: &crate::domain::MergeRequest) -> String {
+    let mut tags = Vec::new();
+    if mr.draft {
+        tags.push("draft".to_owned());
+    }
+    if let Some(pipeline) = &mr.pipeline {
+        tags.push(format!(
+            "pipeline {}",
+            format!("{pipeline:?}").to_lowercase()
+        ));
+    }
+    if mr.conflicts {
+        tags.push("conflicts".to_owned());
+    }
+    if mr.unresolved_threads > 0 {
+        tags.push(format!("{} unresolved threads", mr.unresolved_threads));
+    }
+    if mr.approved {
+        tags.push("approved".to_owned());
+    } else if mr.approvals_left > 0 {
+        tags.push(format!("{} approvals left", mr.approvals_left));
+    }
+    tags.join(", ")
+}
+
+/// Conversations with unread direct messages or mentions, most first, and
+/// the names of Slack's users.
+fn slack_asks(state: &State) -> (Vec<SlackAsk>, HashMap<String, String>) {
+    let Some(on) = state.slack.on() else {
+        return (vec![], HashMap::new());
+    };
+    let super::state::Loadable::Ready(directory) = &on.directory else {
+        return (vec![], HashMap::new());
+    };
+    let mut asks: Vec<SlackAsk> = on
+        .activity
+        .iter()
+        .filter(|(_, activity)| activity.mentions > 0)
+        .filter_map(|(id, activity)| {
+            let conversation = directory.conversations.iter().find(|c| c.id == *id)?;
+            Some(SlackAsk {
+                id: id.clone(),
+                label: directory.label(conversation),
+                last_read: activity.last_read.clone(),
+                mentions: activity.mentions,
+            })
+        })
+        .collect();
+    asks.sort_by(|a, b| b.mentions.cmp(&a.mentions).then(a.label.cmp(&b.label)));
+    asks.truncate(MAX_SLACK);
+    let names = directory
+        .users
+        .iter()
+        .map(|u| (u.id.clone(), u.label().to_owned()))
+        .collect();
+    (asks, names)
+}
+
+/// The Slack part of the snapshot: each conversation's unread messages,
+/// oldest first, as fetched (`None` when that failed).
+pub fn slack_section(
+    asks: &[SlackAsk],
+    fetched: &[Option<Vec<crate::domain::slack::Message>>],
+    names: &HashMap<String, String>,
+) -> String {
+    use crate::domain::slack::{Author, time_of};
+
+    let mut out = String::from("\n## Slack: unread direct messages and mentions\n");
+    if asks.is_empty() {
+        out.push_str("Nothing.\n");
+    }
+    for (ask, messages) in asks.iter().zip(fetched) {
+        let _ = writeln!(out, "### {} ({} for me)", ask.label, ask.mentions);
+        let Some(messages) = messages else {
+            out.push_str("(could not be read)\n");
+            continue;
+        };
+        let mut unread: Vec<_> = messages
+            .iter()
+            .filter(|m| {
+                ask.last_read
+                    .as_deref()
+                    .is_none_or(|read| time_of(&m.ts) > time_of(read))
+            })
+            .collect();
+        unread.sort_by_key(|m| time_of(&m.ts));
+        let skip = unread.len().saturating_sub(MAX_SLACK_MESSAGES);
+        for m in unread.into_iter().skip(skip) {
+            let who = match &m.author {
+                Author::User(id) => names.get(id).cloned().unwrap_or_else(|| id.clone()),
+                Author::Bot(name) => name.clone(),
+            };
+            let text: String = m.text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text: String = text.chars().take(400).collect();
+            let _ = writeln!(out, "- {who}: {text}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::state::SummaryOn;
+    use crate::domain::slack::{Author, Message};
+    use crate::domain::summary::{Answer, Focus, Priority};
+    use jiff::tz::TimeZone;
+
+    fn at(hour: i8) -> Zoned {
+        jiff::civil::date(2026, 6, 3)
+            .at(hour, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap()
+    }
+
+    fn written(day: Date) -> Box<DailySummary> {
+        let answer = Answer {
+            headline: "A quiet day.".into(),
+            focus: vec![Focus {
+                priority: Priority::High,
+                title: "Review the export".into(),
+                why: String::new(),
+                refs: vec!["storefront!482".into()],
+            }],
+            meetings: vec![],
+            later: vec![],
+        };
+        Box::new(DailySummary::new(
+            day,
+            jiff::Timestamp::UNIX_EPOCH,
+            "claude-opus-5-5".into(),
+            answer,
+        ))
+    }
+
+    #[test]
+    fn the_snapshot_holds_what_needs_me_my_work_mail_and_the_calendar() {
+        let now = jiff::Timestamp::now();
+        let state = crate::demo::state(now);
+        let text = snapshot(&state, &now.to_zoned_datetime(TimeZone::system()));
+        for heading in [
+            "## Needs me now",
+            "## My tickets",
+            "## My open merge requests",
+            "## Merge requests waiting for my review",
+            "## Mail: unread or flagged",
+            "## Calendar today",
+        ] {
+            assert!(text.contains(heading), "{heading} in:\n{text}");
+        }
+        assert!(text.contains("SHOP-150"), "{text}");
+        assert!(text.contains("storefront!"), "{text}");
+    }
+
+    #[test]
+    fn written_once_a_day_after_the_first_sync_and_again_on_s() {
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.summary = Summary::On(Box::default());
+
+        // Not settled yet just after the start, then too early in the
+        // morning.
+        assert!(tick(&mut state, &at(9)).is_empty());
+        assert!(tick(&mut state, &at(3)).is_empty());
+        let cmds = tick(&mut state, &at(9));
+        let [Cmd::GenerateSummary(job)] = cmds.as_slice() else {
+            panic!("{cmds:?}");
+        };
+        assert_eq!(job.day, at(9).date());
+        assert!(job.vars.iter().any(|(name, _)| name == "user"));
+        assert!(job.slack.is_some());
+        // Not twice at once.
+        assert!(tick(&mut state, &at(9)).is_empty());
+
+        let cmds = done(&mut state, Ok(written(at(9).date())));
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveSummary(_)]));
+        assert!(state.notice.is_none(), "written on its own: no notice");
+        assert!(tick(&mut state, &at(10)).is_empty(), "today has one");
+
+        // S writes it again, and says how that went.
+        assert!(matches!(
+            regenerate(&mut state).as_slice(),
+            [Cmd::GenerateSummary(_)]
+        ));
+        done(&mut state, Err("Not logged in".into()));
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("Not logged in")
+        );
+        let Summary::On(on) = &state.summary else {
+            panic!()
+        };
+        assert!(matches!(on.run, SummaryRun::Failed(_)));
+        assert_eq!(on.shown.as_ref().unwrap().headline, "A quiet day.");
+        // A failure is not retried on its own the same day.
+        assert!(tick(&mut state, &at(11)).is_empty());
+    }
+
+    #[test]
+    fn a_failure_today_waits_for_tomorrow_or_s() {
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.summary = Summary::On(Box::new(SummaryOn {
+            ticks: SETTLED_TICKS,
+            tried: Some(at(9).date()),
+            ..Default::default()
+        }));
+        assert!(tick(&mut state, &at(12)).is_empty());
+        let tomorrow = jiff::civil::date(2026, 6, 4)
+            .at(8, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
+        assert_eq!(tick(&mut state, &tomorrow).len(), 1);
+    }
+
+    #[test]
+    fn off_it_does_nothing_and_s_says_so() {
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.summary = Summary::Off;
+        assert!(tick(&mut state, &at(9)).is_empty());
+        assert!(regenerate(&mut state).is_empty());
+        assert!(state.notice.as_ref().unwrap().text.contains("off"));
+    }
+
+    #[test]
+    fn slack_gets_the_unread_messages_with_their_authors() {
+        let message = |ts: &str, who: &str, text: &str| Message {
+            ts: ts.into(),
+            author: Author::User(who.into()),
+            text: text.into(),
+            thread_ts: None,
+            replies: 0,
+            latest_reply: None,
+            files: vec![],
+            edited: false,
+        };
+        let asks = [SlackAsk {
+            id: "D1".into(),
+            label: "Mila Peters".into(),
+            last_read: Some("1700000100.000000".into()),
+            mentions: 1,
+        }];
+        let fetched = [Some(vec![
+            message("1700000000.000000", "U1", "read already"),
+            message("1700000200.000000", "U1", "Can you look at\nthe filters?"),
+        ])];
+        let names = HashMap::from([("U1".to_owned(), "Mila Peters".to_owned())]);
+        let text = slack_section(&asks, &fetched, &names);
+        assert!(text.contains("### Mila Peters (1 for me)"), "{text}");
+        assert!(
+            text.contains("- Mila Peters: Can you look at the filters?"),
+            "{text}"
+        );
+        assert!(!text.contains("read already"), "{text}");
+    }
+}

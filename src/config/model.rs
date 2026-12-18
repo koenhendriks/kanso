@@ -31,9 +31,32 @@ pub struct Config {
     pub sentry: SentryConfig,
     #[serde(default)]
     pub mail: MailConfig,
+    #[serde(default)]
+    pub summary: SummaryConfig,
     /// Action name to key, replacing the action's own keys.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, String>,
+}
+
+/// The daily summary on the Dashboard, written by `claude -p`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SummaryConfig {
+    pub enabled: bool,
+    /// `--model`: an alias (`opus`, `sonnet`) or a full model name.
+    pub model: String,
+    /// `--effort`: low, medium, high, xhigh or max.
+    pub effort: String,
+}
+
+impl Default for SummaryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model: "opus".into(),
+            effort: "medium".into(),
+        }
+    }
 }
 
 /// Outlook mail over IMAP, signed in with OAuth (`kanso mail login`; see

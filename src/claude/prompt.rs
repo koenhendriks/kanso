@@ -29,10 +29,12 @@ pub enum PromptKind {
     Mail,
     /// The whole inbox, from the Mail view's top row.
     Inbox,
+    /// The Dashboard's daily summary, written by `claude -p`, not a session.
+    Daily,
 }
 
 impl PromptKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Ticket,
         Self::Review,
         Self::Feedback,
@@ -43,6 +45,7 @@ impl PromptKind {
         Self::Sentry,
         Self::Mail,
         Self::Inbox,
+        Self::Daily,
         Self::Chat,
     ];
 
@@ -59,6 +62,7 @@ impl PromptKind {
             Self::Sentry => "sentry.md",
             Self::Mail => "mail.md",
             Self::Inbox => "inbox.md",
+            Self::Daily => "daily.md",
         }
     }
 
@@ -75,6 +79,7 @@ impl PromptKind {
             Self::Sentry => "Sentry issue",
             Self::Mail => "Mail conversation",
             Self::Inbox => "Inbox",
+            Self::Daily => "Daily summary",
         }
     }
 
@@ -92,6 +97,7 @@ impl PromptKind {
             Self::Sentry => "looking into a Sentry issue",
             Self::Mail => "on a mail conversation",
             Self::Inbox => "going through the inbox",
+            Self::Daily => "summarizing the day",
         }
     }
 
@@ -123,6 +129,9 @@ impl PromptKind {
             Self::Inbox => {
                 "Used when c starts Claude in the Mail view on its top row, about the whole inbox."
             }
+            Self::Daily => {
+                "Used once a day, and by S on the Dashboard, to write the summary of what to focus on today."
+            }
         }
     }
 
@@ -139,6 +148,7 @@ impl PromptKind {
             Self::Sentry => include_str!("../../prompts/sentry.md"),
             Self::Mail => include_str!("../../prompts/mail.md"),
             Self::Inbox => include_str!("../../prompts/inbox.md"),
+            Self::Daily => include_str!("../../prompts/daily.md"),
         }
     }
 }

@@ -102,6 +102,17 @@ limit = 200
 # server you opened the mail (tracking pixels); false leaves them out.
 remote_images = true
 
+# The daily summary at the top of the Dashboard: what to focus on today,
+# written once a day by `claude -p` (your own Claude Code sign-in) from your
+# tickets, merge requests, unread Slack mentions, mail and calendar. S on the
+# Dashboard writes it again. What Claude is asked is prompts/daily.md.
+[summary]
+enabled = true
+# A Claude Code alias (opus, sonnet, fable, haiku) or a full model name.
+model = "opus"
+# low, medium, high, xhigh or max.
+effort = "medium"
+
 # Local checkouts Kanso can open tickets in, also set on the Settings screen.
 # Without `match` rules a ticket goes to the repo of its merge request, of a
 # component or label named like the repo or an alias, or named in its summary

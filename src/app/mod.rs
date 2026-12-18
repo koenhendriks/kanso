@@ -20,6 +20,7 @@ pub mod settings;
 pub mod share;
 pub mod slack_view;
 pub mod state;
+pub mod summary;
 pub mod textarea;
 pub mod thread;
 pub mod update;
@@ -207,6 +208,10 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
     let outlook = start_outlook(&config, store.as_ref(), &mut state).await;
     if outlook.is_some() {
         spawn_outlook_tick(tx.clone(), config.sync.outlook_interval_secs);
+    }
+    if config.summary.enabled {
+        start_summary(store.as_ref(), &mut state).await;
+        spawn_summary_tick(tx.clone());
     }
     let sentry = start_sentry(&config, store.as_ref(), &mut state).await;
     if sentry.is_some() {
@@ -754,6 +759,37 @@ fn spawn_sentry_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
 /// The Outlook view refetches the shown week on these ticks; a calendar
 /// changes slowly, so the interval is in minutes, not seconds. A second
 /// ticker marks each minute, for the line showing the present.
+/// The daily summary, with the last one written shown until today's is.
+async fn start_summary(store: Option<&Store>, state: &mut State) {
+    let mut on = state::SummaryOn {
+        folded: state.lane_prefs.summary_folded,
+        ..Default::default()
+    };
+    if let Some(store) = store {
+        match store
+            .load_value::<crate::domain::summary::DailySummary>(cmd::SUMMARY_KEY)
+            .await
+        {
+            Ok(shown) => on.shown = shown,
+            Err(err) => tracing::debug!(%err, "cached daily summary not read"),
+        }
+    }
+    state.summary = state::Summary::On(Box::new(on));
+}
+
+fn spawn_summary_tick(tx: UnboundedSender<Msg>) {
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(30));
+        every.tick().await;
+        loop {
+            every.tick().await;
+            if tx.send(Msg::Summary(msg::SummaryEvent::Tick)).is_err() {
+                return;
+            }
+        }
+    });
+}
+
 fn spawn_outlook_tick(tx: UnboundedSender<Msg>, interval_secs: u64) {
     let minute_tx = tx.clone();
     tokio::spawn(async move {

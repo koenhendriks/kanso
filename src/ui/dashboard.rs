@@ -28,6 +28,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
         }
         None => area,
     };
+    let area = super::summary::render(frame, area, state, jiff::Timestamp::now());
     let entries = dashboard::entries(state);
     let area = if state.dashboard_panel_open() {
         if let MrPane::Image { index } = state.gitlab.pane {

@@ -354,6 +354,16 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
                 result: Ok(Box::new((issue, detail))),
             }))
         }
+        Cmd::GenerateSummary(_) => {
+            let crate::app::state::Summary::On(on) = summary(Timestamp::now()) else {
+                return None;
+            };
+            let mut written = on.shown?;
+            written.at = Timestamp::now();
+            Some(Msg::Summary(crate::app::msg::SummaryEvent::Done(Ok(
+                Box::new(written),
+            ))))
+        }
         Cmd::OutlookRespond {
             id, rsvp, before, ..
         } => Some(Msg::Outlook(crate::app::msg::OutlookEvent::Responded {
@@ -570,6 +580,7 @@ pub fn state(now: Timestamp) -> State {
     state.outlook = outlook(now);
     state.sentry = sentry(now);
     state.mail = mail(now);
+    state.summary = summary(now);
 
     let session = |key: &str, id: &str, kind, label: &str, used: jiff::Span, running: bool| {
         ClaudeSession {
@@ -1420,6 +1431,73 @@ fn sentry_detail(
         ],
         request: None,
     }
+}
+
+fn summary(now: Timestamp) -> crate::app::state::Summary {
+    use crate::app::state::{Summary, SummaryOn};
+    use crate::domain::summary::{DailySummary, Focus, MeetingNote, Priority};
+    use jiff::tz::TimeZone;
+
+    let focus = |priority, title: &str, why: &str, refs: &[&str]| Focus {
+        priority,
+        title: title.into(),
+        why: why.into(),
+        refs: refs.iter().map(|r| (*r).to_owned()).collect(),
+    };
+    let summary = DailySummary {
+        day: now.to_zoned_datetime(TimeZone::system()).date(),
+        at: now - 2.hours(),
+        model: "claude-opus-5-5".into(),
+        headline: "A review-heavy morning: unblock Robin's export first, then get the \
+            card payment retry ready before the design review at 13:00."
+            .into(),
+        focus: vec![
+            focus(
+                Priority::High,
+                "Review the invoice export",
+                "Robin is waiting on you and it ships this sprint",
+                &["shop/storefront!482", "SHOP-142"],
+            ),
+            focus(
+                Priority::High,
+                "Fix the failing pipeline on the payment retry",
+                "phpunit fails, which blocks your own merge request",
+                &["shop/storefront!476", "SHOP-150"],
+            ),
+            focus(
+                Priority::Medium,
+                "Answer Mila about the search filters",
+                "She asked in #storefront before the design review",
+                &["#storefront", "13:00"],
+            ),
+            focus(
+                Priority::Low,
+                "Pick up the coupon edge cases",
+                "Next in the sprint once the above are done",
+                &["SHOP-131"],
+            ),
+        ],
+        meetings: vec![
+            MeetingNote {
+                time: "10:00 - 10:15".into(),
+                title: "Daily standup".into(),
+                note: String::new(),
+            },
+            MeetingNote {
+                time: "13:00 - 14:00".into(),
+                title: "Design review: search filters".into(),
+                note: "Bring the filter mock-ups and Mila's questions".into(),
+            },
+        ],
+        later: vec![
+            "The newsletter mails".into(),
+            "Ignored dependency updates".into(),
+        ],
+    };
+    Summary::On(Box::new(SummaryOn {
+        shown: Some(summary),
+        ..Default::default()
+    }))
 }
 
 #[cfg(test)]

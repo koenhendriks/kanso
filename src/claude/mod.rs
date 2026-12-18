@@ -3,6 +3,7 @@ pub mod context;
 pub mod launch;
 pub mod processes;
 pub mod prompt;
+pub mod summary;
 pub mod task;
 pub mod tmux;
 pub mod transcript;

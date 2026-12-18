@@ -598,6 +598,49 @@ impl Sentry {
     }
 }
 
+/// The daily summary on the Dashboard (`app/summary.rs`).
+#[derive(Debug, Default)]
+pub enum Summary {
+    #[default]
+    Off,
+    On(Box<SummaryOn>),
+}
+
+#[derive(Debug, Default)]
+pub struct SummaryOn {
+    /// The last one written, today's or an older day's until today's is.
+    pub shown: Option<crate::domain::summary::DailySummary>,
+    pub run: SummaryRun,
+    /// The day it was last written or tried, so a failure is not retried
+    /// on its own until tomorrow.
+    pub tried: Option<jiff::civil::Date>,
+    /// `SummaryEvent::Tick`s since the start.
+    pub ticks: u32,
+    /// Down to its headline (`z`).
+    pub folded: bool,
+}
+
+#[derive(Debug, Default)]
+pub enum SummaryRun {
+    #[default]
+    Idle,
+    Generating {
+        since: std::time::Instant,
+        /// Asked for with `S`, so its end is told in a notice.
+        asked: bool,
+    },
+    Failed(String),
+}
+
+impl Summary {
+    pub fn on(&self) -> Option<&SummaryOn> {
+        match self {
+            Self::On(on) => Some(on),
+            Self::Off => None,
+        }
+    }
+}
+
 /// Outlook mail over IMAP (see `docs/MAIL.md`).
 #[derive(Debug, Default)]
 pub enum Mail {
@@ -2417,6 +2460,7 @@ pub struct State {
     pub sentry: Sentry,
     pub sentry_view: SentryView,
     pub mail: Mail,
+    pub summary: Summary,
     pub mail_view: MailView,
     /// The board's project and the issue types it can create, for the
     /// palette's create commands; fetched when the palette first opens.
@@ -2537,6 +2581,7 @@ impl State {
             sentry: Sentry::Off,
             sentry_view: SentryView::default(),
             mail: Mail::Off,
+            summary: Summary::Off,
             mail_view: MailView::default(),
             create_types: None,
             spinner: 0,
@@ -3245,6 +3290,10 @@ impl State {
                 )
             || self.gitlab.sync.in_flight
             || self.outlook.on().is_some_and(|on| !on.fetching.is_empty())
+            || self
+                .summary
+                .on()
+                .is_some_and(|on| matches!(on.run, SummaryRun::Generating { .. }))
             || self
                 .sentry
                 .on()

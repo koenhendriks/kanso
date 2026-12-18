@@ -352,6 +352,13 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             sentry_view::event(state, event)
         }
+        Msg::Summary(super::msg::SummaryEvent::Tick) => {
+            super::summary::tick(state, &jiff::ZonedDateTime::now())
+        }
+        Msg::Summary(super::msg::SummaryEvent::Done(result)) => {
+            state.dirty = true;
+            super::summary::done(state, result)
+        }
         Msg::Mail(event) => {
             state.dirty = true;
             mail_view::event(state, event)
@@ -7487,7 +7494,7 @@ mod tests {
             SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
-        for _ in 0..6 {
+        for _ in 0..7 {
             update(&mut state, key('k'));
         }
         let cmds = update(&mut state, press(KeyCode::Enter));

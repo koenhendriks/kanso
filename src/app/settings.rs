@@ -1104,6 +1104,7 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
             match result {
                 Ok(saved) => {
                     let off = turned_off(&saved.file);
+                    let summary_off = is_off(&saved.file, "summary");
                     settings.file = saved.file;
                     settings.changes.clear();
                     state.notice = Some(Notice::info(if saved.on_restart.is_empty() {
@@ -1115,6 +1116,10 @@ pub fn event(state: &mut State, event: SettingsEvent) -> Vec<Cmd> {
                         )
                     }));
                     turn_off(state, &off);
+                    if summary_off && state.summary.on().is_some() {
+                        tracing::info!("the daily summary turned off in the settings");
+                        state.summary = super::state::Summary::Off;
+                    }
                 }
                 Err(error) => state.notice = Some(Notice::error(format!("Not saved: {error}"))),
             }
@@ -1210,15 +1215,18 @@ fn turned_off(file: &[Option<String>]) -> Vec<View> {
         ("mail", View::Mail),
     ]
     .into_iter()
-    .filter(|(table, _)| {
-        FIELDS
-            .iter()
-            .position(|f| f.table == *table && f.key == "enabled")
-            .and_then(|i| file.get(i)?.as_deref())
-            == Some("false")
-    })
+    .filter(|(table, _)| is_off(file, table))
     .map(|(_, view)| view)
     .collect()
+}
+
+/// `enabled = false` under `[table]` in the file.
+fn is_off(file: &[Option<String>], table: &str) -> bool {
+    FIELDS
+        .iter()
+        .position(|f| f.table == table && f.key == "enabled")
+        .and_then(|i| file.get(i)?.as_deref())
+        == Some("false")
 }
 
 /// Leaves what was turned off at once: its view goes from the tabs and its

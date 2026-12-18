@@ -104,6 +104,8 @@ Kanso opens on the Dashboard (Alt+1): what needs you now, in sections. With the 
 
 ![The Dashboard](docs/images/dashboard.png)
 
+Above the sections (beside them on a wide terminal) the **daily summary** says what to focus on today: a headline for the day, then what to work on, most important first, each with a priority (HIGH, MED, LOW), a line on why and the tickets, merge requests, meetings or people it is about, then today's meetings still to come with what to prepare, and what can wait. Claude writes it once a day, about a minute after Kanso starts and Jira has synced (not before 05:00), from what Kanso knows: the Dashboard's items and why they are there, your tickets, your merge requests and reviews, the unread messages of Slack direct messages and mentions, unread and flagged mail, and today's meetings. It runs `claude -p` with your own Claude Code sign-in, without tools, MCP servers or your settings, so it costs a few thousand tokens and takes about half a minute; it is kept for the day, also across restarts. `S` writes it again (also "Write today's summary again" in the palette), `z` folds it to its first item and back. Under Daily summary in [Settings](#settings) it can be turned off, and its model (`opus` by default) and effort (`medium`) changed, applying from the next one; what Claude is asked is the prompt file `prompts/daily.md`, which Settings opens too. Should it fail (not signed in to Claude Code, say), the box says why and `S` tries again; on its own it tries once a day.
+
 `Enter` on a merge request opens its side panel next to the list, the same panel as in the Merge requests view with the same keys (`h` or `Esc` closes it). A ticket opens in its detail on the board, and a finished Claude session in the [Claude view](#the-claude-view). `c` starts Claude for it, `s` shows its Claude sessions, `o` opens it in the browser, and `p` groups each section's merge requests by project, as in the Merge requests view (it is one setting for both; the project with the most pressing merge request comes first). The cursor stays on its item when the list changes.
 
 `i` ignores the selected ticket or merge request: it leaves the Dashboard, the board and the Merge requests view, and stops notifying, until you bring it back under Ignored in [Settings](#settings). `i` does the same on a board card (also in its `Enter` menu) and on a merge request in the Merge requests view. An ignored merge request still shows on its ticket's card and in the ticket's detail.
@@ -213,7 +215,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `p` | toggle preview pane |
 | `m` | cycle Mine + unassigned / Mine / All |
 | `P` | All, with a lane per person (you first, then by name, then Unassigned); `P` again shows one lane. Folded lanes are remembered |
-| `S` | toggle your team's sprint / all active sprints |
+| `S` | toggle your team's sprint / all active sprints; on the Dashboard, write the [daily summary](#dashboard) again |
 | `u` / `b` | fold or unfold the Unassigned / Backlog lane |
 | `r` | refresh now |
 | `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists); it opens in the Claude view |

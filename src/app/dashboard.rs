@@ -534,8 +534,11 @@ pub fn fetch_details(state: &mut State) -> Vec<Cmd> {
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     let items = entries(state);
-    if action == Action::GroupByProject {
-        return super::update::group_by_project(state);
+    match action {
+        Action::GroupByProject => return super::update::group_by_project(state),
+        Action::RegenerateSummary => return super::summary::regenerate(state),
+        Action::FoldSummary => return super::summary::fold(state),
+        _ => {}
     }
     let Some(row) = cursor(state, &items) else {
         return match action {

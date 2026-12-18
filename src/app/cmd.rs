@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use super::msg::{
     CreateFailure, Created, LaunchEvent, MailEvent, Msg, OutlookEvent, Saved, SentryEvent,
-    SettingsEvent, SlackEvent, TermEvent,
+    SettingsEvent, SlackEvent, SummaryEvent, TermEvent,
 };
 use crate::claude::chat::{self, ChatEvent, ChatProcess};
 use crate::claude::launch::LaunchSpec;
@@ -170,6 +170,10 @@ pub enum Cmd {
     JoinMeeting(String),
     /// The current week's events, for the view to open on next time.
     SaveOutlookWeek(Box<crate::domain::outlook::OutlookWeek>),
+    /// Writes the daily summary: Slack's unread messages fetched, then
+    /// `claude -p`; answers with `SummaryEvent::Done`.
+    GenerateSummary(Box<super::summary::Job>),
+    SaveSummary(Box<crate::domain::summary::DailySummary>),
     /// Answers a meeting invitation over Exchange.
     OutlookRespond {
         id: String,
@@ -338,6 +342,7 @@ pub const SLACK_RECENTS_KEY: &str = "slack.recents";
 pub const SLACK_SHARES_KEY: &str = "slack.shares";
 pub const SLACK_FOLDS_KEY: &str = "slack.folded";
 pub const OUTLOOK_WEEK_KEY: &str = "outlook.week";
+pub const SUMMARY_KEY: &str = "summary.daily";
 pub const SENTRY_KEY: &str = "sentry.issues";
 pub const MAIL_KEY: &str = "mail.inbox";
 
@@ -1745,6 +1750,32 @@ impl Executor {
                     }));
                 });
             }
+            Cmd::GenerateSummary(job) => {
+                let binary = self.config.claude.binary.clone();
+                let config = self.config.summary.clone();
+                let prompts_dir = self.prompts_dir.clone();
+                let slack = self.slack.clone();
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let request = Request::start(format!(
+                        "daily summary with {} at {} effort",
+                        config.model, config.effort
+                    ));
+                    let result = write_summary(&binary, &config, &prompts_dir, slack, *job).await;
+                    let result = request.finish(result).map(Box::new);
+                    let _ = tx.send(Msg::Summary(SummaryEvent::Done(result)));
+                });
+            }
+            Cmd::SaveSummary(summary) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.save_value(SUMMARY_KEY, *summary).await {
+                        tracing::warn!(%err, "could not cache the daily summary");
+                    }
+                });
+            }
             Cmd::SaveOutlookWeek(week) => {
                 let Some(store) = self.store.clone() else {
                     return;
@@ -2326,4 +2357,45 @@ async fn fetch_image(url: &str) -> Result<crate::app::state::ImageData, String> 
     tokio::task::spawn_blocking(move || decode_image(&bytes))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The Slack part fetched, the prompt filled in, and Claude's answer made
+/// into the day's summary.
+async fn write_summary(
+    binary: &str,
+    config: &crate::config::SummaryConfig,
+    prompts_dir: &std::path::Path,
+    slack: Option<crate::slack::SlackClient>,
+    job: super::summary::Job,
+) -> Result<crate::domain::summary::DailySummary, String> {
+    let mut snapshot = job.snapshot;
+    if let (Some(asks), Some(client)) = (&job.slack, &slack) {
+        let mut fetched = Vec::with_capacity(asks.len());
+        for ask in asks {
+            fetched.push(match crate::slack::history(client, &ask.id).await {
+                Ok(messages) => Some(messages),
+                Err(err) => {
+                    tracing::debug!(id = %ask.id, %err, "Slack messages for the summary");
+                    None
+                }
+            });
+        }
+        snapshot.push_str(&super::summary::slack_section(asks, &fetched, &job.names));
+    }
+    let template = claude::prompt::load(prompts_dir, PromptKind::Daily);
+    let mut vars = job.vars;
+    vars.push(("snapshot".to_owned(), snapshot));
+    let prompt = claude::prompt::render(&template, &vars);
+    let (answer, model) = claude::summary::write(binary, config, &prompt).await?;
+    let model = if model.is_empty() {
+        config.model.clone()
+    } else {
+        model
+    };
+    Ok(crate::domain::summary::DailySummary::new(
+        job.day,
+        Timestamp::now(),
+        model,
+        answer,
+    ))
 }

@@ -99,6 +99,7 @@ pub enum Command {
     Slack,
     Outlook,
     JoinMeeting,
+    Summary,
     Sentry,
     Mail,
     Settings,
@@ -119,7 +120,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -127,6 +128,7 @@ impl Command {
         Self::Slack,
         Self::Outlook,
         Self::JoinMeeting,
+        Self::Summary,
         Self::Sentry,
         Self::Mail,
         Self::Settings,
@@ -158,6 +160,7 @@ impl Command {
             Self::Sentry => "Go to Sentry",
             Self::Mail => "Go to Mail",
             Self::JoinMeeting => "Join the meeting under way or next",
+            Self::Summary => "Write today's summary again",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
             Self::Team => "Board: the team's sprint or all sprints",
@@ -205,6 +208,7 @@ impl Command {
             | Self::Mail
             | Self::Settings => "",
             Self::JoinMeeting => "J",
+            Self::Summary => "S",
             Self::Refresh => "r",
             Self::Scope => "m",
             Self::Team => "S",
@@ -724,7 +728,9 @@ fn candidates(state: &State) -> Vec<Entry> {
             Some(view) => format!("alt+{}", state.view_number(view)?),
             None => command.key().to_owned(),
         };
-        if command == Command::JoinMeeting && !state.shows(View::Outlook) {
+        if command == Command::JoinMeeting && !state.shows(View::Outlook)
+            || command == Command::Summary && state.summary.on().is_none()
+        {
             return None;
         }
         Some(Entry {
@@ -1947,6 +1953,12 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
         Command::Mail => go(state, View::Mail),
         Command::Settings => go(state, View::Settings),
         Command::JoinMeeting => super::outlook_view::join_upcoming(state),
+        Command::Summary => {
+            state.view = View::Dashboard;
+            let mut cmds = update::shown(state);
+            cmds.extend(super::summary::regenerate(state));
+            cmds
+        }
         Command::Refresh => vec![Cmd::Refresh],
         Command::Scope => board(state, Action::ToggleScope),
         Command::Team => board(state, Action::ToggleTeam),

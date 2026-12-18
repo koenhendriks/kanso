@@ -75,6 +75,10 @@ pub enum Action {
     /// been (`app::history`).
     GoBack,
     GoForward,
+    /// `S` on the Dashboard: write today's summary again.
+    RegenerateSummary,
+    /// `z` on the Dashboard: the summary down to its headline, or back.
+    FoldSummary,
     /// `M`: write a comment on the ticket in view.
     Comment,
     /// In an open review thread: write a reply (`r`) or resolve it (`x`).
@@ -173,6 +177,8 @@ impl Action {
         ("previous_view", Action::PreviousView),
         ("go_back", Action::GoBack),
         ("go_forward", Action::GoForward),
+        ("regenerate_summary", Action::RegenerateSummary),
+        ("fold_summary", Action::FoldSummary),
         ("comment", Action::Comment),
         ("reply", Action::Reply),
         ("resolve", Action::Resolve),
@@ -441,6 +447,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
     if view == View::Dashboard {
         return match key.code {
             KeyCode::Char('J') => Some(JoinMeeting),
+            KeyCode::Char('S') => Some(RegenerateSummary),
+            KeyCode::Char('z') => Some(FoldSummary),
             KeyCode::Char('M') => Some(Comment),
             KeyCode::Char('E') => Some(GoToSentry),
             KeyCode::Char('q') => Some(Quit),
