@@ -2,6 +2,13 @@
 
 What changed in each release (`tools/changelog.sh`): its notes in `docs/releases`, or the commits between the release tags.
 
+## 0.10.1 (2026-12-21)
+
+### Changes
+
+- The `kanso-mail` skill for Claude Code stays up to date. Once installed with `kanso mail skill`, Kanso rewrites it each time it starts when it differs from the one this version ships, so Claude always knows the mail and calendar commands your `kanso` has. A skill you never installed is left alone.
+- The README shows how to let Claude read your mail anywhere without asking: allow `Bash(kanso mail list:*)`, `search`, `show`, `thread`, `folders` and `Bash(kanso outlook events:*)` in `~/.claude/settings.json`. Archiving, moving, flagging and answering invitations keep asking.
+
 ## 0.10.0 (2026-12-21)
 
 ### Highlights
