@@ -9,6 +9,7 @@ pub mod cli;
 pub mod parse;
 pub mod workspace;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -325,6 +326,22 @@ impl MailClient {
         found
     }
 
+    /// The text of each of `uids` in `folder`, over one connection; a
+    /// message that is gone is left out.
+    pub async fn texts(
+        &self,
+        folder: &str,
+        uids: &[u32],
+    ) -> Result<HashMap<u32, String>, MailError> {
+        if uids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut imap = self.connect().await?;
+        let found = timed(texts(&mut imap, folder, uids)).await;
+        let _ = imap.logout().await;
+        found
+    }
+
     /// The conversation `uid` is in, oldest first: the messages in `folder`
     /// and in Sent with its subject that link to it, with their text.
     pub async fn thread(
@@ -515,6 +532,25 @@ async fn message(
         parse::message(&fetched(folder, fetch, raw)),
         parse::body(raw),
     ))
+}
+
+async fn texts(
+    imap: &mut Imap,
+    folder: &str,
+    uids: &[u32],
+) -> Result<HashMap<u32, String>, MailError> {
+    imap.examine(folder).await.map_err(imap_error)?;
+    let fetches: Vec<Fetch> = imap
+        .uid_fetch(uid_set(uids), "(UID BODY.PEEK[])")
+        .await
+        .map_err(imap_error)?
+        .try_collect()
+        .await
+        .map_err(imap_error)?;
+    Ok(fetches
+        .iter()
+        .filter_map(|f| Some((f.uid?, parse::body(f.body()?).text)))
+        .collect())
 }
 
 /// The words of a subject IMAP can search on: without reply and forward

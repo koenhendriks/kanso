@@ -28,6 +28,15 @@ const MAX_LISTED: usize = 20;
 pub const MAX_SLACK: usize = 8;
 /// Unread messages kept per Slack conversation.
 pub const MAX_SLACK_MESSAGES: usize = 8;
+/// Inbox conversations shown to it: read ones too, since a mail asking
+/// for something stays a task after it is opened, until it is archived.
+const MAX_MAIL: usize = 40;
+/// How far back read mail in the inbox still counts.
+const MAIL_DAYS: i64 = 14;
+/// A message this large carries attachments: its text is not fetched.
+const MAX_MAIL_BYTES: u32 = 1 << 20;
+/// Characters kept of a mail's text.
+const MAIL_EXCERPT: usize = 500;
 
 /// A Slack conversation with unread direct messages or mentions, whose
 /// messages after `last_read` the summary reads.
@@ -39,8 +48,16 @@ pub struct SlackAsk {
     pub mentions: u32,
 }
 
+/// An inbox conversation the summary lists, and the message whose text it
+/// fetches (`None` when too large to fetch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailAsk {
+    pub line: String,
+    pub uid: Option<u32>,
+}
+
 /// What `Cmd::GenerateSummary` needs: the prompt's variables, the snapshot
-/// of everything but Slack, and what to fetch from Slack to finish it.
+/// of everything but Slack and mail, and what to fetch to finish it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     pub day: Date,
@@ -50,6 +67,8 @@ pub struct Job {
     pub slack: Option<Vec<SlackAsk>>,
     /// Slack user ids to names, for the messages' authors.
     pub names: HashMap<String, String>,
+    /// `None` while mail is off.
+    pub mail: Option<Vec<MailAsk>>,
 }
 
 /// Every 30 seconds: writes today's summary once the day has one due.
@@ -322,12 +341,14 @@ fn job(state: &State, now: &Zoned) -> Job {
         snapshot: snapshot(state, now),
         slack,
         names,
+        mail: state.mail.on().map(|_| mail_asks(state, now)),
     }
 }
 
 /// What Kanso knows right now, as Markdown for Claude: what the Dashboard
-/// lists and why, my tickets, my merge requests and reviews, mail and the
-/// calendar. Slack follows from `slack_section`, once fetched.
+/// lists and why, my tickets, my merge requests and reviews, and the
+/// calendar. Slack and mail follow from `slack_section` and `mail_section`,
+/// once fetched.
 pub fn snapshot(state: &State, now: &Zoned) -> String {
     let mut out = String::new();
 
@@ -421,45 +442,6 @@ pub fn snapshot(state: &State, now: &Zoned) -> String {
         }
     }
 
-    if state.mail.on().is_some() {
-        let _ = writeln!(out, "\n## Mail: unread or flagged in the inbox");
-        let rows = super::mail_view::rows_unfiltered(state);
-        let wanted: Vec<_> = rows
-            .iter()
-            .filter(|c| c.unread() > 0 || c.flagged())
-            .take(MAX_LISTED)
-            .collect();
-        if wanted.is_empty() {
-            let _ = writeln!(out, "Nothing.");
-        }
-        for c in wanted {
-            let m = c.latest();
-            let when = m
-                .date
-                .map(|at| {
-                    at.to_zoned_datetime(now.time_zone().clone())
-                        .strftime("%a %-d %b %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let mut marks = Vec::new();
-            if c.unread() > 0 {
-                marks.push(format!("{} unread", c.unread()));
-            }
-            if c.flagged() {
-                marks.push("flagged".to_owned());
-            }
-            let _ = writeln!(
-                out,
-                "- {when} · {} <{}> · {} ({})",
-                m.from.label(),
-                m.from.email,
-                m.subject,
-                marks.join(", ")
-            );
-        }
-    }
-
     if let Some(events) = super::outlook_view::this_weeks_events(state) {
         let _ = writeln!(
             out,
@@ -521,6 +503,95 @@ fn mr_state(mr: &crate::domain::MergeRequest) -> String {
         tags.push(format!("{} approvals left", mr.approvals_left));
     }
     tags.join(", ")
+}
+
+/// The inbox's conversations, newest first: the unread and flagged ones,
+/// and the rest of the last `MAIL_DAYS` days.
+pub fn mail_asks(state: &State, now: &Zoned) -> Vec<MailAsk> {
+    let Some(on) = state.mail.on() else {
+        return vec![];
+    };
+    let since = now.timestamp() - jiff::SignedDuration::from_hours(24 * MAIL_DAYS);
+    let mine = |a: &crate::domain::mail::Address| a.email.eq_ignore_ascii_case(&on.user);
+    super::mail_view::rows_unfiltered(state)
+        .iter()
+        .filter(|c| c.unread() > 0 || c.flagged() || c.latest().date.is_some_and(|d| d >= since))
+        .take(MAX_MAIL)
+        .map(|c| {
+            let m = c.latest();
+            let when = m
+                .date
+                .map(|at| {
+                    at.to_zoned_datetime(now.time_zone().clone())
+                        .strftime("%a %-d %b %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let mut marks = Vec::new();
+            match c.unread() {
+                0 => marks.push("read".to_owned()),
+                n => marks.push(format!("{n} unread")),
+            }
+            if c.flagged() {
+                marks.push("flagged".to_owned());
+            }
+            if mine(&m.from) {
+                marks.push("last message is mine".to_owned());
+            } else if c.messages.iter().any(|m| m.answered) {
+                marks.push("I replied".to_owned());
+            }
+            if c.messages.len() > 1 {
+                marks.push(format!("{} messages", c.messages.len()));
+            }
+            MailAsk {
+                line: format!(
+                    "{when} · {} <{}> · {} ({})",
+                    m.from.label(),
+                    m.from.email,
+                    m.subject,
+                    marks.join(", ")
+                ),
+                uid: (m.size <= MAX_MAIL_BYTES).then_some(m.uid),
+            }
+        })
+        .collect()
+}
+
+/// The mail part of the snapshot: each conversation with the start of its
+/// latest message's text, as fetched by uid.
+pub fn mail_section(asks: &[MailAsk], texts: &HashMap<u32, String>) -> String {
+    let mut out = format!(
+        "\n## Mail in the inbox (unread, flagged, or from the last {MAIL_DAYS} days; newest first)\n"
+    );
+    if asks.is_empty() {
+        out.push_str("Nothing.\n");
+    }
+    for ask in asks {
+        let _ = writeln!(out, "- {}", ask.line);
+        let Some(text) = ask.uid.and_then(|uid| texts.get(&uid)) else {
+            continue;
+        };
+        // Newsletters pad their preview line with invisible characters.
+        let text: String = crate::domain::mail::strip_quoted(text)
+            .chars()
+            .filter(|c| {
+                !matches!(
+                    c,
+                    '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}' | '\u{034f}' | '\u{00ad}'
+                )
+            })
+            .collect();
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let mut excerpt: String = text.chars().take(MAIL_EXCERPT).collect();
+        if excerpt.len() < text.len() {
+            excerpt.push('…');
+        }
+        let _ = writeln!(out, "  > {excerpt}");
+    }
+    out
 }
 
 /// Conversations with unread direct messages or mentions, most first, and
@@ -643,13 +714,75 @@ mod tests {
             "## My tickets",
             "## My open merge requests",
             "## Merge requests waiting for my review",
-            "## Mail: unread or flagged",
             "## Calendar today",
         ] {
             assert!(text.contains(heading), "{heading} in:\n{text}");
         }
         assert!(text.contains("SHOP-150"), "{text}");
         assert!(text.contains("storefront!"), "{text}");
+        let mail = mail_section(
+            &mail_asks(&state, &now.to_zoned_datetime(TimeZone::system())),
+            &HashMap::new(),
+        );
+        assert!(mail.contains("## Mail in the inbox"), "{mail}");
+    }
+
+    #[test]
+    fn mail_asking_for_something_counts_after_it_is_read() {
+        use crate::app::state::{Loadable, Mail, MailOn};
+        use crate::domain::mail::tests::message;
+
+        let now = at(9);
+        let day = 24 * 3600;
+        let t = now.timestamp().as_second();
+        let hr = |uid: u32, subject: &str, days_ago: i64| {
+            let mut m = message(uid, &format!("{uid}"), &[], subject, t - days_ago * day);
+            m.from.name = "HR Acme".into();
+            m.from.email = "hr@acme.example".into();
+            m.seen = true;
+            m
+        };
+        let read = hr(1, "Create your account", 5);
+        let old = hr(2, "Last month's newsletter", 20);
+        let mut unread_old = hr(3, "Still open", 30);
+        unread_old.seen = false;
+        unread_old.answered = true;
+        let mut large = hr(4, "Scans attached", 1);
+        large.size = 5 << 20;
+        let mut messages = vec![read, old, unread_old, large];
+        crate::domain::mail::group(&mut messages);
+        let mut on = MailOn::new("robin@acme.example".into());
+        on.messages = Loadable::Ready(messages);
+        let mut state = crate::demo::state(now.timestamp());
+        state.mail = Mail::On(Box::new(on));
+
+        let asks = mail_asks(&state, &now);
+        let subjects: Vec<&str> = asks
+            .iter()
+            .map(|a| a.line.split(" · ").nth(2).unwrap_or_default())
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                "Scans attached (read)",
+                "Create your account (read)",
+                "Still open (1 unread, I replied)"
+            ]
+        );
+        assert_eq!(asks[0].uid, None, "too large to fetch");
+
+        let long = format!(
+            "\u{200c} \u{200c}\nPlease make your account before Friday.\n{}\n\nOn Monday someone wrote:\n> the old text",
+            "word ".repeat(200)
+        );
+        let texts = HashMap::from([(1, long)]);
+        let text = mail_section(&asks, &texts);
+        assert!(
+            text.contains("  > Please make your account before Friday. word"),
+            "{text}"
+        );
+        assert!(text.contains('…'), "{text}");
+        assert!(!text.contains("the old text"), "{text}");
     }
 
     #[test]

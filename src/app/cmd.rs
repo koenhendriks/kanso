@@ -1910,13 +1910,15 @@ impl Executor {
                 let config = self.config.summary.clone();
                 let prompts_dir = self.prompts_dir.clone();
                 let slack = self.slack.clone();
+                let mail = self.mail.clone();
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
                     let request = Request::start(format!(
                         "daily summary with {} at {} effort",
                         config.model, config.effort
                     ));
-                    let result = write_summary(&binary, &config, &prompts_dir, slack, *job).await;
+                    let result =
+                        write_summary(&binary, &config, &prompts_dir, slack, mail, *job).await;
                     let result = request.finish(result).map(Box::new);
                     let _ = tx.send(Msg::Summary(SummaryEvent::Done(result)));
                 });
@@ -2523,6 +2525,7 @@ async fn write_summary(
     config: &crate::config::SummaryConfig,
     prompts_dir: &std::path::Path,
     slack: Option<crate::slack::SlackClient>,
+    mail: Option<crate::mail::MailClient>,
     job: super::summary::Job,
 ) -> Result<crate::domain::summary::DailySummary, String> {
     let mut snapshot = job.snapshot;
@@ -2538,6 +2541,20 @@ async fn write_summary(
             });
         }
         snapshot.push_str(&super::summary::slack_section(asks, &fetched, &job.names));
+    }
+    if let Some(asks) = &job.mail {
+        let uids: Vec<u32> = asks.iter().filter_map(|a| a.uid).collect();
+        let texts = match &mail {
+            Some(client) => client.texts("INBOX", &uids).await.unwrap_or_else(|err| {
+                tracing::warn!(%err, "the summary reads mail without its text");
+                HashMap::new()
+            }),
+            None => {
+                tracing::debug!("the summary reads mail without its text: no mail client");
+                HashMap::new()
+            }
+        };
+        snapshot.push_str(&super::summary::mail_section(asks, &texts));
     }
     let template = claude::prompt::load(prompts_dir, PromptKind::Daily);
     let mut vars = job.vars;
