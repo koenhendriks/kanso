@@ -525,6 +525,37 @@ fn overview(list: &[Conversation]) -> String {
 /// `c`: Claude on the selected conversation, or on the whole inbox from
 /// its row, in the mail folder whose CLAUDE.md explains `kanso mail`.
 pub fn task(state: &State) -> Result<Task, String> {
+    let (on, base) = base(state)?;
+    let Some(conversation) = selected(state) else {
+        let all = rows(state);
+        let unread: usize = all.iter().map(Conversation::unread).sum();
+        let mut vars = base.vars.clone();
+        vars.extend([
+            ("conversations".to_owned(), all.len().to_string()),
+            ("unread".to_owned(), unread.to_string()),
+            ("overview".to_owned(), overview(&all)),
+        ]);
+        return Ok(Task {
+            label: "inbox".to_owned(),
+            vars,
+            ..base
+        });
+    };
+    Ok(conversation_task(on, base, &conversation))
+}
+
+/// `c` on a conversation shown outside the Mail view (a mail the daily
+/// summary names).
+pub fn task_of(state: &State, id: &str) -> Result<Task, String> {
+    let (on, base) = base(state)?;
+    let conversation = rows_unfiltered(state)
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or("That mail is no longer in the inbox")?;
+    Ok(conversation_task(on, base, &conversation))
+}
+
+fn base(state: &State) -> Result<(&super::state::MailOn, Task), String> {
     let on = match &state.mail {
         Mail::On(on) => on,
         Mail::Off => return Err("Mail is not signed in: run kanso mail login".to_owned()),
@@ -541,21 +572,10 @@ pub fn task(state: &State) -> Result<Task, String> {
         model: None,
         effort: None,
     };
-    let Some(conversation) = selected(state) else {
-        let all = rows(state);
-        let unread: usize = all.iter().map(Conversation::unread).sum();
-        let mut vars = base.vars.clone();
-        vars.extend([
-            ("conversations".to_owned(), all.len().to_string()),
-            ("unread".to_owned(), unread.to_string()),
-            ("overview".to_owned(), overview(&all)),
-        ]);
-        return Ok(Task {
-            label: "inbox".to_owned(),
-            vars,
-            ..base
-        });
-    };
+    Ok((on, base))
+}
+
+fn conversation_task(on: &super::state::MailOn, base: Task, conversation: &Conversation) -> Task {
     let latest = conversation.latest();
     let thread = match on.threads.get(conversation.id) {
         Some(Loadable::Ready(thread)) => thread
@@ -588,10 +608,10 @@ pub fn task(state: &State) -> Result<Task, String> {
         .map(|(name, value)| (name.to_owned(), value)),
     );
     let subject: String = latest.subject.chars().take(40).collect();
-    Ok(Task {
+    Task {
         label: format!("mail {subject}"),
         kind: PromptKind::Mail,
         vars,
         ..base
-    })
+    }
 }

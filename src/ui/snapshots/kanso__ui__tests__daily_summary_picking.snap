@@ -18,7 +18,7 @@ expression: terminal.backend().to_string()
 "│  LOW   Pick up the coupon edge cases                                         │"
 "│        Next in the sprint once the above are done                            │"
 "│        SHOP-131                                                              │"
-"│                                                                              │"
+"│  LOW   Check the totals of the November export                               │"
 "╰ ⏎ open · c claude · tab back ────────────────────────────────────────────────╯"
 "                                                                                "
 "                                                                                "

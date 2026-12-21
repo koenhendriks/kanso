@@ -1603,6 +1603,12 @@ fn summary(now: Timestamp) -> crate::app::state::Summary {
                 "Next in the sprint once the above are done",
                 &["SHOP-131"],
             ),
+            focus(
+                Priority::Low,
+                "Check the totals of the November export",
+                "Lars asked by mail and flagged it",
+                &["Lars Smit"],
+            ),
         ],
         meetings: vec![
             MeetingNote {

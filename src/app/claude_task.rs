@@ -58,6 +58,9 @@ fn for_focus(state: &State, focus: Focus) -> Result<Task, String> {
         }
         Focus::Dashboard => {
             use super::dashboard::{Subject, selected};
+            if let Some(super::summary::Pick::Mail(id)) = super::summary::picked(state) {
+                return super::mail_view::task_of(state, &id);
+            }
             match selected(state).map(|item| item.subject) {
                 Some(Subject::Mr(id)) => {
                     let mr = state

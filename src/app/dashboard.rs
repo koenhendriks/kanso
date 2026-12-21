@@ -506,12 +506,17 @@ pub fn cursor(state: &State, entries: &[Entry]) -> Option<usize> {
 /// The list's selected entry, or the summary's reference when the summary
 /// has the keys, so every action on the Dashboard acts on that.
 pub fn selected(state: &State) -> Option<Entry> {
-    if let Some(subject) = super::summary::picked(state) {
-        return Some(Entry {
-            section: Section::Today,
-            subject,
-            reasons: Vec::new(),
-        });
+    match super::summary::picked(state) {
+        Some(super::summary::Pick::Item(subject)) => {
+            return Some(Entry {
+                section: Section::Today,
+                subject,
+                reasons: Vec::new(),
+            });
+        }
+        // A mail is not an entry: `summary::key` opens it.
+        Some(super::summary::Pick::Mail(_)) => return None,
+        None => {}
     }
     let entries = entries(state);
     cursor(state, &entries).map(|row| entries[row].clone())

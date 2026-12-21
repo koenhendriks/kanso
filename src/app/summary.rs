@@ -15,7 +15,7 @@ use super::dashboard::Subject;
 use super::keymap::Action;
 use super::state::{DashboardPane, Notice, State, Summary, SummaryRun};
 use crate::domain::StatusCategory;
-use crate::domain::summary::DailySummary;
+use crate::domain::summary::{DailySummary, Focus};
 
 /// Not before this hour on its own, so a Kanso left running overnight does
 /// not write the day's summary at midnight from yesterday's state.
@@ -187,9 +187,59 @@ pub fn subject_of(state: &State, reference: &str) -> Option<Subject> {
     }
 }
 
+/// What a reference opens: a ticket or merge request, as on the list, or a
+/// conversation in the inbox, by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pick {
+    Item(Subject),
+    Mail(String),
+}
+
+fn pick_of(state: &State, focus: &Focus, reference: &str) -> Option<Pick> {
+    subject_of(state, reference)
+        .map(Pick::Item)
+        .or_else(|| mail_of(state, focus, reference).map(Pick::Mail))
+}
+
+/// The inbox conversation a mail sender in the summary stands for: one
+/// from that sender (by name, address, or both as the snapshot writes
+/// them), the one whose subject shares most words with the focus item when
+/// the sender has several, the newest of those.
+fn mail_of(state: &State, focus: &Focus, reference: &str) -> Option<String> {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return None;
+    }
+    let is = |a: &crate::domain::mail::Address| {
+        reference.eq_ignore_ascii_case(a.label())
+            || reference.eq_ignore_ascii_case(&a.email)
+            || reference.eq_ignore_ascii_case(&format!("{} <{}>", a.label(), a.email))
+    };
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 4)
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let about = words(&format!("{} {}", focus.title, focus.why));
+    let mut best: Option<(usize, &str)> = None;
+    // Newest first, so a tie keeps the newest.
+    for c in super::mail_view::rows_unfiltered(state) {
+        if !c.messages.iter().any(|m| is(&m.from)) {
+            continue;
+        }
+        let subject = words(&c.latest().subject);
+        let shared = about.iter().filter(|w| subject.contains(w)).count();
+        if best.is_none_or(|(most, _)| shared > most) {
+            best = Some((shared, c.id));
+        }
+    }
+    best.map(|(_, id)| id.to_owned())
+}
+
 /// The summary's references that open something, in reading order:
-/// `(item, reference, subject)`. None while it is folded.
-pub fn picks(state: &State) -> Vec<(usize, usize, Subject)> {
+/// `(item, reference, pick)`. None while it is folded.
+pub fn picks(state: &State) -> Vec<(usize, usize, Pick)> {
     let Some(summary) = state
         .summary
         .on()
@@ -207,13 +257,13 @@ pub fn picks(state: &State) -> Vec<(usize, usize, Subject)> {
                 .refs
                 .iter()
                 .enumerate()
-                .filter_map(move |(at, text)| subject_of(state, text).map(|s| (item, at, s)))
+                .filter_map(move |(at, text)| pick_of(state, focus, text).map(|p| (item, at, p)))
         })
         .collect()
 }
 
 /// The pick at `(item, reference)`, else the next one, else the last.
-fn nearest(picks: &[(usize, usize, Subject)], item: usize, reference: usize) -> Option<usize> {
+fn nearest(picks: &[(usize, usize, Pick)], item: usize, reference: usize) -> Option<usize> {
     if picks.is_empty() {
         return None;
     }
@@ -233,7 +283,7 @@ pub fn cursor(state: &State) -> Option<(usize, usize)> {
 }
 
 /// What the selected reference opens, while the summary has the keys.
-pub fn picked(state: &State) -> Option<Subject> {
+pub fn picked(state: &State) -> Option<Pick> {
     let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
         return None;
     };
@@ -308,6 +358,16 @@ pub fn key(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
             state.dashboard.pane = DashboardPane::List;
             return Some(vec![]);
         }
+        Action::Open => match &picks[at].2 {
+            Pick::Mail(id) => {
+                return Some(super::mail_view::from_palette(
+                    state,
+                    id,
+                    super::palette::Do::Open,
+                ));
+            }
+            Pick::Item(_) => return None,
+        },
         _ => return None,
     };
     state.dashboard.pane = DashboardPane::Summary {
@@ -909,6 +969,74 @@ mod tests {
         assert_eq!(subject_of(&state, "#storefront"), None);
         assert_eq!(subject_of(&state, "13:00"), None);
         assert_eq!(subject_of(&state, "Mila (SHOP-142)"), None);
+    }
+
+    #[test]
+    fn a_mail_sender_opens_their_conversation_in_the_mail_view() {
+        use crate::app::msg::Msg;
+        use crate::app::state::View;
+        use crate::app::update::update;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let press = |code| Msg::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.view = View::Dashboard;
+        update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Char('G')));
+        assert_eq!(picked(&state), Some(Pick::Mail("c-invoice".into())));
+        assert!(
+            super::super::dashboard::selected(&state).is_none(),
+            "the list's actions do not act on a mail"
+        );
+        let task = super::super::claude_task::current(&state).expect("a task");
+        assert_eq!(
+            task.label, "mail Invoice export for November",
+            "c works on it"
+        );
+
+        update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.view, View::Mail);
+        assert_eq!(state.mail_view.selected.as_deref(), Some("c-invoice"));
+    }
+
+    #[test]
+    fn a_sender_with_several_mails_picks_the_one_the_item_is_about() {
+        use crate::app::state::{Loadable, Mail, MailOn};
+        use crate::domain::mail::tests::message;
+
+        let mut messages = vec![
+            message(1, "1", &[], "Your expense report", 300),
+            message(2, "2", &[], "Create your account", 200),
+            message(3, "3", &[], "Lunch on Friday", 100),
+        ];
+        crate::domain::mail::group(&mut messages);
+        let ids: Vec<String> = messages.iter().map(|m| m.conversation.clone()).collect();
+        let mut on = MailOn::new("someone@acme.example".into());
+        on.messages = Loadable::Ready(messages);
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.mail = Mail::On(Box::new(on));
+        let item = |title: &str| Focus {
+            priority: crate::domain::summary::Priority::Low,
+            title: title.into(),
+            why: String::new(),
+            refs: vec![],
+        };
+
+        let about = |title, reference| mail_of(&state, &item(title), reference);
+        assert_eq!(
+            about("Create the HR account", "Robin Vos"),
+            Some(ids[1].clone())
+        );
+        assert_eq!(
+            about("Something else", "Robin Vos <robin@acme.example>"),
+            Some(ids[0].clone()),
+            "the newest when no subject fits"
+        );
+        assert_eq!(
+            about("Create the HR account", "robin@acme.example"),
+            Some(ids[1].clone())
+        );
+        assert_eq!(about("Create the HR account", "Mila Peters"), None);
     }
 
     #[test]
