@@ -2,6 +2,30 @@
 
 What changed in each release (`tools/changelog.sh`): its notes in `docs/releases`, or the commits between the release tags.
 
+## 0.10.0 (2026-12-21)
+
+### Highlights
+
+#### Search every Claude session on this PC
+
+The Claude view's `/` search now looks beyond the sessions Kanso started. While you type, every Claude Code session on this PC, read from its transcript, can show under **Other sessions on this PC**.
+
+- Results are ranked the way you would look for them, newest first within each step: every word in the title or folder, then in one of your prompts, a merge request link or the session id, then in what Claude answered, then a fuzzy match on the title for a typo.
+- A match that is not in the title shows where it matched, so you can tell the right session from the others.
+- **Deep search** also looks through Claude's replies (not tool calls or their output). Turn it on or off with `Ctrl-D` while typing; the status bar shows which it is.
+- `Enter` opens the session in the view. One that runs or ran in the background is attached to. Any other is continued in the background first, in the folder it ran in, then attached, so it keeps running when you leave it.
+- The transcripts are read when the Claude view opens and cached, so only the ones that changed are read again: a fraction of a second the first time, instant after that.
+
+#### A daily summary that knows your mail
+
+- The summary now weighs the mail in your inbox, read or not: a mail that asks you to do something stays on the list until you archive it, and Claude sees the start of each mail's text. Notification mail from GitLab and Jira is left to their own sections.
+- Each item is labelled with the kind of work it is (`review`, `mr`, `dev`, `jira`, `mail`, `slack`, `meeting`, `other`) in a colored column beside its priority.
+- A mail sender named in an item can be selected like a ticket or merge request: `Enter` opens their mail in the Mail view and `c` starts Claude on it.
+
+### Fixes
+
+- Background Claude sessions not started by Kanso open again. Claude Code 2.1.351 no longer accepts the full session id in `claude attach`, so opening one closed at once with "Left …; it keeps running in the background". Kanso now attaches with the short id.
+
 ## 0.9.0 (2026-12-18)
 
 ### Highlights
