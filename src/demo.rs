@@ -1504,6 +1504,7 @@ fn sent(now: Timestamp) -> Vec<crate::domain::notify::Sent> {
         body: body.into(),
         urgent: kind == EventKind::PipelineFailed,
         opens,
+        read: false,
     };
     vec![
         entry(

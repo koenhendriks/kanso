@@ -515,6 +515,7 @@ mod tests {
             body: String::new(),
             urgent: true,
             opens: Opens::Mr(crate::domain::MrId::new("shop/storefront", 482)),
+            read: false,
         };
         store
             .log_sent(vec![sent("a", 1_800_000_000), sent("b", 1_800_000_060)])

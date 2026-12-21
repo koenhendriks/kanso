@@ -106,6 +106,9 @@ pub struct Sent {
     pub body: String,
     pub urgent: bool,
     pub opens: Opens,
+    /// Opened or put away on the desktop, so no longer counted or marked new.
+    #[serde(default)]
+    pub read: bool,
 }
 
 impl Sent {
@@ -118,6 +121,7 @@ impl Sent {
             body: notification.body.clone(),
             urgent: notification.urgent,
             opens: notification.opens.clone(),
+            read: false,
         }
     }
 }

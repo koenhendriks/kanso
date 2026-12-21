@@ -336,6 +336,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             notifications_view::sent(state, sent);
             vec![]
         }
+        Msg::NotificationRead(id) => notifications_view::read(state, &id),
         Msg::OpenNotification(opens) => {
             tracing::info!(?opens, "notification clicked");
             state.dirty = true;
@@ -5685,6 +5686,7 @@ mod tests {
                 body: String::new(),
                 urgent: false,
                 opens: crate::domain::notify::Opens::Mr(MrId::new("group/api", 9)),
+                read: false,
             },
             crate::domain::notify::Sent {
                 id: "assigned".into(),
@@ -5694,6 +5696,7 @@ mod tests {
                 body: String::new(),
                 urgent: false,
                 opens: crate::domain::notify::Opens::Ticket("KAN-1".into()),
+                read: false,
             },
         ];
         to_view(&mut state, View::Notifications);

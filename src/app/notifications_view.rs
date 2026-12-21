@@ -115,15 +115,36 @@ pub fn unseen(state: &State) -> usize {
     view.sent
         .iter()
         .take_while(|sent| view.seen.is_none_or(|seen| sent.at > seen))
+        .filter(|sent| !sent.read)
         .count()
 }
 
 /// Whether `sent` came after the view was opened before this time.
 pub fn is_new(state: &State, sent: &Sent) -> bool {
-    state
+    !sent.read
+        && state
+            .notifications
+            .marked_since
+            .is_some_and(|since| sent.at > since)
+}
+
+/// A notification opened or put away on the desktop.
+pub fn read(state: &mut State, id: &str) -> Vec<Cmd> {
+    let Some(entry) = state
         .notifications
-        .marked_since
-        .is_some_and(|since| sent.at > since)
+        .sent
+        .iter_mut()
+        .find(|sent| sent.id == id)
+    else {
+        tracing::debug!(id, "a notification read that is no longer listed");
+        return vec![];
+    };
+    if entry.read {
+        return vec![];
+    }
+    entry.read = true;
+    state.dirty = true;
+    vec![Cmd::KeepSent(vec![entry.clone()])]
 }
 
 /// Newly shown notifications, put on top.
@@ -306,6 +327,7 @@ mod tests {
             body: String::new(),
             urgent: true,
             opens: Opens::Mr(MrId::new("shop/storefront", 482)),
+            read: false,
         };
         update(&mut state, Msg::Sent(vec![new.clone()]));
         assert_eq!(state.notifications.sent[0].id, new.id);
@@ -315,5 +337,35 @@ mod tests {
         assert_eq!(unseen(&state), 0);
         assert!(is_new(&state, &new), "still marked while looking");
         assert!(matches!(cmds.as_slice(), [Cmd::SaveNotificationsSeen(_)]));
+    }
+
+    #[test]
+    fn one_put_away_on_the_desktop_is_read() {
+        let mut state = demo();
+        state.view = View::Board;
+        let new = Sent {
+            id: "review_requested:shop/storefront!490".into(),
+            at: jiff::Timestamp::now(),
+            kind: EventKind::ReviewRequested,
+            title: "Review requested: storefront!490".into(),
+            body: String::new(),
+            urgent: false,
+            opens: Opens::Mr(MrId::new("shop/storefront", 490)),
+            read: false,
+        };
+        update(&mut state, Msg::Sent(vec![new.clone()]));
+        let before = unseen(&state);
+
+        let cmds = update(&mut state, Msg::NotificationRead(new.id.clone()));
+        assert_eq!(unseen(&state), before - 1);
+        assert!(state.notifications.sent[0].read);
+        assert!(matches!(cmds.as_slice(), [Cmd::KeepSent(kept)] if kept[0].read));
+
+        state.notifications.marked_since = Some(jiff::Timestamp::UNIX_EPOCH);
+        assert!(!is_new(&state, &state.notifications.sent[0]));
+        assert!(
+            update(&mut state, Msg::NotificationRead(new.id)).is_empty(),
+            "once"
+        );
     }
 }

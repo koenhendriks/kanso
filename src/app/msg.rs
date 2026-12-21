@@ -15,6 +15,8 @@ pub enum Msg {
     Key(KeyEvent),
     /// Notifications just shown on the desktop, for the Notifications view.
     Sent(Vec<crate::domain::notify::Sent>),
+    /// A desktop notification was opened or put away: it is read.
+    NotificationRead(String),
     /// A desktop notification was clicked: Kanso goes where it is about.
     OpenNotification(crate::domain::notify::Opens),
     Resize,

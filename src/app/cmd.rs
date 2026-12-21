@@ -185,6 +185,8 @@ pub enum Cmd {
     GenerateSummary(Box<super::summary::Job>),
     SaveSummary(Box<crate::domain::summary::DailySummary>),
     SaveNotificationsSeen(jiff::Timestamp),
+    /// Notifications already kept, changed (read).
+    KeepSent(Vec<Sent>),
     /// Answers a meeting invitation over Exchange.
     OutlookRespond {
         id: String,
@@ -568,19 +570,47 @@ fn show_notification(notification: &Notification, tx: &UnboundedSender<Msg>) {
     };
     tracing::info!(id = %notification.id, "notified");
     #[cfg(all(unix, not(target_os = "macos")))]
-    handle.wait_for_action(|action| {
-        if action != CLICKED {
-            return;
+    {
+        use notify_rust::{CloseReason, NotificationResponse};
+        let shown_at = std::time::Instant::now();
+        let id = notification.id.clone();
+        let result = handle.wait_for_response(|response: &NotificationResponse| match response {
+            NotificationResponse::Default => clicked(notification, tx),
+            NotificationResponse::Action(action) if action == CLICKED => clicked(notification, tx),
+            // A right click in Omarchy, or a dismiss key elsewhere. One closed
+            // at once was put away by the shell itself (do not disturb, or a
+            // repeat replacing it), not by the user.
+            NotificationResponse::Closed(CloseReason::Dismissed)
+                if shown_at.elapsed() >= PUT_AWAY_BY_HAND =>
+            {
+                tracing::info!(%id, "notification dismissed");
+                let _ = tx.send(Msg::NotificationRead(id.clone()));
+            }
+            NotificationResponse::Closed(reason) => {
+                tracing::debug!(%id, ?reason, "notification closed");
+            }
+            _ => {}
+        });
+        if let Err(err) = result {
+            tracing::debug!(id = %notification.id, %err, "stopped waiting on a notification");
         }
-        tracing::info!(id = %notification.id, "notification clicked");
-        if crate::singleton::inside() {
-            crate::singleton::show();
-        }
-        let _ = tx.send(Msg::OpenNotification(notification.opens.clone()));
-    });
+    }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let _ = (handle, tx);
 }
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn clicked(notification: &Notification, tx: &UnboundedSender<Msg>) {
+    tracing::info!(id = %notification.id, "notification clicked");
+    if crate::singleton::inside() {
+        crate::singleton::show();
+    }
+    let _ = tx.send(Msg::NotificationRead(notification.id.clone()));
+    let _ = tx.send(Msg::OpenNotification(notification.opens.clone()));
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+const PUT_AWAY_BY_HAND: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The action a click on the notification itself invokes.
 const CLICKED: &str = "default";
@@ -1931,6 +1961,16 @@ impl Executor {
                     let key = super::notifications_view::SEEN_KEY;
                     if let Err(err) = store.save_value(key, at).await {
                         tracing::warn!(%err, "could not save when the notifications were seen");
+                    }
+                });
+            }
+            Cmd::KeepSent(sent) => {
+                let Some(store) = self.store.clone() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    if let Err(err) = store.log_sent(sent).await {
+                        tracing::warn!(%err, "could not keep a notification read");
                     }
                 });
             }
