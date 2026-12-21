@@ -237,6 +237,15 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
         tx.clone(),
         config.ui.other_claude_sessions != OthersConfig::Hidden,
     );
+    if let Some(skill) = crate::mail::cli::skill_path() {
+        match crate::mail::cli::refresh_skill(&skill) {
+            Ok(true) => tracing::info!(path = %skill.display(), "kanso-mail skill updated"),
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(path = %skill.display(), %err, "could not update the kanso-mail skill");
+            }
+        }
+    }
     let tmux_config = paths.tmux_config();
     if let Err(err) = tmux::write_config(&tmux_config) {
         tracing::warn!(path = %tmux_config.display(), %err, "could not write the tmux config for Claude sessions");

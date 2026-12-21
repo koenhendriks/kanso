@@ -285,7 +285,7 @@ The top row is the whole inbox: `Enter` or `c` there starts Claude on it with `i
 | `kanso mail thread <uid>` | its conversation, from the folder and Sent Items, oldest first; `--full` keeps the quoted history |
 | `kanso mail archive <uid>...` | archives messages; `move <folder> <uid>...` moves them |
 | `kanso mail read`, `unread`, `flag`, `unflag <uid>...` | marks messages |
-| `kanso mail skill` | installs the `kanso-mail` skill in `~/.claude/skills`, so Claude in any directory knows these commands; `--print` prints it |
+| `kanso mail skill` | installs the `kanso-mail` skill in `~/.claude/skills`, so Claude in any directory knows these commands; `--print` prints it. Once installed, Kanso brings it up to date each time it starts. To let Claude read mail anywhere without asking, allow the read commands in `~/.claude/settings.json`: `Bash(kanso mail list:*)`, `search`, `show`, `thread`, `folders` and `Bash(kanso outlook events:*)` |
 
 A uid is a message's number within its folder (`--folder` for another than INBOX) and changes when the message moves.
 

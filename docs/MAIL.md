@@ -20,7 +20,7 @@ A message's HTML part is kept beside its text (`MailBody::html`, not cached or s
 
 ## Claude
 
-`c` in the Mail view starts Claude in `~/.local/share/kanso/mail`, written at start by `mail::workspace::prepare`: its `CLAUDE.md` is the `kanso-mail` skill without its front matter, and `.claude/settings.json` allows the read commands (`list`, `search`, `show`, `thread`, `folders`) so Claude reads without asking, while archive, move and marking still ask. On the inbox row the prompt (`inbox.md`) carries a line per conversation (the newest message's uid, when, from whom, subject, unread count); on a conversation (`mail.md`) it carries the stripped thread. `kanso mail skill` installs the same instructions as a skill in `~/.claude/skills`, for Claude started anywhere else.
+`c` in the Mail view starts Claude in `~/.local/share/kanso/mail`, written at start by `mail::workspace::prepare`: its `CLAUDE.md` is the `kanso-mail` skill without its front matter, and `.claude/settings.json` allows the read commands (`list`, `search`, `show`, `thread`, `folders`) so Claude reads without asking, while archive, move and marking still ask. On the inbox row the prompt (`inbox.md`) carries a line per conversation (the newest message's uid, when, from whom, subject, unread count); on a conversation (`mail.md`) it carries the stripped thread. `kanso mail skill` installs the same instructions as a skill in `~/.claude/skills`, for Claude started anywhere else; an installed one is rewritten at Kanso's start when it differs from this version's (`mail::cli::refresh_skill`), and one not installed is left out.
 
 ## Not yet
 

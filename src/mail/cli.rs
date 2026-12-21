@@ -246,6 +246,19 @@ pub fn skill_path() -> Option<std::path::PathBuf> {
     directories::BaseDirs::new().map(|d| d.home_dir().join(".claude/skills/kanso-mail/SKILL.md"))
 }
 
+/// Brings an installed kanso-mail skill up to this version's, so the
+/// commands Claude is told about are the ones this `kanso` has. One that
+/// is not installed stays so: installing is `kanso mail skill`. Whether it
+/// was rewritten.
+pub fn refresh_skill(path: &std::path::Path) -> std::io::Result<bool> {
+    match std::fs::read_to_string(path) {
+        Ok(installed) if installed == SKILL => Ok(false),
+        Ok(_) => std::fs::write(path, SKILL).map(|()| true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
 fn skill(print: bool) -> Result<()> {
     if print {
         print!("{SKILL}");
@@ -258,4 +271,22 @@ fn skill(print: bool) -> Result<()> {
     std::fs::write(&path, SKILL).wrap_err_with(|| format!("writing {}", path.display()))?;
     println!("Installed the kanso-mail skill in {}", path.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_installed_skill_is_brought_up_to_date_and_a_missing_one_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        assert!(!refresh_skill(&path).unwrap());
+        assert!(!path.exists(), "not installed: not installed by a refresh");
+
+        std::fs::write(&path, "an older skill").unwrap();
+        assert!(refresh_skill(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SKILL);
+        assert!(!refresh_skill(&path).unwrap(), "already current");
+    }
 }
