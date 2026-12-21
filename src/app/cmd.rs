@@ -91,7 +91,8 @@ pub enum Cmd {
     /// start, as tmux session `name` on Kanso's server, to show it.
     AttachBackground {
         name: String,
-        session_id: String,
+        /// What `claude attach` takes: `OtherSession::attach_id`.
+        id: String,
         cwd: std::path::PathBuf,
     },
     SaveSession(Box<ClaudeSession>),
@@ -893,16 +894,12 @@ impl Executor {
                 let _ = self.tx.send(Msg::Terminal(event));
             }
             Cmd::Detach => self.embedded = None,
-            Cmd::AttachBackground {
-                name,
-                session_id,
-                cwd,
-            } => {
+            Cmd::AttachBackground { name, id, cwd } => {
                 let spec = claude::launch::LaunchSpec {
                     key: crate::domain::IssueKey(name.clone()),
                     session_id: name,
                     program: self.config.claude.binary.clone(),
-                    args: vec!["attach".to_owned(), session_id],
+                    args: vec!["attach".to_owned(), id],
                     cwd,
                     env: vec![],
                 };

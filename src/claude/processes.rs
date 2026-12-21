@@ -125,6 +125,7 @@ pub fn scan() -> Vec<OtherSession> {
             tty,
             name: record.and_then(|record| record.name.clone()),
             background: record.is_some_and(|record| record.kind.as_deref() == Some("bg")),
+            job: record.and_then(|record| record.job_id.clone()),
         };
         let key = session_id.unwrap_or_else(|| format!("pid:{pid}"));
         match found.get(&key) {
@@ -149,6 +150,8 @@ struct Record {
     /// `bg` for a background session, `interactive` otherwise.
     kind: Option<String>,
     name: Option<String>,
+    /// The short id `claude attach` takes, for a background session.
+    job_id: Option<String>,
     /// The process's start time as `/proc/<pid>/stat` gives it.
     proc_start: Option<String>,
     /// Claude Code's own view of the session: `busy` while it works (a
@@ -301,7 +304,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("440813.json"),
-            r#"{"pid":440813,"sessionId":"93cf10e7","cwd":"/w","kind":"bg","name":"ORB-17823 (2)","procStart":"1305121","status":"idle"}"#,
+            r#"{"pid":440813,"sessionId":"93cf10e7-5b1d-4c2e-9f3a-0d6e2b8c4a71","cwd":"/w","kind":"bg","name":"ORB-17823 (2)","jobId":"93cf10e7","procStart":"1305121","status":"idle"}"#,
         )
         .unwrap();
         std::fs::write(tmp.path().join("12.json"), "not json").unwrap();
@@ -309,7 +312,8 @@ mod tests {
         let records = records(tmp.path());
         assert_eq!(records.len(), 1);
         let record = &records[&440813];
-        assert_eq!(record.session_id, "93cf10e7");
+        assert_eq!(record.session_id, "93cf10e7-5b1d-4c2e-9f3a-0d6e2b8c4a71");
+        assert_eq!(record.job_id.as_deref(), Some("93cf10e7"));
         assert_eq!(record.kind.as_deref(), Some("bg"));
         assert_eq!(record.name.as_deref(), Some("ORB-17823 (2)"));
 

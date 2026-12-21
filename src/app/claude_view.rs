@@ -353,17 +353,17 @@ pub fn open_other(state: &mut State, other: &OtherSession) -> Vec<Cmd> {
     if state.tmux_live.contains(&name) {
         return show_tmux(state, &name);
     }
-    let Some(session_id) = other.session_id.clone() else {
+    let Some(id) = other.attach_id() else {
         return vec![];
     };
-    tracing::info!(session = %session_id, pid = other.pid, "opening a background session with claude attach");
+    tracing::info!(%id, pid = other.pid, "opening a background session with claude attach");
     state.claude_view.pane = ClaudePane::Opening {
         session_id: name.clone(),
         side: Side::Session,
     };
     vec![Cmd::AttachBackground {
         name,
-        session_id,
+        id,
         cwd: other.cwd.clone(),
     }]
 }
@@ -843,6 +843,7 @@ mod tests {
             tty: Some(format!("/dev/pts/{pid}")),
             name: Some(format!("work {pid}")),
             background,
+            job: Some(format!("j{pid}")),
         };
         state.other_sessions = vec![other(12, true), other(14, false)];
         state.claude_view.others = Others::Open;
@@ -852,8 +853,8 @@ mod tests {
         let cmds = update(&mut state, press(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(
             cmds.as_slice(),
-            [Cmd::AttachBackground { name, session_id, cwd }]
-                if name == "attach-id12" && session_id == "id12" && cwd.as_path() == std::path::Path::new("/code/api")
+            [Cmd::AttachBackground { name, id, cwd }]
+                if name == "attach-id12" && id == "j12" && cwd.as_path() == std::path::Path::new("/code/api")
         ));
         assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
         assert_eq!(shown_label(&state, "attach-id12"), "work 12");
@@ -1195,6 +1196,7 @@ mod tests {
             tty: Some("/dev/pts/4".into()),
             name: None,
             background: false,
+            job: None,
         };
         processes(
             &mut state,

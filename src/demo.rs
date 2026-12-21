@@ -667,6 +667,7 @@ pub fn state(now: Timestamp) -> State {
             tty: Some("/dev/pts/7".into()),
             name: Some("SHOP-163 image sizes".into()),
             background: true,
+            job: Some("7c2e9a41".into()),
         },
         OtherSession {
             pid: 52_918,
@@ -677,6 +678,7 @@ pub fn state(now: Timestamp) -> State {
             tty: Some("/dev/pts/9".into()),
             name: None,
             background: false,
+            job: None,
         },
     ];
 

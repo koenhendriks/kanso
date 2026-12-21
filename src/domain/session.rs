@@ -73,6 +73,9 @@ pub struct OtherSession {
     /// A background session (`claude --bg`): it runs on Claude's daemon,
     /// and `claude attach` opens it in any terminal, Kanso's included.
     pub background: bool,
+    /// The short id `claude attach` takes (`9879c15c`), from Claude's
+    /// record; Claude Code 2.1.351 and later refuse the full session id.
+    pub job: Option<String>,
 }
 
 impl OtherSession {
@@ -81,6 +84,12 @@ impl OtherSession {
     pub fn attach_name(&self) -> Option<String> {
         let id = self.session_id.as_deref().filter(|_| self.background)?;
         Some(format!("attach-{id}"))
+    }
+
+    /// What `claude attach` is given: the short id when Claude records one,
+    /// else the session id, which versions before it took.
+    pub fn attach_id(&self) -> Option<String> {
+        self.job.clone().or_else(|| self.session_id.clone())
     }
 }
 
