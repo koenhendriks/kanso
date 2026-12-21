@@ -1562,11 +1562,12 @@ fn sent(now: Timestamp) -> Vec<crate::domain::notify::Sent> {
 
 fn summary(now: Timestamp) -> crate::app::state::Summary {
     use crate::app::state::{Summary, SummaryOn};
-    use crate::domain::summary::{DailySummary, Focus, MeetingNote, Priority};
+    use crate::domain::summary::{DailySummary, Focus, Kind, MeetingNote, Priority};
     use jiff::tz::TimeZone;
 
-    let focus = |priority, title: &str, why: &str, refs: &[&str]| Focus {
+    let focus = |priority, kind, title: &str, why: &str, refs: &[&str]| Focus {
         priority,
+        kind: Some(kind),
         title: title.into(),
         why: why.into(),
         refs: refs.iter().map(|r| (*r).to_owned()).collect(),
@@ -1581,30 +1582,35 @@ fn summary(now: Timestamp) -> crate::app::state::Summary {
         focus: vec![
             focus(
                 Priority::High,
+                Kind::Review,
                 "Review the invoice export",
                 "Robin is waiting on you and it ships this sprint",
                 &["shop/storefront!482", "SHOP-142"],
             ),
             focus(
                 Priority::High,
+                Kind::Mr,
                 "Fix the failing pipeline on the payment retry",
                 "phpunit fails, which blocks your own merge request",
                 &["shop/storefront!476", "SHOP-150"],
             ),
             focus(
                 Priority::Medium,
+                Kind::Slack,
                 "Answer Mila about the search filters",
                 "She asked in #storefront before the design review",
                 &["#storefront", "13:00"],
             ),
             focus(
                 Priority::Low,
+                Kind::Dev,
                 "Pick up the coupon edge cases",
                 "Next in the sprint once the above are done",
                 &["SHOP-131"],
             ),
             focus(
                 Priority::Low,
+                Kind::Mail,
                 "Check the totals of the November export",
                 "Lars asked by mail and flagged it",
                 &["Lars Smit"],

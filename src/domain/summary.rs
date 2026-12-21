@@ -17,11 +17,12 @@ pub const SCHEMA: &str = r#"{
         "type": "object",
         "properties": {
           "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+          "kind": {"type": "string", "enum": ["review", "mr", "dev", "jira", "mail", "slack", "meeting", "other"], "description": "What kind of work it is: review (someone else's merge request), mr (my own merge request: its pipeline, conflicts or threads), dev (building or fixing what a ticket asks), jira (ticket admin: refining, estimating, commenting, moving), mail (what a mail asks), slack (answering in Slack), meeting (preparing for one), other."},
           "title": {"type": "string", "description": "What to do, short and imperative."},
           "why": {"type": "string", "description": "Why it matters today, in one short line."},
           "refs": {"type": "array", "items": {"type": "string"}, "description": "At most three: the ticket keys, merge request references, a meeting's time, a Slack channel or a mail's sender it is most about, as given."}
         },
-        "required": ["priority", "title", "why", "refs"]
+        "required": ["priority", "kind", "title", "why", "refs"]
       }
     },
     "meetings": {
@@ -64,9 +65,41 @@ impl Priority {
     }
 }
 
+/// What kind of work a focus item is, as Claude labels it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Review,
+    Mr,
+    Dev,
+    Jira,
+    Mail,
+    Slack,
+    Meeting,
+    Other,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Review => "review",
+            Self::Mr => "mr",
+            Self::Dev => "dev",
+            Self::Jira => "jira",
+            Self::Mail => "mail",
+            Self::Slack => "slack",
+            Self::Meeting => "meeting",
+            Self::Other => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Focus {
     pub priority: Priority,
+    /// `None` in a summary written before items had one.
+    #[serde(default)]
+    pub kind: Option<Kind>,
     pub title: String,
     #[serde(default)]
     pub why: String,
@@ -155,12 +188,17 @@ mod tests {
 
     #[test]
     fn parses_the_structured_answer_and_the_model() {
-        let output = r#"{"is_error":false,"result":"","structured_output":{"headline":"A review day.","focus":[{"priority":"low","title":"Tidy KAN-3","why":"","refs":["KAN-3"]},{"priority":"high","title":"Fix the pipeline of storefront!42","why":"It blocks the release","refs":["storefront!42"]}],"meetings":[{"time":"10:00","title":"Planning","note":"Bring estimates"}],"later":["Old mail"]},"modelUsage":{"claude-opus-5-5":{}}}"#;
+        let output = r#"{"is_error":false,"result":"","structured_output":{"headline":"A review day.","focus":[{"priority":"low","title":"Tidy KAN-3","why":"","refs":["KAN-3"]},{"priority":"high","kind":"mr","title":"Fix the pipeline of storefront!42","why":"It blocks the release","refs":["storefront!42"]}],"meetings":[{"time":"10:00","title":"Planning","note":"Bring estimates"}],"later":["Old mail"]},"modelUsage":{"claude-opus-5-5":{}}}"#;
         let (answer, model) = parse_output(output).unwrap();
         assert_eq!(model, "claude-opus-5-5");
         let day = Date::constant(2026, 6, 3);
         let summary = DailySummary::new(day, Timestamp::UNIX_EPOCH, model, answer);
         assert_eq!(summary.focus[0].priority, Priority::High);
+        assert_eq!(summary.focus[0].kind, Some(Kind::Mr));
+        assert_eq!(
+            summary.focus[1].kind, None,
+            "written before items had a kind"
+        );
         assert_eq!(summary.focus[1].refs, ["KAN-3"]);
         assert_eq!(summary.meetings[0].note, "Bring estimates");
     }

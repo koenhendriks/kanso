@@ -749,6 +749,7 @@ mod tests {
             headline: "A quiet day.".into(),
             focus: vec![Focus {
                 priority: Priority::High,
+                kind: None,
                 title: "Review the export".into(),
                 why: String::new(),
                 refs: vec!["storefront!482".into()],
@@ -1017,6 +1018,7 @@ mod tests {
         state.mail = Mail::On(Box::new(on));
         let item = |title: &str| Focus {
             priority: crate::domain::summary::Priority::Low,
+            kind: None,
             title: title.into(),
             why: String::new(),
             refs: vec![],

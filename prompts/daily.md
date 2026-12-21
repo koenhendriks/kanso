@@ -2,7 +2,7 @@
 Kanso sends this to Claude (claude -p, no tools) once a day, and when you
 press S on the Dashboard, to write the summary of what to focus on today.
 Its answer is shown in a fixed shape (a headline, focus items with a
-priority, today's meetings, what can wait), so change what Claude weighs
+priority and a kind, today's meetings, what can wait), so change what Claude weighs
 here, not the format.
 
 Variables: {user} {today} {now} {snapshot}

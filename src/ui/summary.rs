@@ -11,12 +11,14 @@ use unicode_width::UnicodeWidthStr;
 use super::{SPINNER, theme};
 use crate::app::keymap::Action;
 use crate::app::state::{State, Summary, SummaryOn, SummaryRun};
-use crate::domain::summary::{DailySummary, Priority};
+use crate::domain::summary::{DailySummary, Kind, Priority};
 
 /// Beside the list from this width on, above it below.
 const BESIDE_FROM: u16 = 150;
 /// The badge's width with the space after it, where wrapped rows hang.
 const HANG: usize = 7;
+/// The kind's column: its longest label, `meeting`, and a space.
+const KIND: usize = 8;
 
 /// Draws the summary into a part of `area` and returns the rest, for the
 /// Dashboard's list; `area` whole when the summary is off.
@@ -173,7 +175,11 @@ fn folded(on: &SummaryOn, spinner: usize) -> Line<'static> {
         (Some(summary), _) => {
             if let Some(first) = summary.focus.first() {
                 spans.push(badge(first.priority));
-                spans.push(Span::raw(format!(" {}", first.title)));
+                spans.push(Span::raw(" "));
+                if first.kind.is_some() {
+                    spans.push(kind_tag(first.kind));
+                }
+                spans.push(Span::raw(first.title.clone()));
             } else {
                 spans.push(Span::raw(summary.headline.clone()));
             }
@@ -237,15 +243,21 @@ fn body(
     if !summary.focus.is_empty() {
         out.push(Line::default());
     }
+    // A summary written before items had a kind gets no column for it.
+    let kinds = summary.focus.iter().any(|item| item.kind.is_some());
+    let hang = " ".repeat(HANG + if kinds { KIND } else { 0 });
     for (index, item) in summary.focus.iter().enumerate() {
-        let mut rows = wrap(&item.title, width, "", &" ".repeat(HANG), Style::new());
+        let mut rows = wrap(&item.title, width, &hang, &hang, Style::new());
         if let Some(first) = rows.first_mut() {
             let mut spans = vec![badge(item.priority), Span::raw(" ")];
-            spans.append(&mut first.spans);
+            if kinds {
+                spans.push(kind_tag(item.kind));
+            }
+            // The lead's spaces, whose place the badge and kind take.
+            spans.extend(first.spans.drain(..).skip(1));
             *first = Line::from(spans);
         }
         out.extend(rows);
-        let hang = " ".repeat(HANG);
         if !item.why.trim().is_empty() {
             out.extend(wrap(&item.why, width, &hang, &hang, theme::muted()));
         }
@@ -363,6 +375,22 @@ fn badge(priority: Priority) -> Span<'static> {
     )
 }
 
+/// The kind, padded to its column, colored by where the work is: GitLab,
+/// code, Jira, messages to answer, meetings.
+fn kind_tag(kind: Option<Kind>) -> Span<'static> {
+    let theme = theme::current();
+    let color = match kind {
+        Some(Kind::Review | Kind::Mr) => theme.magenta,
+        Some(Kind::Dev) => theme.green,
+        Some(Kind::Jira) => theme.blue,
+        Some(Kind::Mail | Kind::Slack) => theme.cyan,
+        Some(Kind::Meeting) => theme.accent,
+        Some(Kind::Other) | None => theme.dim,
+    };
+    let label = kind.map_or("", Kind::label);
+    Span::styled(format!("{label:<KIND$}"), Style::new().fg(color))
+}
+
 /// `shop/storefront!482` as `storefront!482`, as the Dashboard shows it.
 fn short_ref(reference: &str) -> String {
     match reference.split_once('!') {
@@ -422,6 +450,43 @@ mod tests {
     fn references_lose_their_group() {
         assert_eq!(short_ref("shop/storefront!482"), "storefront!482");
         assert_eq!(short_ref("SHOP-142"), "SHOP-142");
+    }
+
+    #[test]
+    fn a_summary_from_before_kinds_has_no_column_for_them() {
+        use crate::domain::summary::{Answer, Focus};
+        let item = |kind| Focus {
+            priority: Priority::High,
+            kind,
+            title: "Review the export".into(),
+            why: "Robin waits".into(),
+            refs: vec![],
+        };
+        let text = |kind| {
+            let answer = Answer {
+                headline: "A day.".into(),
+                focus: vec![item(kind)],
+                meetings: vec![],
+                later: vec![],
+            };
+            let day = jiff::civil::date(2026, 6, 3);
+            let summary =
+                DailySummary::new(day, jiff::Timestamp::UNIX_EPOCH, "opus".into(), answer);
+            let mut out = Vec::new();
+            body(&summary, &Marks::default(), 60, &mut out);
+            out.iter().map(|l| l.to_string()).collect::<Vec<_>>()[2..].to_vec()
+        };
+        assert_eq!(
+            text(None),
+            [" HIGH  Review the export", "       Robin waits"]
+        );
+        assert_eq!(
+            text(Some(Kind::Review)),
+            [
+                " HIGH  review  Review the export",
+                "               Robin waits"
+            ]
+        );
     }
 
     #[test]
