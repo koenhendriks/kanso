@@ -1,5 +1,6 @@
 pub mod chat;
 pub mod context;
+pub mod index;
 pub mod launch;
 pub mod processes;
 pub mod prompt;

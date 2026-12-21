@@ -8,8 +8,9 @@ use jiff::{SignedDuration, Timestamp};
 use super::cmd::Cmd;
 use super::keymap::Action;
 use super::msg::TermEvent;
-use super::state::{ClaudePane, ListFilter, Notice, Others, Side, State, View};
+use super::state::{ClaudePane, ListFilter, LocalIndex, Notice, Others, Side, State, View};
 use crate::claude::Intent;
+use crate::domain::local_session::{self, Found, Indexed, LocalSessions};
 use crate::domain::{ClaudeSession, IssueKey, MrId, OtherSession};
 use crate::term::keys;
 
@@ -18,6 +19,13 @@ const PAGE: usize = 5;
 
 /// How long ended sessions stay listed, to be continued.
 const RECENT: SignedDuration = SignedDuration::from_hours(14 * 24);
+
+/// How long the index of sessions on this PC is used before the view,
+/// shown again, reads the transcripts that changed.
+const INDEX_FRESH: SignedDuration = SignedDuration::from_secs(60);
+
+/// The most sessions on this PC one search lists; its title counts all.
+const FOUND_MAX: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -29,6 +37,8 @@ pub enum Section {
     Older,
     Others,
     Finished,
+    /// Sessions on this PC the `/` search found in their transcripts.
+    Found,
 }
 
 impl Section {
@@ -40,6 +50,7 @@ impl Section {
             Self::Older => "Older",
             Self::Others => "Not started by Kanso",
             Self::Finished => "Finished",
+            Self::Found => "Other sessions on this PC",
         }
     }
 }
@@ -62,6 +73,12 @@ pub enum Row<'a> {
     FinishedTitle {
         count: usize,
     },
+    Found {
+        session: &'a Indexed,
+        found: &'a Found,
+    },
+    /// The transcripts are still being read, the first time.
+    Indexing,
 }
 
 impl Row<'_> {
@@ -71,6 +88,7 @@ impl Row<'_> {
             Self::Session { section, .. } => *section,
             Self::OthersTitle { .. } | Self::Other(_) => Section::Others,
             Self::FinishedTitle { .. } => Section::Finished,
+            Self::Found { .. } | Self::Indexing => Section::Found,
         }
     }
 
@@ -82,6 +100,8 @@ impl Row<'_> {
             Self::OthersTitle { .. } => "others".to_owned(),
             Self::Other(other) => format!("other:{}", other.pid),
             Self::FinishedTitle { .. } => "finished".to_owned(),
+            Self::Found { session, .. } => format!("found:{}", session.session.id),
+            Self::Indexing => "indexing".to_owned(),
         }
     }
 }
@@ -171,7 +191,136 @@ pub fn rows(state: &State, now: Timestamp) -> Vec<Row<'_>> {
             }));
         }
     }
+    if filtering && fold != Others::Hidden {
+        match state.local_sessions.sessions() {
+            Some(index) => rows.extend(state.claude_view.found.iter().take(FOUND_MAX).filter_map(
+                |found| {
+                    index
+                        .get(&found.id)
+                        .map(|session| Row::Found { session, found })
+                },
+            )),
+            None if matches!(state.local_sessions, LocalIndex::Reading(_)) => {
+                rows.push(Row::Indexing);
+            }
+            None => {}
+        }
+    }
     rows
+}
+
+/// The Claude view shown: the transcripts on this PC are read for its
+/// search, again when they were read over a minute ago, so a session
+/// started meanwhile can be found.
+pub fn shown(state: &mut State) -> Vec<Cmd> {
+    if state.claude_view.others == Others::Hidden {
+        return vec![];
+    }
+    let kept = match &state.local_sessions {
+        LocalIndex::Reading(_) => return vec![],
+        LocalIndex::Read { at, .. } if Timestamp::now() < *at + INDEX_FRESH => return vec![],
+        LocalIndex::Read { sessions, .. } => Some(sessions.clone()),
+        LocalIndex::NotRead => None,
+    };
+    state.local_sessions = LocalIndex::Reading(kept);
+    vec![Cmd::IndexLocalSessions]
+}
+
+pub fn indexed(state: &mut State, sessions: std::sync::Arc<LocalSessions>) {
+    state.local_sessions = LocalIndex::Read {
+        sessions,
+        at: Timestamp::now(),
+    };
+    refind(state);
+    if state.view == View::Claude {
+        state.dirty = true;
+    }
+}
+
+/// Searches the sessions on this PC for the `/` query, leaving out those
+/// the view lists already: Kanso's own and those running elsewhere.
+pub fn refind(state: &mut State) {
+    let query = state.claude_view.filter.query().trim();
+    let found = match state.local_sessions.sessions() {
+        Some(index) if !query.is_empty() && state.claude_view.others != Others::Hidden => {
+            let running: Vec<&str> = state
+                .other_sessions
+                .iter()
+                .filter_map(|other| other.session_id.as_deref())
+                .collect();
+            let listed = |s: &&Indexed| {
+                state.sessions.get(&s.session.id).is_some()
+                    || running.contains(&s.session.id.as_str())
+            };
+            local_session::search(
+                index.sessions.iter().filter(|s| !listed(s)),
+                query,
+                state.claude_view.deep,
+            )
+        }
+        _ => vec![],
+    };
+    state.claude_view.found = found;
+}
+
+/// `ctrl-d` while typing the `/` query: Claude's replies are searched
+/// too, or no longer.
+pub fn toggle_deep(state: &mut State) {
+    state.claude_view.deep = !state.claude_view.deep;
+    refind(state);
+    reselect(state);
+}
+
+/// A session found on this PC: one running or kept in the background
+/// opens with `claude attach`; any other is continued in the background
+/// first, in the folder it ran in, as Claude only resumes it there.
+pub fn open_found(state: &mut State, id: &str) -> Vec<Cmd> {
+    let Some(index) = state.local_sessions.sessions() else {
+        return vec![];
+    };
+    let Some(found) = index.get(id) else {
+        return vec![];
+    };
+    let name = format!("attach-{id}");
+    if state.tmux_live.contains(&name) {
+        return show_tmux(state, &name);
+    }
+    let Some(cwd) = found
+        .session
+        .cwd
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .filter(|cwd| cwd.is_dir())
+    else {
+        state.notice = Some(Notice::error(format!(
+            "{} no longer exists; Claude continues a session only in the folder it ran in",
+            found.session.cwd.as_deref().unwrap_or("Its folder")
+        )));
+        return vec![];
+    };
+    let cmd = match index.jobs.get(id) {
+        Some(short) => {
+            tracing::info!(session = %id, %short, "opening a session from this PC with claude attach");
+            Cmd::AttachBackground {
+                name: name.clone(),
+                id: short.clone(),
+                cwd,
+            }
+        }
+        None => {
+            tracing::info!(session = %id, "continuing a session from this PC in the background");
+            Cmd::ResumeBackground {
+                name: name.clone(),
+                session_id: id.to_owned(),
+                cwd,
+            }
+        }
+    };
+    state.claude_view.pane = ClaudePane::Opening {
+        session_id: name,
+        side: Side::Session,
+    };
+    vec![cmd]
 }
 
 /// What the `/` filter looks through: what the row shows, where the
@@ -384,6 +533,10 @@ pub fn shown_label(state: &State, name: &str) -> String {
                 .clone()
                 .or_else(|| other.ticket.as_ref().map(|k| k.0.clone()))
         })
+        .or_else(|| {
+            let id = name.strip_prefix("attach-")?;
+            Some(state.local_sessions.sessions()?.get(id)?.title.clone())
+        })
         .unwrap_or_else(|| "the session".to_owned())
 }
 
@@ -477,6 +630,7 @@ pub fn processes(state: &mut State, found: Vec<OtherSession>) {
     if others != state.other_sessions {
         tracing::debug!(count = others.len(), "Claude sessions outside Kanso");
         state.other_sessions = others;
+        refind(state);
         if state.view == View::Claude {
             state.dirty = true;
         }
@@ -567,6 +721,10 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Row::Session { session, .. } => Some((*session).clone()),
         _ => None,
     };
+    let found = match &picked {
+        Row::Found { session, .. } => Some(session.session.id.clone()),
+        _ => None,
+    };
     let title = match &picked {
         Row::OthersTitle { .. } | Row::FinishedTitle { .. } => Some(picked.section()),
         _ => None,
@@ -594,6 +752,9 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             }
             if let Some(other) = other {
                 return open_other(state, &other);
+            }
+            if let Some(id) = found {
+                return open_found(state, &id);
             }
             match title {
                 Some(Section::Finished) => {
@@ -1285,6 +1446,132 @@ mod tests {
                 .notice
                 .as_ref()
                 .is_some_and(|n| n.text == "Claude for api!4 ended")
+        );
+    }
+
+    fn on_this_pc(state: &mut State) {
+        use crate::domain::local_session::tests::local;
+
+        let tmp = std::env::temp_dir();
+        let cwd = tmp.to_string_lossy().into_owned();
+        let sessions = vec![
+            local("work", "Export invoices", &cwd, "export the invoices", ""),
+            local("bg", "Export orders", &cwd, "", ""),
+            local("asked", "Payments", &cwd, "export the refunds too", ""),
+            local("answered", "Search", &cwd, "", "the export runs nightly"),
+            local("gone", "Export archive", "/no/such/folder", "", ""),
+        ];
+        indexed(
+            state,
+            std::sync::Arc::new(LocalSessions::new(
+                sessions.into_iter().map(Indexed::new).collect(),
+                std::collections::HashMap::from([("bg".to_owned(), "bg-short".to_owned())]),
+            )),
+        );
+    }
+
+    fn type_query(state: &mut State, query: &str) {
+        update(state, press(KeyCode::Char('/'), KeyModifiers::NONE));
+        for c in query.chars() {
+            update(state, press(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    }
+
+    fn found_ids(state: &State) -> Vec<String> {
+        rows(state, Timestamp::now())
+            .iter()
+            .filter(|row| row.section() == Section::Found)
+            .map(Row::id)
+            .collect()
+    }
+
+    #[test]
+    fn the_search_finds_sessions_on_this_pc_and_deep_search_their_chat() {
+        let mut state = state(Timestamp::now());
+        on_this_pc(&mut state);
+        assert!(found_ids(&state).is_empty(), "only while searching");
+
+        type_query(&mut state, "export");
+        assert_eq!(
+            found_ids(&state),
+            ["found:bg", "found:gone", "found:asked"],
+            "by title, then by prompt; Kanso's own session is listed as its own"
+        );
+
+        update(&mut state, press(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        assert!(state.claude_view.deep);
+        assert_eq!(
+            found_ids(&state),
+            ["found:bg", "found:gone", "found:asked", "found:answered"],
+            "deep search looks through Claude's replies too"
+        );
+        assert_eq!(
+            state.list_filter().map(ListFilter::query),
+            Some("export"),
+            "ctrl-d is not typed"
+        );
+
+        update(&mut state, press(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(found_ids(&state).is_empty());
+    }
+
+    #[test]
+    fn a_session_found_on_this_pc_opens_in_the_background() {
+        let mut state = state(Timestamp::now());
+        on_this_pc(&mut state);
+        let tmp = std::env::temp_dir();
+
+        let cmds = open_found(&mut state, "bg");
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [Cmd::AttachBackground { name, id, cwd }]
+                    if name == "attach-bg" && id == "bg-short" && *cwd == tmp
+            ),
+            "a background job is attached to by its short id"
+        );
+        assert_eq!(shown_label(&state, "attach-bg"), "Export orders");
+
+        let cmds = open_found(&mut state, "asked");
+        assert!(
+            matches!(
+                cmds.as_slice(),
+                [Cmd::ResumeBackground { name, session_id, cwd }]
+                    if name == "attach-asked" && session_id == "asked" && *cwd == tmp
+            ),
+            "any other is continued in the background first"
+        );
+        assert_eq!(state.focus(), Focus::Claude(ClaudeFocus::Session));
+
+        state.claude_view.pane = ClaudePane::List;
+        assert!(open_found(&mut state, "gone").is_empty());
+        assert_eq!(state.claude_view.pane, ClaudePane::List);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|n| n.text.starts_with("/no/such/folder no longer exists"))
+        );
+    }
+
+    #[test]
+    fn the_transcripts_are_read_when_the_view_shows_and_not_again_at_once() {
+        let mut state = state(Timestamp::now());
+        assert!(matches!(
+            super::shown(&mut state).as_slice(),
+            [Cmd::IndexLocalSessions]
+        ));
+        assert!(super::shown(&mut state).is_empty(), "already reading");
+        type_query(&mut state, "export");
+        assert_eq!(found_ids(&state), ["indexing"]);
+        on_this_pc(&mut state);
+        assert!(super::shown(&mut state).is_empty(), "read a moment ago");
+        assert_eq!(found_ids(&state).len(), 3);
+
+        state.claude_view.others = Others::Hidden;
+        assert!(
+            found_ids(&state).is_empty(),
+            "nothing outside Kanso is listed"
         );
     }
 }

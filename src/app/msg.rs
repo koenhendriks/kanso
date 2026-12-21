@@ -152,6 +152,8 @@ pub enum Msg {
     /// What each Claude session in tmux is doing, from its transcript.
     /// By session id.
     ClaudeActivity(std::collections::HashMap<String, crate::claude::transcript::Activity>),
+    /// Every Claude session on this PC, read for the Claude view's search.
+    LocalSessions(std::sync::Arc<crate::domain::local_session::LocalSessions>),
     /// The name each Claude session has in Claude Code (`--name`, or
     /// `/rename` since). By session id.
     ClaudeTitles(std::collections::HashMap<String, String>),

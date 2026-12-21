@@ -354,6 +354,9 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
                 result: Ok(Box::new((issue, detail))),
             }))
         }
+        Cmd::IndexLocalSessions => Some(Msg::LocalSessions(std::sync::Arc::new(local_sessions(
+            Timestamp::now(),
+        )))),
         Cmd::GenerateSummary(_) => {
             let crate::app::state::Summary::On(on) = summary(Timestamp::now()) else {
                 return None;
@@ -1435,6 +1438,57 @@ fn sentry_detail(
         ],
         request: None,
     }
+}
+
+/// Claude sessions on this PC that Kanso did not start, for the Claude
+/// view's `/` search.
+pub fn local_sessions(now: Timestamp) -> crate::domain::local_session::LocalSessions {
+    use crate::domain::local_session::{Indexed, LocalSession, LocalSessions};
+
+    let session =
+        |id: &str, title: &str, cwd: &str, days: i64, prompts: &str, chat: &str| LocalSession {
+            id: id.into(),
+            cwd: Some(cwd.into()),
+            ai_title: Some(title.into()),
+            first_prompt: prompts.lines().next().map(str::to_owned),
+            prompts: prompts.into(),
+            chat: chat.into(),
+            mtime: (now - (days * 24).hours()).as_second().unsigned_abs(),
+            ..Default::default()
+        };
+    let sessions = vec![
+        session(
+            "3f1c9a20-5d1e-4b7a-9c2e-0a6b8d4e2f11",
+            "Invoice export times out for large shops",
+            "/home/robin/code/storefront",
+            2,
+            "the invoice export times out for shops with many orders\nstream the CSV instead",
+            "The export builds the whole CSV in memory before sending it. Streaming it row by row keeps memory flat.",
+        ),
+        session(
+            "8b27d4e6-1a9c-4f3e-b5d0-7e2c6a9f4b38",
+            "Upgrade the payment client",
+            "/home/robin/code/checkout",
+            6,
+            "upgrade the payment client to the new major version",
+            "The new client renames refund to reverse; three call sites need it, and the webhook signature check moved.",
+        ),
+        session(
+            "c45e8f12-7b3a-4d6c-8e1f-2a9b5c7d0e64",
+            "Flaky search test",
+            "/home/robin/code/storefront",
+            19,
+            "why does the brand filter test fail one in ten runs",
+            "The test orders by relevance, and two products score the same; ordering by id as well makes it stable.",
+        ),
+    ];
+    LocalSessions::new(
+        sessions.into_iter().map(Indexed::new).collect(),
+        std::collections::HashMap::from([(
+            "8b27d4e6-1a9c-4f3e-b5d0-7e2c6a9f4b38".to_owned(),
+            "8b27d4e6".to_owned(),
+        )]),
+    )
 }
 
 /// Notifications Kanso showed, newest first, for the Notifications view.

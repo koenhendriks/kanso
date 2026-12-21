@@ -15,6 +15,13 @@ pub type Key = (&'static str, &'static str);
 
 pub fn keys(focus: Focus) -> &'static [Key] {
     match focus {
+        Focus::Filter(View::Claude) => &[
+            ("", "type to search"),
+            ("↑/↓", "move"),
+            ("⏎", "keep"),
+            ("ctrl-d", "deep search"),
+            ("esc", "clear"),
+        ],
         Focus::Filter(_) => &[
             ("", "type to filter"),
             ("↑/↓", "move"),

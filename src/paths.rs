@@ -35,6 +35,11 @@ impl Paths {
     }
 
     /// Config of the tmux server Claude sessions run on (`tmux -L kanso`).
+    /// What the Claude view's search read from every transcript on this PC.
+    pub fn claude_index(&self) -> PathBuf {
+        self.cache_dir.join("claude-sessions.json")
+    }
+
     pub fn tmux_config(&self) -> PathBuf {
         self.cache_dir.join("tmux.conf")
     }

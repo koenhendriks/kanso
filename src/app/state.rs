@@ -1216,9 +1216,39 @@ pub struct ClaudeView {
     pub confirm_stop: Option<String>,
     pub pane: ClaudePane,
     pub filter: ListFilter,
+    /// The `/` search also looks through Claude's replies in the sessions
+    /// on this PC (`ctrl-d` while typing).
+    pub deep: bool,
+    /// The sessions on this PC the `/` search found, best first; those
+    /// already listed are left out. Kept as the query changes, since
+    /// searching every transcript at each draw would be too slow.
+    pub found: Vec<crate::domain::local_session::Found>,
     /// Where the open session was last drawn `(x, y, width, height)`, so a
     /// mouse event can be placed inside its grid and sent to Claude.
     pub session_rect: Option<(u16, u16, u16, u16)>,
+}
+
+/// Every Claude session on this PC, read from the transcripts for the
+/// Claude view's `/` search.
+#[derive(Debug, Clone, Default)]
+pub enum LocalIndex {
+    #[default]
+    NotRead,
+    /// Being read; what was read before stays searchable meanwhile.
+    Reading(Option<std::sync::Arc<crate::domain::local_session::LocalSessions>>),
+    Read {
+        sessions: std::sync::Arc<crate::domain::local_session::LocalSessions>,
+        at: Timestamp,
+    },
+}
+
+impl LocalIndex {
+    pub fn sessions(&self) -> Option<&crate::domain::local_session::LocalSessions> {
+        match self {
+            Self::NotRead | Self::Reading(None) => None,
+            Self::Reading(Some(sessions)) | Self::Read { sessions, .. } => Some(sessions),
+        }
+    }
 }
 
 /// The Claude view's section of sessions Kanso did not start.
@@ -2516,6 +2546,7 @@ pub struct State {
     pub claude_view: ClaudeView,
     /// Claude Code processes running that Kanso did not start.
     pub other_sessions: Vec<crate::domain::OtherSession>,
+    pub local_sessions: LocalIndex,
     /// What the Claude sessions running in tmux are doing, by session id.
     pub claude: HashMap<String, crate::claude::transcript::Activity>,
     /// The model and effort of each Claude session, by session id; kept when
@@ -2648,6 +2679,7 @@ impl State {
             dashboard: DashboardView::default(),
             claude_view: ClaudeView::default(),
             other_sessions: Vec::new(),
+            local_sessions: LocalIndex::default(),
             claude: HashMap::new(),
             session_models: HashMap::new(),
             ignored_tickets: BTreeMap::new(),
@@ -2775,7 +2807,11 @@ impl State {
                 match rows.get(cursor(self, &rows)?)? {
                     Row::Session { session, .. } => of_key(&session.key),
                     Row::Other(other) => other.ticket.clone(),
-                    Row::NewChat | Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
+                    Row::NewChat
+                    | Row::OthersTitle { .. }
+                    | Row::FinishedTitle { .. }
+                    | Row::Found { .. }
+                    | Row::Indexing => None,
                 }
             }
             Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) | Focus::Outlook(_) => None,
@@ -2848,7 +2884,11 @@ impl State {
                 match rows.get(cursor(self, &rows)?)? {
                     Row::Session { session, .. } => of_key(&session.key),
                     Row::Other(other) => first_of(other.ticket.as_ref()?),
-                    Row::NewChat | Row::OthersTitle { .. } | Row::FinishedTitle { .. } => None,
+                    Row::NewChat
+                    | Row::OthersTitle { .. }
+                    | Row::FinishedTitle { .. }
+                    | Row::Found { .. }
+                    | Row::Indexing => None,
                 }
             }
             Focus::Claude(ClaudeFocus::Session) | Focus::Settings(_) | Focus::Outlook(_) => None,

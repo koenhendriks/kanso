@@ -10,6 +10,7 @@ use super::{sections, statusbar, theme, thread, titlebar};
 use crate::app::claude_view::{self, Row, Section};
 use crate::app::state::{ClaudePane, Others, Side, State};
 use crate::claude::transcript::Activity;
+use crate::domain::local_session::{self, Found, Indexed, Tier};
 use crate::domain::{ClaudeSession, OtherSession};
 
 thread_local! {
@@ -191,6 +192,22 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                     sections::fit(line, width)
                 });
             }
+            Row::Found { session, .. } => {
+                let is_open = open == Some(format!("attach-{}", session.session.id).as_str());
+                if selected || (cursor.is_none() && is_open) {
+                    keep = lines.len();
+                }
+                let line = Line::from(vec![
+                    marker,
+                    Span::styled(session.title.clone(), title_style(selected)),
+                ]);
+                lines.push(if is_open {
+                    bar(line, width)
+                } else {
+                    sections::fit(line, width)
+                });
+            }
+            Row::Indexing => lines.push(Line::styled(format!("  {INDEXING}"), theme::muted())),
         }
     }
     let height = usize::from(area.height);
@@ -252,7 +269,10 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
     let mut header = Vec::new();
     // Without a filter New chat is always listed.
     if rows.is_empty() {
-        let message = super::no_match(&state.claude_view.filter).unwrap_or_default();
+        let mut message = super::no_match(&state.claude_view.filter).unwrap_or_default();
+        if !message.is_empty() && !state.claude_view.deep {
+            message.push_str(", ctrl-d also searches what Claude answered");
+        }
         header.push(Line::styled(message, theme::muted()));
         frame.render_widget(
             Paragraph::new(header).wrap(ratatui::widgets::Wrap { trim: false }),
@@ -326,6 +346,8 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
                 }
                 Line::from(spans)
             }
+            Row::Found { session, found } => found_line(state, session, found, selected),
+            Row::Indexing => Line::styled(format!("  {INDEXING}"), theme::muted()),
         };
         boxes[at].lines.push(line);
     }
@@ -347,6 +369,7 @@ fn render_list(frame: &mut Frame, area: Rect, state: &State) {
         b.count = Some(match b.title.as_str() {
             t if t == Section::Others.title() => folded_count(Section::Others).unwrap_or(0),
             t if t == Section::Finished.title() => folded_count(Section::Finished).unwrap_or(0),
+            t if t == Section::Found.title() => state.claude_view.found.len(),
             _ => b.lines.len(),
         });
     }
@@ -405,6 +428,39 @@ fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<
         format!("  {status}, {}", thread::format_time(when)),
         theme::muted(),
     ));
+    Line::from(spans)
+}
+
+const INDEXING: &str = "Reading the Claude sessions on this PC…";
+
+/// A session the search found on this PC: its title, folder and when it
+/// was last used, and what matched when it was not the title.
+fn found_line(state: &State, session: &Indexed, found: &Found, selected: bool) -> Line<'static> {
+    let s = &session.session;
+    let mut spans = vec![
+        marker(selected),
+        Span::styled(session.title.clone(), title_style(selected)),
+    ];
+    if let Some(cwd) = &s.cwd {
+        spans.push(Span::raw(format!("  {cwd}")));
+    }
+    if let Ok(at) = jiff::Timestamp::from_second(s.mtime as i64) {
+        spans.push(Span::styled(
+            format!("  {}", thread::format_time(at)),
+            theme::muted(),
+        ));
+    }
+    let query = state.claude_view.filter.query();
+    let why = match found.tier {
+        Tier::Prompts => local_session::snippet(&s.prompts, query, 80),
+        Tier::Chat => {
+            local_session::snippet(&s.chat, query, 80).map(|text| format!("Claude: {text}"))
+        }
+        Tier::Title | Tier::Fuzzy => None,
+    };
+    if let Some(why) = why {
+        spans.push(Span::styled(format!("  {why}"), theme::muted()));
+    }
     Line::from(spans)
 }
 

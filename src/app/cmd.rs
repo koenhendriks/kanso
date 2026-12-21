@@ -87,6 +87,15 @@ pub enum Cmd {
     FocusTmux(String),
     /// Ends a session running on Kanso's tmux server.
     StopClaude(String),
+    /// Reads every Claude transcript on this PC into the search's index.
+    IndexLocalSessions,
+    /// Continues a session found on this PC in the background
+    /// (`claude --bg --resume`), then shows it as `AttachBackground` does.
+    ResumeBackground {
+        name: String,
+        session_id: String,
+        cwd: std::path::PathBuf,
+    },
     /// Starts `claude attach` for a background session Kanso did not
     /// start, as tmux session `name` on Kanso's server, to show it.
     AttachBackground {
@@ -356,6 +365,8 @@ pub struct Executor {
     pub config_path: PathBuf,
     pub sessions_dir: PathBuf,
     pub prompts_dir: PathBuf,
+    /// The file `Cmd::IndexLocalSessions` keeps its index in.
+    pub claude_index: PathBuf,
     pub tx: UnboundedSender<Msg>,
     pub launch_task: Option<JoinHandle<()>>,
     pub gitlab: Option<GitlabClient>,
@@ -485,6 +496,61 @@ fn teams_handler() -> Option<String> {
             tracing::debug!(%err, "xdg-mime not run; joining in the browser");
             None
         }
+    }
+}
+
+async fn launch_in_tmux(
+    config: &std::path::Path,
+    spec: &LaunchSpec,
+    size: (u16, u16),
+) -> LaunchEvent {
+    match tmux::start(config, spec, &spec.session_id, size).await {
+        Ok(()) => {
+            tracing::info!(key = %spec.key, session = %spec.session_id, cwd = %spec.cwd.display(), "Claude started");
+            LaunchEvent::Started {
+                key: spec.key.clone(),
+                session_id: spec.session_id.clone(),
+            }
+        }
+        Err(err) => {
+            tracing::warn!(key = %spec.key, %err, "could not start Claude in Kanso's tmux");
+            LaunchEvent::Failed(err)
+        }
+    }
+}
+
+/// `claude --bg --resume <id>` in the folder the session ran in, which
+/// answers `backgrounded · <short id>`: the id `claude attach` takes.
+async fn resume_in_background(
+    program: &str,
+    id: &str,
+    cwd: &std::path::Path,
+) -> Result<String, String> {
+    let out = tokio::process::Command::new(program)
+        .args(["--bg", "--resume", id])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|err| format!("could not run {program}: {err}"))?;
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    let short = stdout
+        .lines()
+        .chain(stderr.lines())
+        .find_map(|line| line.trim().strip_prefix("backgrounded · "))
+        .and_then(|rest| rest.split_whitespace().next());
+    match short {
+        Some(short) if out.status.success() => Ok(short.to_owned()),
+        _ => Err(stderr
+            .lines()
+            .chain(stdout.lines())
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("claude did not say why")
+            .to_owned()),
     }
 }
 
@@ -894,6 +960,52 @@ impl Executor {
                 let _ = self.tx.send(Msg::Terminal(event));
             }
             Cmd::Detach => self.embedded = None,
+            Cmd::IndexLocalSessions => {
+                let (tx, cache) = (self.tx.clone(), self.claude_index.clone());
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(move || crate::claude::index::load(&cache))
+                        .await
+                    {
+                        Ok(sessions) => {
+                            let _ = tx.send(Msg::LocalSessions(Arc::new(sessions)));
+                        }
+                        Err(err) => {
+                            tracing::warn!(%err, "reading the Claude sessions on this PC failed");
+                            let _ = tx.send(Msg::LocalSessions(Arc::default()));
+                        }
+                    }
+                });
+            }
+            Cmd::ResumeBackground {
+                name,
+                session_id,
+                cwd,
+            } => {
+                let (tx, config, size) =
+                    (self.tx.clone(), self.tmux_config.clone(), self.term_size);
+                let program = self.config.claude.binary.clone();
+                tokio::spawn(async move {
+                    let event = match resume_in_background(&program, &session_id, &cwd).await {
+                        Ok(short) => {
+                            tracing::info!(session = %session_id, %short, "continued a session from this PC in the background");
+                            let spec = claude::launch::LaunchSpec {
+                                key: crate::domain::IssueKey(name.clone()),
+                                session_id: name,
+                                program,
+                                args: vec!["attach".to_owned(), short],
+                                cwd,
+                                env: vec![],
+                            };
+                            launch_in_tmux(&config, &spec, size).await
+                        }
+                        Err(err) => {
+                            tracing::warn!(session = %session_id, %err, "could not continue the session in the background");
+                            LaunchEvent::Failed(format!("Could not continue the session: {err}"))
+                        }
+                    };
+                    let _ = tx.send(Msg::Launch(event));
+                });
+            }
             Cmd::AttachBackground { name, id, cwd } => {
                 let spec = claude::launch::LaunchSpec {
                     key: crate::domain::IssueKey(name.clone()),
@@ -2219,19 +2331,7 @@ impl Executor {
     fn start_claude(&self, spec: LaunchSpec) {
         let (tx, config, size) = (self.tx.clone(), self.tmux_config.clone(), self.term_size);
         tokio::spawn(async move {
-            let event = match tmux::start(&config, &spec, &spec.session_id, size).await {
-                Ok(()) => {
-                    tracing::info!(key = %spec.key, session = %spec.session_id, cwd = %spec.cwd.display(), "Claude started");
-                    LaunchEvent::Started {
-                        key: spec.key.clone(),
-                        session_id: spec.session_id.clone(),
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(key = %spec.key, %err, "could not start Claude in Kanso's tmux");
-                    LaunchEvent::Failed(err)
-                }
-            };
+            let event = launch_in_tmux(&config, &spec, size).await;
             let _ = tx.send(Msg::Launch(event));
         });
     }

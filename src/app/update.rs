@@ -322,6 +322,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             vec![]
         }
+        Msg::LocalSessions(sessions) => {
+            claude_view::indexed(state, sessions);
+            vec![]
+        }
         Msg::Navigate(by) => {
             state.dirty = true;
             state.modal = None;
@@ -1792,7 +1796,8 @@ pub(super) fn shown(state: &mut State) -> Vec<Cmd> {
         View::Sentry => sentry_view::shown(state),
         View::Mail => mail_view::shown(state),
         View::Notifications => notifications_view::shown(state),
-        View::Board | View::Claude => vec![],
+        View::Claude => claude_view::shown(state),
+        View::Board => vec![],
     }
 }
 
@@ -1967,6 +1972,11 @@ fn filter_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     match key.code {
         KeyCode::Esc => change_filter(state, |filter| *filter = ListFilter::Off),
         _ if ctrl_c => change_filter(state, |filter| *filter = ListFilter::Off),
+        KeyCode::Char('d')
+            if state.view == View::Claude && key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
+            claude_view::toggle_deep(state);
+        }
         KeyCode::Enter => change_filter(state, |filter| {
             let query = filter.query().trim().to_owned();
             *filter = if query.is_empty() {
@@ -2018,7 +2028,10 @@ fn change_filter(state: &mut State, change: impl FnOnce(&mut ListFilter)) {
         View::Outlook => outlook_view::reselect(state),
         View::Sentry => sentry_view::reselect(state),
         View::Mail => mail_view::reselect(state),
-        View::Claude => claude_view::reselect(state),
+        View::Claude => {
+            claude_view::refind(state);
+            claude_view::reselect(state);
+        }
         View::Dashboard | View::Notifications => {}
     }
 }

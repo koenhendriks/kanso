@@ -52,7 +52,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                     View::Board => "key, summary, label, person",
                     View::Dashboard => "key, title, project, reason",
                     View::MergeRequests => "title, project, author, branch",
-                    View::Claude => "ticket, label, title, repo",
+                    View::Claude => "title, ticket, folder, prompt",
                     View::Slack => "person, channel",
                     View::Settings => "setting, section, prompt",
                     View::Outlook => "subject, location",
@@ -61,7 +61,22 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State) {
                     View::Notifications => "kind, title, text",
                 },
             );
-            rest
+            if view == View::Claude {
+                let deep = if state.claude_view.deep {
+                    Span::styled(" deep search on ", theme::bold().fg(theme::accent()))
+                } else {
+                    Span::styled(" deep search off ", theme::muted())
+                };
+                let [shown, rest] = Layout::horizontal([
+                    Constraint::Length(deep.width() as u16),
+                    Constraint::Min(0),
+                ])
+                .areas(rest);
+                frame.render_widget(deep, shown);
+                rest
+            } else {
+                rest
+            }
         }
         // A kept filter stays in sight on the list it filters.
         (Some(ListFilter::Applied(query)), _) => {

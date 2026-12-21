@@ -251,6 +251,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
         config_path: paths.config.clone(),
         sessions_dir: paths.sessions_dir(),
         prompts_dir: claude::prompt::dir(&paths.config),
+        claude_index: paths.claude_index(),
         tx: tx.clone(),
         launch_task: None,
         gitlab,
