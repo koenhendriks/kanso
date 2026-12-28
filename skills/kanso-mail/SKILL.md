@@ -47,6 +47,11 @@ kanso mail thread 1234 --full --json         # keep each message's quoted histor
 Read the thread, not one message, before judging a conversation. Reading does
 not mark anything read.
 
+Every command signs in to the mailbox again, and Exchange refuses sign-ins when
+too many come at once. To read many messages, run `show` or `thread` one at a
+time in a loop, never in parallel (no `xargs -P`, no background jobs), and pick
+from the `list` output what is worth opening first.
+
 ## Changing mail
 
 ```bash
@@ -100,3 +105,11 @@ Exchange, `id` is null and meetings cannot be answered.
 `Mail: signed out; run kanso mail login` means the sign-in expired: tell the
 user to run `kanso mail login`; do not try to sign in yourself. The calendar
 uses the same sign-in.
+
+`IMAP refused the sign-in: ... User is authenticated but not connected` means
+too many connections, not an expired sign-in: do not ask the user to sign in
+again. Wait 10 seconds and retry that one message, a few times if needed, then
+go on one at a time. The error goes to stderr and stdout stays empty, so when
+saving to files check the exit code or for empty files, and fetch those again
+before judging the mail. If it keeps failing after a minute or two, stop and
+tell the user.
