@@ -661,7 +661,14 @@ pub fn snapshot(state: &State, now: &Zoned) -> String {
             let _ = writeln!(out, "None.");
         }
         for mr in authored.iter().take(MAX_LISTED) {
-            let _ = writeln!(out, "- {} \"{}\" [{}]", mr.id, mr.title, mr_state(mr));
+            let threads = my_threads(state, mr);
+            let _ = writeln!(
+                out,
+                "- {} \"{}\" [{}]",
+                mr.id,
+                mr.title,
+                mr_state(mr, threads)
+            );
         }
         let _ = writeln!(out, "\n## Merge requests waiting for my review");
         if waiting.is_empty() {
@@ -674,7 +681,7 @@ pub fn snapshot(state: &State, now: &Zoned) -> String {
                 mr.id,
                 mr.title,
                 mr.author.name,
-                mr_state(mr)
+                mr_state(mr, unresolved(mr))
             );
         }
     }
@@ -717,7 +724,41 @@ pub fn snapshot(state: &State, now: &Zoned) -> String {
     out
 }
 
-fn mr_state(mr: &crate::domain::MergeRequest) -> String {
+fn unresolved(mr: &crate::domain::MergeRequest) -> Option<String> {
+    (mr.unresolved_threads > 0).then(|| format!("{} unresolved threads", mr.unresolved_threads))
+}
+
+/// The open threads on my own merge request by whose turn it is: the count
+/// alone reads as work for me, also when I answered them all.
+fn my_threads(state: &State, mr: &crate::domain::MergeRequest) -> Option<String> {
+    let count = unresolved(mr)?;
+    let (Some(super::state::DetailState::Ready(detail)), Some(me)) =
+        (state.gitlab.detail(&mr.id), &state.gitlab.me)
+    else {
+        return Some(format!("{count}, not known whose turn it is"));
+    };
+    let (answered, open): (Vec<_>, Vec<_>) = detail
+        .threads
+        .iter()
+        .partition(|thread| thread.last_author() == me.name);
+    let mut parts = Vec::new();
+    if !open.is_empty() {
+        parts.push(format!("{} threads wait for my answer", open.len()));
+    }
+    if !answered.is_empty() {
+        let mut reviewers: Vec<&str> = answered.iter().map(|t| t.author.as_str()).collect();
+        reviewers.sort_unstable();
+        reviewers.dedup();
+        parts.push(format!(
+            "{} threads I answered, waiting on {} to resolve them: nothing for me to do",
+            answered.len(),
+            reviewers.join(" and ")
+        ));
+    }
+    Some(parts.join(", ")).filter(|text| !text.is_empty())
+}
+
+fn mr_state(mr: &crate::domain::MergeRequest, threads: Option<String>) -> String {
     let mut tags = Vec::new();
     if mr.draft {
         tags.push("draft".to_owned());
@@ -731,9 +772,7 @@ fn mr_state(mr: &crate::domain::MergeRequest) -> String {
     if mr.conflicts {
         tags.push("conflicts".to_owned());
     }
-    if mr.unresolved_threads > 0 {
-        tags.push(format!("{} unresolved threads", mr.unresolved_threads));
-    }
+    tags.extend(threads);
     if mr.approved {
         tags.push("approved".to_owned());
     } else if mr.approvals_left > 0 {
@@ -963,6 +1002,55 @@ mod tests {
             &HashMap::new(),
         );
         assert!(mail.contains("## Mail in the inbox"), "{mail}");
+    }
+
+    #[test]
+    fn threads_on_my_merge_requests_say_whose_turn_it_is() {
+        use crate::app::state::DetailState;
+
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        let id = crate::domain::MrId::new("shop/storefront", 482);
+        let me = state.gitlab.me.clone().expect("signed in").name;
+        let mut mr = state.gitlab.mrs[&id].clone();
+        mr.unresolved_threads = 2;
+        state.gitlab.details.remove(&id);
+        assert_eq!(
+            my_threads(&state, &mr).as_deref(),
+            Some("2 unresolved threads, not known whose turn it is")
+        );
+
+        let thread = |replies: &[&str]| crate::domain::mr::ReviewThread {
+            id: String::new(),
+            author: "Lars Smit".into(),
+            location: None,
+            body: "Chunk this?".into(),
+            created_at: None,
+            replies: replies
+                .iter()
+                .map(|author| crate::domain::mr::ThreadNote {
+                    author: (*author).to_owned(),
+                    body: "Done".into(),
+                    created_at: None,
+                })
+                .collect(),
+        };
+        let mut with = |threads| {
+            let detail = crate::domain::MrDetail {
+                threads,
+                ..Default::default()
+            };
+            state
+                .gitlab
+                .details
+                .insert(id.clone(), (mr.updated_at, DetailState::Ready(detail)));
+            my_threads(&state, &mr).unwrap()
+        };
+        assert_eq!(
+            with(vec![thread(&[&me]), thread(&["Lars Smit", &me])]),
+            "2 threads I answered, waiting on Lars Smit to resolve them: nothing for me to do"
+        );
+        let mixed = with(vec![thread(&[&me, "Lars Smit"]), thread(&[&me])]);
+        assert!(mixed.starts_with("1 threads wait for my answer, 1 threads I answered"));
     }
 
     #[test]

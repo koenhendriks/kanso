@@ -331,6 +331,13 @@ pub struct ReviewThread {
 }
 
 impl ReviewThread {
+    /// Who wrote the latest comment, so whose turn it is not.
+    pub fn last_author(&self) -> &str {
+        self.replies
+            .last()
+            .map_or(&self.author, |reply| &reply.author)
+    }
+
     /// The images on lines of their own, in the opening comment and the
     /// replies, in order.
     pub fn images(&self) -> Vec<super::markdown::ImageRef> {

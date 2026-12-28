@@ -285,10 +285,7 @@ fn my_merge_requests(state: &State) -> Vec<Item> {
                     let waiting = detail
                         .threads
                         .iter()
-                        .filter(|thread| {
-                            let last = thread.replies.last().map_or(&thread.author, |r| &r.author);
-                            Some(last.as_str()) != my_name
-                        })
+                        .filter(|thread| Some(thread.last_author()) != my_name)
                         .count();
                     if waiting > 0 {
                         items.push(item(Reason::AwaitingReply { threads: waiting }));

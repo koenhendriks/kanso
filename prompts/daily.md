@@ -18,6 +18,7 @@ Tell me what to focus on today, so I can see at a glance where to start.
 
 - Weigh what blocks others first: reviews people wait on, failed pipelines and conflicts on my merge requests, direct questions to me in Slack or mail, then my own tickets in progress, then the rest.
 - A Jira priority of Highest or High, a deadline today, or a meeting that needs preparation raises an item; something waiting on someone else lowers it.
+- Review threads are resolved by the reviewer who opened them, never by me: do not tell me to resolve one. A thread that waits for my answer is work for me (answer it, or make the change). Threads I answered wait on the reviewer: they are no reason for an item, even when a mail or Slack message quotes the reviewer's comment; at most name the merge request under later.
 - Mail in the inbox that asks me to do something (create an account, fill in or sign something, answer a question, register before a date) is a task, also when it is read: it stays in the inbox until I have dealt with it. Mail I already replied to, newsletters and notices that only inform can wait or be left out. Mail from GitLab or Jira about merge requests and tickets is covered by their own sections.
 - Merge related things into one item (a ticket and its merge request, a Slack question about a review).
 - Use high for at most three items. Keep each title short and imperative, and say why in one line.
