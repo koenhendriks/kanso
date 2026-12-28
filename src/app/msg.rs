@@ -14,7 +14,12 @@ use crate::jira::JiraSnapshot;
 pub enum Msg {
     Key(KeyEvent),
     /// Notifications just shown on the desktop, for the Notifications view.
-    Sent(Vec<crate::domain::notify::Sent>),
+    Sent {
+        sent: Vec<crate::domain::notify::Sent>,
+        /// Whether a terminal showed Kanso then, rather than it running
+        /// behind its tray icon.
+        on_screen: bool,
+    },
     /// A desktop notification was opened or put away: it is read.
     NotificationRead(String),
     /// A desktop notification was clicked: Kanso goes where it is about.

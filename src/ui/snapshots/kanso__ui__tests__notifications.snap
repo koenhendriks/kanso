@@ -2,6 +2,7 @@
 source: src/ui/mod.rs
 expression: terminal.backend().to_string()
 ---
+"     Mark all as read  3 new                                                                                            "
 " ╭ Today 5 ───────────────────────────────────────────────────────────────────────────────────────────────────────────╮ "
 " │ ▸ 09:57 ● claude done      Claude is done with storefront!476  Round VAT per invoice on credit notes by Robin Vos  │ "
 " │   09:12 ● approved         Approved: storefront!482  Mila Peters approved Export invoices as CSV                   │ "
@@ -13,7 +14,6 @@ expression: terminal.backend().to_string()
 " ╭ Yesterday 1 ───────────────────────────────────────────────────────────────────────────────────────────────────────╮ "
 " │   08:00   assigned to you  Assigned to you: SHOP-142  Export invoices as CSV for the accountant                    │ "
 " ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ "
-"                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "
 "                                                                                                                        "

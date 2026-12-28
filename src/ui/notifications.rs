@@ -9,7 +9,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use super::{sections, theme, thread};
-use crate::app::notifications_view::{cursor, is_new, rows};
+use crate::app::notifications_view::{cursor, is_new, offers_mark_all, on_mark_all, rows};
 use crate::app::state::State;
 use crate::domain::notify::Sent;
 
@@ -26,7 +26,13 @@ pub fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timest
         return message(frame, area, &text);
     }
     let cursor = cursor(state, &rows);
-    let area = area.inner(ratatui::layout::Margin::new(1, 0));
+    let mut area = area.inner(ratatui::layout::Margin::new(1, 0));
+    if offers_mark_all(state) {
+        let [top, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        let new = rows.iter().filter(|sent| is_new(state, sent)).count();
+        frame.render_widget(mark_all(on_mark_all(state), new), top);
+        area = list;
+    }
     let today = thread::local(now).date();
     let label_width = rows
         .iter()
@@ -72,6 +78,23 @@ pub fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timest
         Paragraph::new(lines).scroll((u16::try_from(offset).unwrap_or(u16::MAX), 0)),
         area,
     );
+}
+
+/// Indented by the width of a box's border, to line up with the rows below.
+fn mark_all(selected: bool, new: usize) -> Line<'static> {
+    let (marker, title) = if selected {
+        ("  ▸ ", theme::bold().fg(theme::accent()))
+    } else {
+        ("    ", theme::bold())
+    };
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(theme::accent())),
+        Span::styled("Mark all as read", title),
+    ];
+    if new > 0 {
+        spans.push(Span::styled(format!("  {new} new"), theme::muted()));
+    }
+    Line::from(spans)
 }
 
 /// ` ▸ 14:07  ● pipeline failed  Pipeline failed: storefront!482  Export invoices`

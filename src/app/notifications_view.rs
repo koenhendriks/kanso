@@ -5,9 +5,9 @@
 
 use super::cmd::Cmd;
 use super::keymap::Action;
-use super::state::{Notice, State, View};
+use super::state::{Notice, NotificationsCursor, State, View};
 use crate::domain::notify::{EventKind, Opens, Sent};
-use crate::domain::{IssueKey, MergeRequest};
+use crate::domain::{IssueKey, MergeRequest, MrId};
 
 /// Rows `PageUp` / `PageDown` and `Ctrl-d` / `Ctrl-u` move.
 const PAGE: usize = 10;
@@ -57,17 +57,30 @@ pub fn rows(state: &State) -> Vec<&Sent> {
         .collect()
 }
 
-/// The selected row: the remembered notification, or the remembered row
-/// when that one is filtered out.
+/// Whether the row that marks all as read is on top. Not while filtering:
+/// it would mark notifications the list does not show.
+pub fn offers_mark_all(state: &State) -> bool {
+    let view = &state.notifications;
+    !view.sent.is_empty() && view.filter.matcher().is_none()
+}
+
+pub fn on_mark_all(state: &State) -> bool {
+    state.notifications.cursor == NotificationsCursor::MarkAll && offers_mark_all(state)
+}
+
+/// The selected notification's row: the remembered notification, or the
+/// remembered row when that one is filtered out. `None` on the row above.
 pub fn cursor(state: &State, rows: &[&Sent]) -> Option<usize> {
-    if rows.is_empty() {
+    if rows.is_empty() || on_mark_all(state) {
         return None;
     }
-    let view = &state.notifications;
-    view.selected
-        .as_ref()
-        .and_then(|id| rows.iter().position(|sent| sent.id == *id))
-        .or(Some(view.row.min(rows.len() - 1)))
+    match &state.notifications.cursor {
+        NotificationsCursor::MarkAll => Some(0),
+        NotificationsCursor::Sent { id, row } => id
+            .as_ref()
+            .and_then(|id| rows.iter().position(|sent| sent.id == *id))
+            .or(Some((*row).min(rows.len() - 1))),
+    }
 }
 
 pub fn selected(state: &State) -> Option<&Sent> {
@@ -147,6 +160,90 @@ pub fn read(state: &mut State, id: &str) -> Vec<Cmd> {
     vec![Cmd::KeepSent(vec![entry.clone()])]
 }
 
+/// What you are looking at, as far as notifications are about it.
+enum InView {
+    Mr(MrId),
+    Ticket(IssueKey),
+    Session(String),
+    Calendar,
+}
+
+impl InView {
+    fn of(state: &State) -> Option<Self> {
+        match state.view {
+            View::Dashboard if !state.dashboard_panel_open() => {
+                Some(match super::dashboard::selected(state)?.subject {
+                    super::dashboard::Subject::Mr(id) => Self::Mr(id),
+                    super::dashboard::Subject::Ticket(key) => Self::Ticket(key),
+                })
+            }
+            View::Dashboard | View::MergeRequests => {
+                state.gitlab.selected().map(|mr| Self::Mr(mr.id.clone()))
+            }
+            View::Board => state.selected_key().cloned().map(Self::Ticket),
+            View::Claude => state
+                .claude_view
+                .pane
+                .session_id()
+                .map(|id| Self::Session(id.to_owned())),
+            // A colleague's calendar does not show my meetings.
+            View::Outlook => state
+                .outlook
+                .on()
+                .is_some_and(|on| on.colleague.is_none())
+                .then_some(Self::Calendar),
+            View::Slack | View::Sentry | View::Mail | View::Notifications | View::Settings => None,
+        }
+    }
+
+    fn shows(&self, opens: &Opens) -> bool {
+        match (self, opens) {
+            (Self::Mr(shown), Opens::Mr(id)) => shown == id,
+            (Self::Ticket(shown), Opens::Ticket(key)) => shown == key,
+            (Self::Session(shown), Opens::Claude { session, .. }) => shown == session,
+            (Self::Calendar, Opens::Meeting(_)) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Marks what is about the item in view as read.
+pub fn read_in_view(state: &mut State) -> Vec<Cmd> {
+    if state.notifications.sent.iter().all(|sent| sent.read) {
+        return vec![];
+    }
+    match InView::of(state) {
+        Some(shown) => read_where(state, |sent| shown.shows(&sent.opens)),
+        None => vec![],
+    }
+}
+
+pub fn read_all(state: &mut State) -> Vec<Cmd> {
+    state.notice = Some(Notice::info("All notifications are marked as read"));
+    read_where(state, |_| true)
+}
+
+fn read_where(state: &mut State, matches: impl Fn(&Sent) -> bool) -> Vec<Cmd> {
+    // Oldest first: the store lists the last one written first when several
+    // came in the same second.
+    let changed: Vec<Sent> = state
+        .notifications
+        .sent
+        .iter_mut()
+        .rev()
+        .filter(|sent| !sent.read && matches(sent))
+        .map(|sent| {
+            sent.read = true;
+            sent.clone()
+        })
+        .collect();
+    if changed.is_empty() {
+        return vec![];
+    }
+    state.dirty = true;
+    vec![Cmd::KeepSent(changed)]
+}
+
 /// Newly shown notifications, put on top.
 pub fn sent(state: &mut State, sent: Vec<Sent>) {
     let view = &mut state.notifications;
@@ -164,34 +261,45 @@ pub fn sent(state: &mut State, sent: Vec<Sent>) {
 }
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
-    let rows = rows(state);
-    let Some(row) = cursor(state, &rows) else {
-        return match action {
-            Action::Quit => {
-                state.quit = true;
-                vec![]
-            }
-            _ => vec![],
-        };
-    };
-    let last = rows.len() - 1;
-    let ids: Vec<String> = rows.iter().map(|sent| sent.id.clone()).collect();
-    let opens = rows[row].opens.clone();
-    let go = |state: &mut State, row: usize| {
-        state.notifications.row = row;
-        state.notifications.selected = Some(ids[row].clone());
-    };
-    match action {
-        Action::Quit => state.quit = true,
-        Action::Up => go(state, row.saturating_sub(1)),
-        Action::Down => go(state, (row + 1).min(last)),
-        Action::HalfPageUp => go(state, row.saturating_sub(PAGE)),
-        Action::HalfPageDown => go(state, (row + PAGE).min(last)),
-        Action::Top => go(state, 0),
-        Action::Bottom => go(state, last),
-        Action::Open => return open(state, &opens),
-        _ => {}
+    if action == Action::Quit {
+        state.quit = true;
+        return vec![];
     }
+    let rows = rows(state);
+    if rows.is_empty() {
+        return vec![];
+    }
+    let selected = cursor(state, &rows);
+    if action == Action::Open {
+        let Some(row) = selected else {
+            return read_all(state);
+        };
+        let (id, opens) = (rows[row].id.clone(), rows[row].opens.clone());
+        let mut cmds = read(state, &id);
+        cmds.extend(open(state, &opens));
+        return cmds;
+    }
+    // Rows as drawn: the one that marks all as read, when shown, then the list.
+    let above = usize::from(offers_mark_all(state));
+    let at = selected.map_or(0, |row| row + above);
+    let last = rows.len() - 1 + above;
+    let to = match action {
+        Action::Up => at.saturating_sub(1),
+        Action::Down => (at + 1).min(last),
+        Action::HalfPageUp => at.saturating_sub(PAGE),
+        Action::HalfPageDown => (at + PAGE).min(last),
+        Action::Top => 0,
+        Action::Bottom => last,
+        _ => return vec![],
+    };
+    let cursor = match to.checked_sub(above) {
+        Some(row) => NotificationsCursor::Sent {
+            id: Some(rows[row].id.clone()),
+            row,
+        },
+        None => NotificationsCursor::MarkAll,
+    };
+    state.notifications.cursor = cursor;
     vec![]
 }
 
@@ -227,7 +335,7 @@ pub fn open(state: &mut State, opens: &Opens) -> Vec<Cmd> {
 
 /// `c` on a notification: Claude on its merge request or ticket.
 pub fn task(state: &State) -> Result<crate::claude::task::Task, String> {
-    let sent = selected(state).ok_or("No notifications yet")?;
+    let sent = selected(state).ok_or("No notification selected")?;
     match &sent.opens {
         Opens::Mr(id) => {
             let mr = state
@@ -253,6 +361,26 @@ mod tests {
 
     fn press(code: KeyCode) -> Msg {
         Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn arrived(new: &Sent) -> Msg {
+        Msg::Sent {
+            sent: vec![new.clone()],
+            on_screen: true,
+        }
+    }
+
+    fn about(opens: Opens) -> Sent {
+        Sent {
+            id: "new".into(),
+            at: jiff::Timestamp::now(),
+            kind: EventKind::TeamReview,
+            title: "News".into(),
+            body: String::new(),
+            urgent: false,
+            opens,
+            read: false,
+        }
     }
 
     fn demo() -> State {
@@ -329,7 +457,7 @@ mod tests {
             opens: Opens::Mr(MrId::new("shop/storefront", 482)),
             read: false,
         };
-        update(&mut state, Msg::Sent(vec![new.clone()]));
+        update(&mut state, arrived(&new));
         assert_eq!(state.notifications.sent[0].id, new.id);
         assert_eq!(unseen(&state), before + 1);
 
@@ -353,7 +481,7 @@ mod tests {
             opens: Opens::Mr(MrId::new("shop/storefront", 490)),
             read: false,
         };
-        update(&mut state, Msg::Sent(vec![new.clone()]));
+        update(&mut state, arrived(&new));
         let before = unseen(&state);
 
         let cmds = update(&mut state, Msg::NotificationRead(new.id.clone()));
@@ -367,5 +495,99 @@ mod tests {
             update(&mut state, Msg::NotificationRead(new.id)).is_empty(),
             "once"
         );
+    }
+
+    #[test]
+    fn news_about_what_is_in_view_is_read_as_it_comes() {
+        let read = |state: &mut State, opens: Opens| {
+            update(state, arrived(&about(opens)));
+            state.notifications.sent[0].read
+        };
+        let mr = |iid| Opens::Mr(MrId::new("shop/storefront", iid));
+
+        let mut state = demo();
+        super::super::update::open_mr(&mut state, &MrId::new("shop/storefront", 482));
+        assert!(read(&mut state, mr(482)));
+        assert!(!read(&mut state, mr(476)), "another merge request");
+
+        let mut state = demo();
+        state.view = View::Outlook;
+        assert!(read(&mut state, Opens::Meeting("e3".into())));
+        assert!(!read(&mut state, mr(482)));
+
+        let claude = Opens::Claude {
+            session: "8a7b4c3d-demo-job".into(),
+            ticket: "SHOP-142".into(),
+        };
+        let mut state = demo();
+        state.view = View::Claude;
+        assert!(!read(&mut state, claude.clone()), "only listed, not open");
+        open(&mut state, &claude);
+        assert!(read(&mut state, claude));
+
+        let mut state = demo();
+        super::super::update::open_ticket(&mut state, &"SHOP-142".into());
+        assert!(read(&mut state, Opens::Ticket("SHOP-142".into())));
+    }
+
+    #[test]
+    fn news_while_kanso_is_hidden_stays_unread_until_the_next_key() {
+        let mut state = demo();
+        state.view = View::Outlook;
+        update(
+            &mut state,
+            Msg::Sent {
+                sent: vec![about(Opens::Meeting("e3".into()))],
+                on_screen: false,
+            },
+        );
+        assert!(!state.notifications.sent[0].read);
+        let cmds = update(&mut state, press(KeyCode::Char('j')));
+        assert!(state.notifications.sent[0].read);
+        assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::KeepSent(_))));
+    }
+
+    #[test]
+    fn selecting_a_merge_request_on_the_dashboard_reads_its_news() {
+        let mut state = demo();
+        state.view = View::Dashboard;
+        let mut selected = None;
+        for _ in 0..30 {
+            update(&mut state, press(KeyCode::Char('j')));
+            if let Some(super::super::dashboard::Subject::Mr(id)) =
+                super::super::dashboard::selected(&state).map(|entry| entry.subject)
+            {
+                selected = Some(id);
+                break;
+            }
+        }
+        let id = selected.expect("a merge request on the dashboard");
+        state.notifications.sent = vec![about(Opens::Mr(id))];
+        update(&mut state, press(KeyCode::Char('k')));
+        assert!(!state.notifications.sent[0].read, "moved off it");
+        update(&mut state, press(KeyCode::Char('j')));
+        assert!(state.notifications.sent[0].read);
+    }
+
+    #[test]
+    fn the_row_on_top_marks_all_as_read() {
+        let mut state = demo();
+        update(&mut state, press(KeyCode::Char('k')));
+        assert!(on_mark_all(&state));
+        assert!(selected(&state).is_none());
+
+        let cmds = update(&mut state, press(KeyCode::Enter));
+        assert_eq!(state.view, View::Notifications);
+        assert!(state.notifications.sent.iter().all(|sent| sent.read));
+        let count = state.notifications.sent.len();
+        assert!(matches!(cmds.as_slice(), [Cmd::KeepSent(kept)] if kept.len() == count));
+
+        update(&mut state, press(KeyCode::Char('j')));
+        assert_eq!(cursor(&state, &rows(&state)), Some(0));
+
+        state.notifications.cursor = NotificationsCursor::MarkAll;
+        state.notifications.filter = super::super::state::ListFilter::Applied("standup".into());
+        assert!(!on_mark_all(&state), "not while filtering");
+        assert_eq!(cursor(&state, &rows(&state)), Some(0));
     }
 }

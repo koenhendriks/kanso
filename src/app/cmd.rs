@@ -895,7 +895,12 @@ impl Executor {
                         {
                             tracing::warn!(%err, "could not keep the notifications shown");
                         }
-                        let _ = tx.send(Msg::Sent(sent));
+                        let on_screen = tokio::task::spawn_blocking(|| {
+                            !crate::singleton::inside() || crate::singleton::shown()
+                        })
+                        .await
+                        .unwrap_or(true);
+                        let _ = tx.send(Msg::Sent { sent, on_screen });
                     }
                     // A thread of its own, not `spawn_blocking`: it waits until the
                     // notification is closed, and quitting would wait for it too.

@@ -1364,13 +1364,26 @@ impl ClaudePane {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotificationsCursor {
+    /// The row above the list that marks all of it read.
+    MarkAll,
+    /// A notification, and its row for when that one is filtered out.
+    Sent { id: Option<String>, row: usize },
+}
+
+impl Default for NotificationsCursor {
+    fn default() -> Self {
+        Self::Sent { id: None, row: 0 }
+    }
+}
+
 /// The Notifications view: what Kanso showed, newest first, and its cursor
 /// kept on its notification as new ones arrive on top.
 #[derive(Debug, Clone, Default)]
 pub struct NotificationsView {
     pub sent: Vec<crate::domain::notify::Sent>,
-    pub selected: Option<String>,
-    pub row: usize,
+    pub cursor: NotificationsCursor,
     pub filter: ListFilter,
     /// The newest notification when the view was last opened; newer ones
     /// are counted on its tab.

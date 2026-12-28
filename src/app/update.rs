@@ -60,9 +60,22 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
     if navigates && !state.history.started() {
         state.history.visit(history::Place::of(state));
     }
+    // A sync that moves something under the cursor does not make it read.
+    let reads = navigates
+        || matches!(
+            msg,
+            Msg::Navigate(_)
+                | Msg::Sent {
+                    on_screen: true,
+                    ..
+                }
+        );
     let mut cmds = handle(state, msg);
     if state.view != View::Outlook {
         super::colleague::leave(state);
+    }
+    if reads {
+        cmds.extend(notifications_view::read_in_view(state));
     }
     if navigates {
         state.history.visit(history::Place::of(state));
@@ -341,7 +354,7 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.modal = None;
             history::go(state, by)
         }
-        Msg::Sent(sent) => {
+        Msg::Sent { sent, .. } => {
             state.dirty = true;
             notifications_view::sent(state, sent);
             vec![]

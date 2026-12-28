@@ -104,6 +104,7 @@ pub enum Command {
     Sentry,
     Mail,
     Settings,
+    MarkNotificationsRead,
     Refresh,
     Scope,
     Team,
@@ -121,7 +122,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -134,6 +135,7 @@ impl Command {
         Self::Sentry,
         Self::Mail,
         Self::Settings,
+        Self::MarkNotificationsRead,
         Self::Refresh,
         Self::Scope,
         Self::Team,
@@ -164,6 +166,7 @@ impl Command {
             Self::JoinMeeting => "Join the meeting under way or next",
             Self::Colleague => "Look at a colleague's calendar",
             Self::Summary => "Write today's summary again",
+            Self::MarkNotificationsRead => "Mark all notifications as read",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
             Self::Team => "Board: the team's sprint or all sprints",
@@ -213,6 +216,7 @@ impl Command {
             Self::JoinMeeting => "J",
             Self::Colleague => "p",
             Self::Summary => "S",
+            Self::MarkNotificationsRead => "",
             Self::Refresh => "r",
             Self::Scope => "m",
             Self::Team => "S",
@@ -1983,6 +1987,7 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
             cmds.extend(super::summary::regenerate(state));
             cmds
         }
+        Command::MarkNotificationsRead => super::notifications_view::read_all(state),
         Command::Refresh => vec![Cmd::Refresh],
         Command::Scope => board(state, Action::ToggleScope),
         Command::Team => board(state, Action::ToggleTeam),
