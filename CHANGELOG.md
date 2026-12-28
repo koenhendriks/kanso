@@ -2,6 +2,32 @@
 
 What changed in each release (`tools/changelog.sh`): its notes in `docs/releases`, or the commits between the release tags.
 
+## 0.12.0 (2026-12-28)
+
+### Highlights
+
+#### Start Claude on a whole item of the daily summary
+
+An item in the Dashboard's summary is often about several things, like three merge requests to review together. `c` now starts one Claude session on all of it.
+
+- `Tab` selects the first item as a whole, and `↑`/`↓` move between items. `→` goes to one of its tickets, merge requests or mails, where the keys work as before, and `←` back to the whole item.
+- Claude gets everything the item is about, with links, branches and where each repository is on your PC. It starts in the worktree of the first merge request or ticket and says where each part stands, what is needed from you and in which order.
+- What it is asked is a prompt file of its own, `summary-item.md`.
+- The command palette finds the items by their title.
+
+On an item about several things, keys such as `A`, `R` and `y` wait until you pick one with `→`.
+
+#### Notifications that know what you are looking at
+
+- While Kanso is the active window, nothing pops up on the desktop. What is not in front of you shows in the status bar, the sound still plays, and everything is in the Notifications view.
+- A notification about what you have in view (the selected merge request or ticket, the open Claude session, a meeting while the Calendar shows) is marked read by itself.
+- "Mark all as read" is the top row of the Notifications view, and in the palette from any screen.
+
+### Other changes
+
+- The daily summary knows whose turn a review thread is. It no longer tells you to resolve threads you already answered: those wait on the reviewer. The new rule in `prompts/daily.md` is only written when you have no such file yet, so with an existing one add it yourself, or remove the file and restart Kanso to get the new default.
+- `Ctrl`-click opens a link inside a Claude session, whether it is a label or a bare address.
+
 ## 0.11.0 (2026-12-28)
 
 ### Highlights
