@@ -2,6 +2,28 @@
 
 What changed in each release (`tools/changelog.sh`): its notes in `docs/releases`, or the commits between the release tags.
 
+## 0.11.0 (2026-12-28)
+
+### Highlights
+
+#### Look at a colleague's calendar
+
+`p` in the Calendar shows a colleague's calendar in place of yours, for as long as you look at it.
+
+- Type a name or email address. People from your meetings show at once, the rest of your organization's directory after a short pause, and one misspelled name of two still finds them.
+- Everything moves as in your own calendar: days, weeks, the grid or the agenda, and the filter.
+- `J` joins an online meeting, whether you are invited or not. `x` answers a meeting that is in your calendar too: your own invitation, never theirs.
+- `Esc`, or going to another view, brings your own calendar back as you left it. Nothing of theirs is kept.
+- How much you see is up to them. A calendar not shared with you shows only when they are busy, and a private meeting stays private.
+
+This needs the calendar over Exchange (`kanso mail login`), not a published feed. It is in the command palette too, as "Look at a colleague's calendar".
+
+### Other changes
+
+- The tray icon shows when Kanso starts at login before the panel does. Kanso asked for it once and then had none for as long as it ran; it now waits for a panel, and comes back when one restarts.
+- `q` hides Kanso behind the tray icon only while a panel shows it, and quits otherwise.
+- A notification put away on the desktop (a right click in Omarchy) or clicked open is marked read in the Notifications view. One the desktop holds back itself, as with do not disturb, stays unread.
+
 ## 0.10.1 (2026-12-21)
 
 ### Changes
