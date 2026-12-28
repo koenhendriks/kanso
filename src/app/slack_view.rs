@@ -1265,7 +1265,11 @@ pub fn write_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
     let writing = &mut reading.writing;
     match key.code {
         KeyCode::Esc => leave_box(reading),
-        KeyCode::Up if writing.editor.cursor().0 == 0 => leave_box(reading),
+        KeyCode::Up
+            if writing.editor.cursor().0 == 0 && !key.modifiers.contains(KeyModifiers::SHIFT) =>
+        {
+            leave_box(reading)
+        }
         KeyCode::Char('c') if ctrl => reading.writing = Writing::default(),
         KeyCode::Enter => {
             writing

@@ -257,6 +257,8 @@ o.bind("mouse:276", "Kanso: forward", function()
 end, { non_consuming = true })
 ```
 
+Larger text fields (the prompt of `C`, prompt files, comments, replies, a ticket's description, Slack messages) edit like a basic text editor: `Ctrl` with `←`/`→` moves by word, `Shift` with the arrows, `Home` or `End` selects (add `Ctrl` to select by word), and typing, pasting, `Backspace` or `Delete` replaces or removes the selection. `Ctrl-Backspace` (or `Ctrl-w`) and `Ctrl-Delete` delete a word, `Ctrl-Home` and `Ctrl-End` go to the start and end of the text.
+
 Any of these can be moved to another key under `[keys]` in the config, for example `refresh = "f5"`; the status bar and `?` then show the new key. `config.example.toml` lists the action names.
 
 ## Sentry

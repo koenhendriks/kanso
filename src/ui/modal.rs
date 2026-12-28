@@ -767,15 +767,45 @@ pub(super) fn render_editor(
 
     let columns = usize::from(inner.width);
     let (cursor_row, cursor_col) = editor.cursor();
-    let mut rows: Vec<String> = Vec::new();
+    let selection = editor.selection();
+    let selected = |at: (usize, usize)| selection.is_some_and(|(from, to)| from <= at && at < to);
+    let mut rows: Vec<Line> = Vec::new();
     let mut cursor = (0, 0);
     for (i, line) in editor.lines().iter().enumerate() {
-        let chars: Vec<char> = line.chars().collect();
-        let chunks: Vec<String> = if chars.is_empty() {
-            vec![String::new()]
-        } else {
-            chars.chunks(columns).map(|c| c.iter().collect()).collect()
-        };
+        let mut chars: Vec<char> = line.chars().collect();
+        // A selected line break shows as a selected space.
+        if selected((i, chars.len())) {
+            chars.push(' ');
+        }
+        let mut chunks: Vec<Line> = chars
+            .chunks(columns)
+            .enumerate()
+            .map(|(chunk, chars)| {
+                let start = chunk * columns;
+                let end = start + chars.len();
+                let (from, to) = match selection {
+                    Some((from, to)) if from.0 <= i && i <= to.0 => (
+                        if from.0 < i { 0 } else { from.1 },
+                        if to.0 > i { usize::MAX } else { to.1 },
+                    ),
+                    _ => (end, end),
+                };
+                let from = from.clamp(start, end) - start;
+                let to = to.clamp(start, end) - start;
+                let text = |chars: &[char]| chars.iter().collect::<String>();
+                Line::from(vec![
+                    Span::raw(text(&chars[..from])),
+                    Span::styled(
+                        text(&chars[from..to]),
+                        Style::new().fg(theme::on_accent()).bg(theme::accent()),
+                    ),
+                    Span::raw(text(&chars[to..])),
+                ])
+            })
+            .collect();
+        if chunks.is_empty() {
+            chunks.push(Line::default());
+        }
         if i == cursor_row {
             // A cursor just past a full row sits at the start of the next.
             cursor = (rows.len() + cursor_col / columns, cursor_col % columns);
@@ -783,16 +813,11 @@ pub(super) fn render_editor(
         rows.extend(chunks);
     }
     if cursor.0 >= rows.len() {
-        rows.push(String::new());
+        rows.push(Line::default());
     }
     let height = usize::from(inner.height);
     let skip = (cursor.0 + 1).saturating_sub(height);
-    let lines: Vec<Line> = rows
-        .into_iter()
-        .skip(skip)
-        .take(height)
-        .map(Line::raw)
-        .collect();
+    let lines: Vec<Line> = rows.into_iter().skip(skip).take(height).collect();
     frame.render_widget(Paragraph::new(lines), inner);
     frame.set_cursor_position((
         inner.x + cursor.1 as u16,

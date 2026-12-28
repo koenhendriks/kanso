@@ -1796,6 +1796,35 @@ mod tests {
     }
 
     #[test]
+    fn the_editor_highlights_a_selection_over_wrapped_and_empty_lines() {
+        use crate::app::textarea::TextArea;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut editor = TextArea::new("abcdefghij\n\nxyz");
+        for code in [KeyCode::Left, KeyCode::Up, KeyCode::Up, KeyCode::End] {
+            editor.handle(KeyEvent::new(code, KeyModifiers::SHIFT));
+        }
+        for _ in 0..4 {
+            editor.handle(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        }
+        // Eight columns of text between the borders and their padding.
+        let mut terminal = Terminal::new(TestBackend::new(12, 8)).unwrap();
+        terminal
+            .draw(|frame| modal::render_editor(frame, frame.area(), "", "", &editor))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let highlighted: Vec<String> = (1..7)
+            .map(|y| {
+                (2..10)
+                    .filter(|&x| buffer[(x, y)].bg == theme::accent())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(highlighted, ["gh", "ij ", " ", "xyz", "", ""]);
+    }
+
+    #[test]
     fn the_repo_picker_offers_a_directory_to_type() {
         use crate::app::state::{Modal, TextField};
         use crate::claude::prompt::PromptKind;
