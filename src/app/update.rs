@@ -359,6 +359,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.quit_to_tray = false;
             vec![]
         }
+        Msg::QuitToTray(hides) => {
+            state.quit_to_tray = hides;
+            vec![]
+        }
         Msg::Restart => {
             state.quit = true;
             state.restart = true;
@@ -7272,7 +7276,12 @@ mod tests {
         use crate::app::palette::{Command, Do, Target};
 
         let mut state = board_state();
-        state.quit_to_tray = true;
+        update(&mut state, Msg::QuitToTray(false));
+        update(&mut state, key('q'));
+        assert!(state.quit && !state.quit_to_tray, "no icon to hide behind");
+
+        let mut state = board_state();
+        update(&mut state, Msg::QuitToTray(true));
         update(&mut state, key('q'));
         assert!(state.quit && state.quit_to_tray, "the loop hides Kanso");
 

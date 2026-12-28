@@ -29,6 +29,9 @@ pub enum Msg {
     /// Back (-1) or forward (1) through where you have been, from `kanso
     /// back` and `kanso forward`.
     Navigate(isize),
+    /// Whether quitting hides Kanso behind its tray icon, as the panel that
+    /// shows it comes and goes.
+    QuitToTray(bool),
     /// Quit, then start again in the same place (`singleton::restart`).
     Restart,
     Sync(SyncEvent),

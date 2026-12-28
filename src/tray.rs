@@ -5,7 +5,7 @@
 //! terminal showing it.
 
 use ksni::menu::{MenuItem, StandardItem};
-use ksni::{Icon, ToolTip, TrayMethods};
+use ksni::{Icon, OfflineReason, ToolTip, TrayMethods};
 use ratatui::style::Color;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -23,6 +23,8 @@ struct KansoTray {
     /// Whether a terminal shows Kanso, as of the menu opening.
     shown: bool,
     icon: Vec<Icon>,
+    /// `[ui] quit_to_tray`, which holds only while a panel shows the icon.
+    quit_to_tray: bool,
 }
 
 impl ksni::Tray for KansoTray {
@@ -43,6 +45,17 @@ impl ksni::Tray for KansoTray {
             title: "Kanso".into(),
             ..Default::default()
         }
+    }
+
+    fn watcher_online(&self) {
+        tracing::info!("a panel is there: tray icon shown");
+        let _ = self.tx.send(Msg::QuitToTray(self.quit_to_tray));
+    }
+
+    fn watcher_offline(&self, reason: OfflineReason) -> bool {
+        tracing::info!(?reason, "no panel for the tray icon, waiting for one");
+        let _ = self.tx.send(Msg::QuitToTray(false));
+        true
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
@@ -98,29 +111,31 @@ fn show() {
     std::thread::spawn(singleton::show);
 }
 
-/// Shows the tray icon. Without a panel that shows tray icons there is
-/// nothing to show it in, which is logged and otherwise harmless.
-/// Whether the icon is up.
-pub async fn spawn(tx: UnboundedSender<Msg>) -> bool {
+/// Shows the tray icon, now or once a panel that shows them is there: at
+/// login Kanso can start before the panel does. `Msg::QuitToTray` says
+/// whether quitting can hide Kanso behind it, as panels come and go.
+pub async fn spawn(tx: UnboundedSender<Msg>, quit_to_tray: bool) {
     let accent = rgb(crate::ui::theme::accent(), (0xe0, 0x8f, 0x3c));
     let on_accent = rgb(crate::ui::theme::on_accent(), (0x1a, 0x1a, 0x1a));
+    // Before the icon starts, so a missing panel's answer comes after it.
+    let _ = tx.send(Msg::QuitToTray(quit_to_tray));
     let tray = KansoTray {
-        tx,
+        tx: tx.clone(),
+        quit_to_tray,
         shown: singleton::shown(),
         icon: [16, 22, 24, 32, 48, 64]
             .into_iter()
             .map(|size| icon(size, accent, on_accent))
             .collect(),
     };
-    match tray.spawn().await {
+    match tray.assume_sni_available(true).spawn().await {
         // The icon stays up without its handle, until Kanso exits.
         Ok(_) => {
-            tracing::info!("tray icon shown");
-            true
+            tracing::debug!("tray icon started");
         }
         Err(err) => {
             tracing::warn!(%err, "no tray icon");
-            false
+            let _ = tx.send(Msg::QuitToTray(false));
         }
     }
 }
@@ -212,7 +227,7 @@ mod tests {
     #[ignore = "shows an icon in the desktop's tray"]
     async fn the_icon_registers_with_the_panel() {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        spawn(tx).await;
+        spawn(tx, true).await;
         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
         let out = std::process::Command::new("busctl")
             .args([
