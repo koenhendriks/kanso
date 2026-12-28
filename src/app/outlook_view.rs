@@ -10,6 +10,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 
 use super::cmd::Cmd;
+use super::colleague;
 use super::keymap::Action;
 use super::msg::OutlookEvent;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -23,6 +24,8 @@ use crate::domain::outlook::{CalendarEvent, OutlookWeek, Response, Rsvp, Upcomin
 
 /// How old a kept week may be before showing it also fetches it again.
 const STALE: jiff::SignedDuration = jiff::SignedDuration::from_mins(2);
+/// What `o` says on a busy block of a colleague's.
+const NOT_SHARED: &str = "Only when they are busy is shared, not the meeting";
 /// Rows `Ctrl-d` / `Ctrl-u` scroll a meeting's description.
 const PAGE: u16 = 10;
 
@@ -68,7 +71,7 @@ pub fn rows_at(state: &State, now: jiff::Timestamp) -> Vec<ListRow<'_>> {
     // A filtered list is a search, not a timeline.
     // During a meeting the renderer boxes it instead, so no line then.
     let mut now_pending = state.outlook_view.filter.query().trim().is_empty()
-        && (on.week_start..=week_end(on.week_start)).contains(&today)
+        && (on.week()..=week_end(on.week())).contains(&today)
         && !events.iter().any(|e| e.is_on_at(now));
     let matching = shown_events(state);
     let mut rows = Vec::new();
@@ -149,15 +152,22 @@ pub fn shown(state: &mut State) -> Vec<Cmd> {
     let Some(on) = state.outlook.on() else {
         return vec![];
     };
-    let fresh = match on.shown() {
+    let fresh = |week: Option<&Loadable<OutlookWeek>>| match week {
         Some(Loadable::Ready(week)) => jiff::Timestamp::now().duration_since(week.at) < STALE,
         _ => false,
     };
-    if fresh {
-        vec![]
-    } else {
-        fetch(state, on.week_start)
+    let week = on.week();
+    // Mine too beside a colleague's: what of theirs I can answer is in it.
+    let mine = fresh(on.weeks.get(&week));
+    let theirs = fresh(on.shown());
+    let mut cmds = vec![];
+    if !mine {
+        cmds.extend(fetch(state, week));
     }
+    if !theirs {
+        cmds.extend(colleague::fetch(state, week));
+    }
+    cmds
 }
 
 pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
@@ -186,9 +196,11 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             vec![]
         }
         Action::Refresh => {
-            let week = state.outlook.on().map(|on| on.week_start);
-            week.map_or_else(Vec::new, |week| fetch(state, week))
+            let week = state.outlook.on().map(|on| on.week());
+            week.map_or_else(Vec::new, |week| fetch_both(state, week))
         }
+        Action::Colleague => colleague::open(state),
+        Action::Back if pane == OutlookPane::List && colleague::leave(state) => shown(state),
         Action::Down | Action::Up | Action::Top | Action::Bottom => {
             move_cursor(state, action);
             if let OutlookPane::Event { .. } = pane {
@@ -227,7 +239,13 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
         Action::StepRight => change_week(state, 7),
         Action::Today => set_week(state, this_week()),
         Action::OpenInBrowser => match selected(state) {
-            Some(event) => vec![Cmd::OpenUrl(event.web_url())],
+            Some(event) => match colleague::web_url(state, event) {
+                Some(url) => vec![Cmd::OpenUrl(url)],
+                None => {
+                    state.notice = Some(Notice::info(NOT_SHARED));
+                    vec![]
+                }
+            },
             None => {
                 state.notice = Some(Notice::info("No meeting selected"));
                 vec![]
@@ -267,7 +285,7 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
             let save =
                 (week_start == this_week()).then(|| Cmd::SaveOutlookWeek(Box::new(week.clone())));
             on.weeks.insert(week_start, Loadable::Ready(week));
-            if on.week_start == week_start {
+            if on.week() == week_start {
                 reselect(state);
             }
             let mut cmds: Vec<Cmd> = save.into_iter().collect();
@@ -306,14 +324,27 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
                 }
             }
         }
+        OutlookEvent::Colleagues { query, result } => {
+            colleague::found(state, &query, result);
+            vec![]
+        }
+        OutlookEvent::ColleagueWeek {
+            email,
+            week_start,
+            at,
+            result,
+        } => {
+            colleague::fetched(state, &email, week_start, at, result);
+            vec![]
+        }
         OutlookEvent::Minute => remind(state, jiff::Timestamp::now()),
         // This week always, for the Dashboard and the reminders; the week
         // shown too while the view is up.
         OutlookEvent::Tick => {
-            let shown = on.week_start;
+            let shown = on.week();
             let mut cmds = fetch(state, this_week());
             if showing {
-                cmds.extend(fetch(state, shown));
+                cmds.extend(fetch_both(state, shown));
             }
             cmds
         }
@@ -322,18 +353,29 @@ pub fn event(state: &mut State, event: OutlookEvent) -> Vec<Cmd> {
 
 /// The shown week and this one, fetched again.
 fn refetch(state: &mut State) -> Vec<Cmd> {
-    let Some(shown) = state.outlook.on().map(|on| on.week_start) else {
+    let Some(shown) = state.outlook.on().map(|on| on.week()) else {
         return vec![];
     };
-    let mut cmds = fetch(state, shown);
+    let mut cmds = fetch_both(state, shown);
     if shown != this_week() {
         cmds.extend(fetch(state, this_week()));
     }
     cmds
 }
 
-/// The event `id` in any week kept.
+/// My week, and the colleague's looked at beside it.
+fn fetch_both(state: &mut State, week: Date) -> Vec<Cmd> {
+    let mut cmds = fetch(state, week);
+    cmds.extend(colleague::fetch(state, week));
+    cmds
+}
+
+/// The event `id` in any week kept, or of the colleague looked at.
 pub fn find<'a>(state: &'a State, id: &str) -> Option<&'a CalendarEvent> {
+    find_mine(state, id).or_else(|| colleague::find(state, id))
+}
+
+fn find_mine<'a>(state: &'a State, id: &str) -> Option<&'a CalendarEvent> {
     state
         .outlook
         .on()?
@@ -448,11 +490,13 @@ pub fn unanswerable(event: &CalendarEvent) -> Option<&'static str> {
 }
 
 fn open_rsvp(state: &mut State) -> Vec<Cmd> {
-    let message = match selected(state) {
-        None => "No meeting selected",
-        Some(e) if let Some(why) = unanswerable(e) => why,
-        Some(e) => {
-            let id = e.id.clone();
+    let found = match selected(state) {
+        None => Err("No meeting selected"),
+        Some(e) => colleague::invitation(state, &e.id).map(|mine| mine.id.clone()),
+    };
+    let message = match found {
+        Err(why) => why,
+        Ok(id) => {
             state.modal = Some(Modal::Rsvp(Box::new(RsvpMenu {
                 id,
                 cursor: 0,
@@ -552,10 +596,13 @@ fn answer(state: &mut State, chosen: Option<(Rsvp, bool)>) -> Vec<Cmd> {
 /// Answers the meeting `id` as `rsvp` (for its whole series with `series`),
 /// with `note` for the organizer when not empty.
 pub fn respond(state: &mut State, id: String, rsvp: Rsvp, series: bool, note: String) -> Vec<Cmd> {
-    if let Some(why) = find(state, &id).and_then(unanswerable) {
-        state.notice = Some(Notice::info(why));
-        return vec![];
-    }
+    let id = match colleague::invitation(state, &id) {
+        Ok(mine) => mine.id.clone(),
+        Err(why) => {
+            state.notice = Some(Notice::info(why));
+            return vec![];
+        }
+    };
     let Some((item, before, subject)) = find(state, &id).and_then(|e| {
         Some((
             e.meeting.item.clone()?,
@@ -590,10 +637,16 @@ pub fn from_palette(state: &mut State, id: &str, what: super::palette::Do) -> Ve
         return vec![];
     };
     let week = crate::outlook::Window::week_of(event.day()).start;
-    let (url, join) = (event.web_url(), event.online_join_url.clone());
+    let (url, join) = (
+        colleague::web_url(state, event),
+        event.online_join_url.clone(),
+    );
+    if find_mine(state, id).is_some() {
+        colleague::leave(state);
+    }
     state.view = View::Outlook;
     let mut cmds = match state.outlook.on() {
-        Some(on) if on.week_start != week => set_week(state, week),
+        Some(on) if on.week() != week => set_week(state, week),
         _ => shown(state),
     };
     if !shown_events(state).iter().any(|e| e.id == id) {
@@ -608,11 +661,14 @@ pub fn from_palette(state: &mut State, id: &str, what: super::palette::Do) -> Ve
         Do::Answer(rsvp, series) => respond(state, id.to_owned(), rsvp, series, String::new()),
         Do::AnswerMenu => open_rsvp(state),
         Do::Join => join.map(Cmd::JoinMeeting).into_iter().collect(),
-        Do::Browser => vec![Cmd::OpenUrl(url)],
-        Do::CopyLink => vec![Cmd::Copy {
-            text: url,
-            what: "the link to the meeting".to_owned(),
-        }],
+        Do::Browser => url.map(Cmd::OpenUrl).into_iter().collect(),
+        Do::CopyLink => url
+            .map(|text| Cmd::Copy {
+                text,
+                what: "the link to the meeting".to_owned(),
+            })
+            .into_iter()
+            .collect(),
         _ => vec![],
     });
     cmds
@@ -755,7 +811,7 @@ fn step_day(state: &mut State, forward: bool) {
 
 fn change_week(state: &mut State, days: i64) -> Vec<Cmd> {
     match state.outlook.on() {
-        Some(on) => set_week(state, crate::outlook::shift_days(on.week_start, days)),
+        Some(on) => set_week(state, crate::outlook::shift_days(on.week(), days)),
         None => vec![],
     }
 }
@@ -765,7 +821,7 @@ fn set_week(state: &mut State, week: Date) -> Vec<Cmd> {
     let Some(on) = state.outlook.on_mut() else {
         return vec![];
     };
-    on.week_start = week;
+    on.go_to(week);
     state.outlook_view.selected = None;
     state.outlook_view.pane = OutlookPane::List;
     shown(state)

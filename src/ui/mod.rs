@@ -1,6 +1,7 @@
 mod board;
 mod chat;
 pub mod claude;
+mod colleague;
 mod dashboard;
 mod detail;
 pub mod glyphs;
@@ -710,6 +711,7 @@ mod tests {
                 id: "e1".into(),
                 change_key: "1".into(),
             }),
+            uid: Some("e1".into()),
         };
         state.outlook_view.selected = Some("e1".into());
         assert_snapshot!("outlook_week_with_an_invitation", render(&state, 100, 20));
@@ -956,6 +958,70 @@ mod tests {
             Some("○ next  12:30 - 13:00  Lunch  in 25 min")
         );
         assert_eq!(line(13, 30), None, "nothing left today");
+    }
+
+    #[test]
+    fn a_colleagues_calendar_is_picked_and_shown_under_their_name() {
+        use crate::app::state::{
+            ColleagueCalendar, ColleaguePicker, ColleaguesFound, Loadable, OutlookLayout,
+            OutlookPane, OutlookView,
+        };
+        use crate::domain::mail::Address;
+        use crate::domain::outlook::{Colleague, Response, Sharing};
+
+        let mut state = outlook_state();
+        state.outlook_view.layout = OutlookLayout::Agenda;
+        let colleague = |name: &str, about: &str| Colleague {
+            person: Address {
+                name: name.into(),
+                email: format!("{}@acme.example", name.to_lowercase().replace(' ', ".")),
+            },
+            about: about.into(),
+        };
+        let on = state.outlook.on_mut().unwrap();
+        on.me = Some("robin@acme.example".into());
+        on.recent_colleagues = vec![colleague("Mila Peters", "")];
+        let mut picker = ColleaguePicker {
+            found: Some(ColleaguesFound {
+                query: "mil".into(),
+                people: Loadable::Ready(vec![
+                    colleague("Mila Peters", "Product Owner, Shop"),
+                    colleague("Milan Bos", "Engineer, Platform"),
+                ]),
+            }),
+            ..ColleaguePicker::default()
+        };
+        crate::ui::input::paste(&mut picker.query.0, "mil");
+        state.modal = Some(crate::app::state::Modal::Colleague(Box::new(picker)));
+        assert_snapshot!("outlook_colleague_picker", render(&state, 100, 20));
+        state.modal = None;
+
+        let on = state.outlook.on_mut().unwrap();
+        let monday = on.week_start;
+        let Some(Loadable::Ready(mut week)) = on.weeks.get(&monday).cloned() else {
+            panic!("no week");
+        };
+        for event in &mut week.events {
+            event.id = format!("theirs-{}", event.id);
+            event.meeting.uid = Some(event.id.clone());
+            event.meeting.response = Response::Accepted;
+        }
+        on.colleague = Some(Box::new(ColleagueCalendar {
+            who: colleague("Mila Peters", ""),
+            week_start: monday,
+            weeks: [(monday, Loadable::Ready(week))].into(),
+            fetching: Default::default(),
+            sharing: Some(Sharing::Full),
+            back: OutlookView::default(),
+        }));
+        state.outlook_view.selected = Some("theirs-e2".into());
+        state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
+        assert_snapshot!("outlook_colleague_meeting", render(&state, 120, 20));
+
+        state.outlook_view.pane = OutlookPane::List;
+        let colleague = state.outlook.on_mut().unwrap().colleague.as_mut().unwrap();
+        colleague.sharing = Some(Sharing::FreeBusy);
+        assert_snapshot!("outlook_colleague_busy", render(&state, 140, 20));
     }
 
     #[test]

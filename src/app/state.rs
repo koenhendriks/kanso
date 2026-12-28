@@ -306,6 +306,8 @@ pub enum Modal {
     /// `⏎` on a Slack message: what can be done with it.
     SlackMenu(Box<MessageMenu>),
     MeetingMenu(Box<MeetingMenu>),
+    /// `p` in the Calendar: whose calendar to look at.
+    Colleague(Box<ColleaguePicker>),
     /// `d` on a Slack message of mine: asked before it is deleted.
     SlackDelete(Box<DeleteMessage>),
     /// Resolving, archiving or reopening a Sentry issue.
@@ -343,6 +345,20 @@ pub struct MeetingMenu {
     /// What each item does, says, and the key that picks it.
     pub items: Vec<(super::palette::Do, &'static str, &'static str)>,
     pub cursor: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColleaguePicker {
+    pub query: TextField,
+    pub cursor: usize,
+    /// What the directory has for `query`; `None` while too little is typed.
+    pub found: Option<ColleaguesFound>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColleaguesFound {
+    pub query: String,
+    pub people: Loadable<Vec<crate::domain::outlook::Colleague>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -786,6 +802,27 @@ pub struct OutlookOn {
     pub remind: jiff::SignedDuration,
     /// Meetings reminded of this run, so each minute does not ask again.
     pub reminded: HashSet<String>,
+    /// My mailbox when the calendar is read over Exchange, which looking at
+    /// a colleague's needs.
+    pub me: Option<String>,
+    /// The colleague whose calendar shows in place of mine.
+    pub colleague: Option<Box<ColleagueCalendar>>,
+    /// Those looked at this run, the last first.
+    pub recent_colleagues: Vec<crate::domain::outlook::Colleague>,
+}
+
+/// A colleague's calendar while it is looked at. It has its own week, so mine
+/// is where I left it afterwards.
+#[derive(Debug)]
+pub struct ColleagueCalendar {
+    pub who: crate::domain::outlook::Colleague,
+    pub week_start: jiff::civil::Date,
+    pub weeks: HashMap<jiff::civil::Date, Loadable<crate::domain::outlook::OutlookWeek>>,
+    pub fetching: HashSet<jiff::civil::Date>,
+    /// How much of it I may see; `None` until a week is in.
+    pub sharing: Option<crate::domain::outlook::Sharing>,
+    /// My own calendar's cursor and filter, put back on leaving.
+    pub back: OutlookView,
 }
 
 impl OutlookOn {
@@ -796,11 +833,40 @@ impl OutlookOn {
             fetching: HashSet::new(),
             remind: jiff::SignedDuration::ZERO,
             reminded: HashSet::new(),
+            me: None,
+            colleague: None,
+            recent_colleagues: vec![],
         }
     }
 
+    /// The Monday of the week on screen, mine or the colleague's.
+    pub fn week(&self) -> jiff::civil::Date {
+        self.colleague
+            .as_ref()
+            .map_or(self.week_start, |c| c.week_start)
+    }
+
+    pub fn go_to(&mut self, week: jiff::civil::Date) {
+        match &mut self.colleague {
+            Some(colleague) => colleague.week_start = week,
+            None => self.week_start = week,
+        }
+    }
+
+    /// Whether the week on screen is being fetched.
+    pub fn updating(&self) -> bool {
+        match &self.colleague {
+            Some(colleague) => colleague.fetching.contains(&colleague.week_start),
+            None => self.fetching.contains(&self.week_start),
+        }
+    }
+
+    /// The week on screen, mine or the colleague's.
     pub fn shown(&self) -> Option<&Loadable<crate::domain::outlook::OutlookWeek>> {
-        self.weeks.get(&self.week_start)
+        match &self.colleague {
+            Some(colleague) => colleague.weeks.get(&colleague.week_start),
+            None => self.weeks.get(&self.week_start),
+        }
     }
 
     /// The shown week's events, once they are loaded.
@@ -3413,7 +3479,15 @@ impl State {
                     Some(Loadable::Loading)
                 )
             || self.gitlab.sync.in_flight
-            || self.outlook.on().is_some_and(|on| !on.fetching.is_empty())
+            || self
+                .outlook
+                .on()
+                .is_some_and(|on| on.updating() || !on.fetching.is_empty())
+            || matches!(
+                &self.modal,
+                Some(Modal::Colleague(picker))
+                    if matches!(&picker.found, Some(f) if f.people == Loadable::Loading)
+            )
             || self
                 .summary
                 .on()

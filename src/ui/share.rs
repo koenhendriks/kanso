@@ -197,7 +197,7 @@ fn pick(
     frame.render_widget(Paragraph::new(lines), list_area);
 }
 
-fn fit(text: &str, width: usize) -> String {
+pub(super) fn fit(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }

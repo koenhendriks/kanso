@@ -2,6 +2,7 @@ mod chat;
 pub(crate) mod claude_task;
 pub mod claude_view;
 pub mod cmd;
+pub mod colleague;
 mod comment;
 pub(crate) mod create;
 pub mod dashboard;
@@ -277,6 +278,7 @@ pub async fn run(config: Config, paths: &Paths) -> Result<Exit> {
         embedded: None,
         term_size: (80, 24),
         palette_search: None,
+        colleague_search: None,
     };
 
     if slack_stale {
@@ -450,6 +452,7 @@ async fn start_outlook(
         }
     };
     let mut on = state::OutlookOn::new(outlook_view::this_week());
+    on.me = client.exchange_user().map(str::to_owned);
     on.remind = jiff::SignedDuration::from_mins(
         i64::try_from(config.outlook.remind_minutes).unwrap_or(i64::MAX / 60_000),
     );

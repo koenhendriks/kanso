@@ -175,6 +175,13 @@ pub enum Cmd {
     OutlookFetch {
         week_start: jiff::civil::Date,
     },
+    /// The people this names in the organization's directory, after a pause
+    /// in typing; an earlier search still under way is dropped.
+    FindColleagues(String),
+    FetchColleagueWeek {
+        email: String,
+        week_start: jiff::civil::Date,
+    },
     /// Opens an online meeting: a Teams link in the Teams app when one is set
     /// up to open `msteams:` links, else in the browser.
     JoinMeeting(String),
@@ -389,6 +396,7 @@ pub struct Executor {
     pub term_size: (u16, u16),
     /// The palette's search that waits for typing to pause, or runs.
     pub palette_search: Option<JoinHandle<()>>,
+    pub colleague_search: Option<JoinHandle<()>>,
     pub notified: Arc<std::sync::Mutex<crate::domain::notify::Recent>>,
 }
 
@@ -1880,6 +1888,42 @@ impl Executor {
                         },
                     };
                     let _ = tx.send(Msg::Outlook(msg));
+                });
+            }
+            Cmd::FindColleagues(query) => {
+                if let Some(task) = self.colleague_search.take() {
+                    task.abort();
+                }
+                let (client, tx) = (self.outlook.clone(), self.tx.clone());
+                self.colleague_search = Some(tokio::spawn(async move {
+                    tokio::time::sleep(PALETTE_PAUSE).await;
+                    let request = Request::start(format!("colleagues named {query:?}"));
+                    let result = request.finish(match &client {
+                        Some(client) => client.colleagues(&query).await.map_err(|e| e.to_string()),
+                        None => Err("The calendar is not set up".to_owned()),
+                    });
+                    let _ = tx.send(Msg::Outlook(OutlookEvent::Colleagues { query, result }));
+                }));
+            }
+            Cmd::FetchColleagueWeek { email, week_start } => {
+                let (client, tx) = (self.outlook.clone(), self.tx.clone());
+                tokio::spawn(async move {
+                    let tz = jiff::tz::TimeZone::system();
+                    let window = crate::outlook::Window::week_of(week_start);
+                    let request = Request::start(format!("a colleague's week of {week_start}"));
+                    let result = request.finish(match &client {
+                        Some(client) => client
+                            .colleague_events(&email, window, &tz)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err("The calendar is not set up".to_owned()),
+                    });
+                    let _ = tx.send(Msg::Outlook(OutlookEvent::ColleagueWeek {
+                        email,
+                        week_start,
+                        at: jiff::Timestamp::now(),
+                        result,
+                    }));
                 });
             }
             Cmd::JoinMeeting(url) => {

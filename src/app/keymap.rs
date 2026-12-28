@@ -45,6 +45,8 @@ pub enum Action {
     StepRight,
     /// `t` in the Outlook view: jump back to this week.
     Today,
+    /// `p` in the Outlook view: look at a colleague's calendar.
+    Colleague,
     /// `w` in the Outlook view: the week grid or the agenda.
     Layout,
     /// `J`: join the online meeting selected in the Outlook view, or on the
@@ -170,6 +172,7 @@ impl Action {
         ("step_right", Action::StepRight),
         ("today", Action::Today),
         ("layout", Action::Layout),
+        ("colleague", Action::Colleague),
         ("join", Action::JoinMeeting),
         ("filter", Action::Filter),
         ("chat", Action::Chat),
@@ -623,6 +626,7 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
             KeyCode::Char('l') | KeyCode::Right => Some(Right),
             KeyCode::Char('t') => Some(Today),
             KeyCode::Char('w') => Some(Layout),
+            KeyCode::Char('p') => Some(Colleague),
             KeyCode::Enter => Some(Open),
             KeyCode::Char('o') => Some(OpenInBrowser),
             KeyCode::Char('J') => Some(JoinMeeting),

@@ -64,8 +64,13 @@ pub struct Meeting {
     pub response: Response,
     /// An occurrence of a series, which an answer can be for as a whole.
     pub recurring: bool,
-    /// Where an answer goes; `None` for an event read from a feed.
+    /// Where an answer goes; `None` for an event read from a feed or from a
+    /// colleague's calendar, whose item is theirs to answer.
     pub item: Option<ItemRef>,
+    /// The same in the calendar of everyone invited (and for every
+    /// occurrence of a series); `None` when its details are not shared.
+    #[serde(default)]
+    pub uid: Option<String>,
 }
 
 impl Meeting {
@@ -74,6 +79,23 @@ impl Meeting {
     pub fn answerable(&self) -> bool {
         self.item.is_some() && !matches!(self.response, Response::Organizer | Response::Unknown)
     }
+}
+
+/// Someone in the organization whose calendar can be looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Colleague {
+    pub person: super::mail::Address,
+    /// Their job title and department, as far as the directory has them.
+    pub about: String,
+}
+
+/// How much of a colleague's calendar I may see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sharing {
+    Full,
+    /// When they are busy, perhaps with a subject and place: what Outlook's
+    /// scheduling assistant shows everyone in the organization.
+    FreeBusy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

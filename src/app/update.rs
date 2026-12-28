@@ -61,6 +61,9 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
         state.history.visit(history::Place::of(state));
     }
     let mut cmds = handle(state, msg);
+    if state.view != View::Outlook {
+        super::colleague::leave(state);
+    }
     if navigates {
         state.history.visit(history::Place::of(state));
     }
@@ -123,6 +126,9 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             }
             if matches!(state.modal, Some(Modal::SlackMenu(_))) {
                 return slack_view::menu_key(state, key);
+            }
+            if matches!(state.modal, Some(Modal::Colleague(_))) {
+                return super::colleague::key(state, key);
             }
             if matches!(state.modal, Some(Modal::MeetingMenu(_))) {
                 return outlook_view::menu_key(state, key);
@@ -261,6 +267,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             if matches!(state.modal, Some(Modal::Send(_))) {
                 share::paste(state, &text);
                 state.dirty = true;
+            }
+            if matches!(state.modal, Some(Modal::Colleague(_))) {
+                state.dirty = true;
+                return super::colleague::paste(state, &text);
             }
             if matches!(state.modal, Some(Modal::SlackGroup(_))) {
                 slack_view::group_paste(state, &text);

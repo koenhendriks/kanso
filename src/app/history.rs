@@ -65,6 +65,8 @@ impl Place {
                 },
                 SlackPane::List => None,
             },
+            // A colleague's calendar is only passing by: no place to return to.
+            View::Outlook if state.outlook.on().is_some_and(|on| on.colleague.is_some()) => None,
             View::Outlook if matches!(state.outlook_view.pane, OutlookPane::Event { .. }) => {
                 state.outlook_view.selected.clone().map(Self::Meeting)
             }
@@ -191,6 +193,7 @@ fn show(state: &mut State, place: &Place) -> Option<Vec<Cmd>> {
         }
         Place::Slack(id) => super::slack_view::open_conversation(state, id.clone()),
         Place::Meeting(id) => {
+            super::colleague::leave(state);
             state.view = View::Outlook;
             state.outlook_view.selected = Some(id.clone());
             state.outlook_view.pane = OutlookPane::Event { scroll: 0 };
@@ -222,7 +225,10 @@ fn close(state: &mut State, view: View) -> Vec<Cmd> {
             return vec![Cmd::Detach];
         }
         View::Slack => state.slack_view.pane = SlackPane::List,
-        View::Outlook => state.outlook_view.pane = OutlookPane::List,
+        View::Outlook => {
+            super::colleague::leave(state);
+            state.outlook_view.pane = OutlookPane::List;
+        }
         View::Sentry => state.sentry_view.pane = SentryPane::List,
         View::Mail => state.mail_view.pane = MailPane::List,
         View::Claude | View::Dashboard | View::Settings | View::Notifications => {}

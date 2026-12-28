@@ -329,6 +329,23 @@ pub enum OutlookEvent {
         before: crate::domain::outlook::Response,
         result: Result<(), String>,
     },
+    /// Who the directory has for `query`, typed in the colleague picker.
+    Colleagues {
+        query: String,
+        result: Result<Vec<crate::domain::outlook::Colleague>, String>,
+    },
+    ColleagueWeek {
+        email: String,
+        week_start: jiff::civil::Date,
+        at: Timestamp,
+        result: Result<
+            (
+                Vec<crate::domain::outlook::CalendarEvent>,
+                crate::domain::outlook::Sharing,
+            ),
+            String,
+        >,
+    },
     /// The poll: refetch the shown week if the view is up.
     Tick,
     /// A new minute began: the line marking the present moves.

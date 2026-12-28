@@ -219,7 +219,7 @@ fn fake_spec(session: &ClaudeSession) -> LaunchSpec {
 }
 
 /// Answers that need nothing but the state.
-fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
+pub fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
     match cmd {
         // An empty config: every setting shows its default.
         Cmd::LoadSettings => Some(Msg::Settings(crate::app::msg::SettingsEvent::Loaded(Ok(
@@ -375,6 +375,26 @@ fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
             before,
             result: Ok(()),
         })),
+        Cmd::FindColleagues(query) => {
+            let words = query.to_lowercase();
+            let people = colleagues()
+                .into_iter()
+                .filter(|c| c.person.full().to_lowercase().contains(&words))
+                .collect();
+            Some(Msg::Outlook(crate::app::msg::OutlookEvent::Colleagues {
+                query,
+                result: Ok(people),
+            }))
+        }
+        Cmd::FetchColleagueWeek { email, week_start } => {
+            let result = Ok(colleague_week(Timestamp::now(), week_start, &email));
+            Some(Msg::Outlook(crate::app::msg::OutlookEvent::ColleagueWeek {
+                email,
+                week_start,
+                at: Timestamp::now(),
+                result,
+            }))
+        }
         Cmd::OutlookFetch { week_start } => {
             Some(Msg::Outlook(crate::app::msg::OutlookEvent::Finished {
                 events: outlook_week(Timestamp::now(), week_start),
@@ -1653,6 +1673,7 @@ fn outlook(now: Timestamp) -> crate::app::state::Outlook {
     let monday =
         crate::outlook::Window::week_of(now.to_zoned_datetime(TimeZone::system()).date()).start;
     let mut on = OutlookOn::new(monday);
+    on.me = Some("robin@acme.example".into());
     on.weeks.insert(
         monday,
         Loadable::Ready(OutlookWeek {
@@ -1874,8 +1895,77 @@ fn with_people(
             id: event.id.clone(),
             change_key: "1".into(),
         }),
+        uid: Some(event.id.clone()),
     };
     event
+}
+
+fn colleagues() -> Vec<crate::domain::outlook::Colleague> {
+    [
+        ("Mila Peters", "mila@acme.example", "Product Owner, Shop"),
+        ("Lars Smit", "lars@acme.example", "Engineer, Shop"),
+        ("Sam de Wit", "sam@acme.example", "Designer, Brand"),
+    ]
+    .into_iter()
+    .map(|(name, email, about)| crate::domain::outlook::Colleague {
+        person: crate::domain::mail::Address {
+            name: name.into(),
+            email: email.into(),
+        },
+        about: about.into(),
+    })
+    .collect()
+}
+
+/// Mila shares her calendar, with the meetings Robin is in too and one of
+/// her own; the others share only when they are busy.
+fn colleague_week(
+    now: Timestamp,
+    monday: jiff::civil::Date,
+    email: &str,
+) -> (
+    Vec<crate::domain::outlook::CalendarEvent>,
+    crate::domain::outlook::Sharing,
+) {
+    use crate::domain::outlook::{Meeting, Response, Sharing};
+    let full = email == "mila@acme.example";
+    let mut events = outlook_week(now, monday);
+    events.retain(|e| {
+        e.meeting
+            .attendees
+            .iter()
+            .any(|a| a.person.email == "mila@acme.example")
+    });
+    for event in &mut events {
+        event.id = format!("{email}:{}", event.id);
+        event.meeting.item = None;
+        event.meeting.response = match event.subject.as_str() {
+            "1:1 with Mila" => Response::Organizer,
+            _ => Response::Accepted,
+        };
+        if event.subject == "Backlog refinement" {
+            event.subject = "Roadmap with sales".into();
+            event.online_join_url = Some("https://teams.microsoft.com/l/meetup-join/demo".into());
+            event.meeting.uid = Some("roadmap".into());
+            event
+                .meeting
+                .attendees
+                .retain(|a| a.person.email != "robin@acme.example");
+        }
+        if !full {
+            event.subject = "Busy".into();
+            event.location = None;
+            event.online_join_url = None;
+            event.web_link = None;
+            event.meeting = Meeting::default();
+        }
+    }
+    let sharing = if full {
+        Sharing::Full
+    } else {
+        Sharing::FreeBusy
+    };
+    (events, sharing)
 }
 
 fn slack_ts(at: Timestamp) -> String {

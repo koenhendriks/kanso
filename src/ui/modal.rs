@@ -118,6 +118,7 @@ pub fn render(frame: &mut Frame, state: &State, anchor: Option<Rect>) {
         Modal::Help => render_help(frame, state),
         Modal::Palette(palette) => super::palette::render(frame, state, palette),
         Modal::Send(send) => super::share::render(frame, state, send),
+        Modal::Colleague(picker) => super::colleague::render(frame, state, picker),
         Modal::SlackGroup(picker) => super::slack::render_group_picker(frame, state, picker),
         Modal::SlackMenu(menu) => {
             let rows: Vec<(&str, &str)> = menu
@@ -310,7 +311,7 @@ fn render_sentry_status(frame: &mut Frame, state: &State, short_id: &str, cursor
 }
 
 fn render_rsvp(frame: &mut Frame, state: &State, menu: &crate::app::state::RsvpMenu) {
-    let Some(event) = crate::app::outlook_view::selected(state).filter(|e| e.id == menu.id) else {
+    let Some(event) = crate::app::outlook_view::find(state, &menu.id) else {
         return;
     };
     let mut lines = vec![Line::styled(

@@ -50,7 +50,7 @@ pub(super) fn render(
         .map(|e| e.start.time_zone().clone())
         .unwrap_or_else(TimeZone::system);
     let now = now.to_zoned_datetime(tz);
-    let days = days(on.week_start, &events, now.date());
+    let days = days(on.week(), &events, now.date());
     if area.width <= GUTTER + days.len() as u16 || area.height < 4 {
         return;
     }

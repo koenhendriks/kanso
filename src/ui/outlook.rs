@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use super::thread::{self, BodyLayout};
 use super::{SPINNER, theme};
+use crate::app::colleague;
 use crate::app::outlook_view::{self, ListRow};
 
 thread_local! {
@@ -24,7 +25,7 @@ pub(super) fn set_anchor(rect: Rect) {
     ANCHOR.set(Some(rect));
 }
 use crate::app::state::{Loadable, Outlook, OutlookLayout, OutlookOn, OutlookPane, State};
-use crate::domain::outlook::{CalendarEvent, Response, ShowAs};
+use crate::domain::outlook::{CalendarEvent, Response, Sharing, ShowAs};
 
 /// Width of the time-range column, wide enough for `12:00 - 13:00`.
 const TIME: usize = 15;
@@ -78,7 +79,7 @@ pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff:
     let spin = SPINNER[state.spinner % SPINNER.len()];
     match on.shown() {
         Some(Loadable::Ready(_)) => {}
-        Some(Loadable::Failed(error)) if !on.fetching.contains(&on.week_start) => {
+        Some(Loadable::Failed(error)) if !on.updating() => {
             return note(
                 frame,
                 body,
@@ -113,9 +114,9 @@ pub(super) fn render_at(frame: &mut Frame, area: Rect, state: &State, now: jiff:
             ])
             .areas(body);
             week(frame, list, state, now);
-            detail(frame, panel, event, scroll);
+            detail(frame, panel, state, event, scroll);
         }
-        Some((event, scroll)) => detail(frame, body, event, scroll),
+        Some((event, scroll)) => detail(frame, body, state, event, scroll),
         None => week(frame, body, state, now),
     }
 }
@@ -135,7 +136,7 @@ fn week(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
 }
 
 fn header_line(state: &State, on: &OutlookOn) -> Line<'static> {
-    let week_start = on.week_start;
+    let week_start = on.week();
     let week_end = outlook_view::week_end(week_start);
     let range = format!(
         "{} {} - {} {}",
@@ -148,10 +149,18 @@ fn header_line(state: &State, on: &OutlookOn) -> Line<'static> {
         Span::styled("Calendar  ", theme::bold().fg(theme::accent())),
         Span::styled(range, theme::bold()),
     ];
+    if let Some(colleague) = &on.colleague {
+        let name = format!(" {} ", colleague.who.person.label());
+        let style = theme::bold().fg(theme::on_accent()).bg(theme::accent());
+        spans.splice(1..1, [Span::styled(name, style), Span::raw("  ")]);
+        if colleague.sharing == Some(Sharing::FreeBusy) {
+            spans.push(Span::styled("  shares only when busy", theme::muted()));
+        }
+    }
     if outlook_view::this_week() == week_start {
         spans.push(Span::styled("  this week", theme::muted()));
     }
-    if on.fetching.contains(&week_start) {
+    if on.updating() {
         let spin = SPINNER[state.spinner % SPINNER.len()];
         spans.push(Span::styled(
             format!("  {spin} updating"),
@@ -223,7 +232,7 @@ fn agenda(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp) {
 
 /// The open meeting: when and where, how it shows, whether it is online,
 /// then its description through the shared Markdown renderer.
-fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
+fn detail(frame: &mut Frame, area: Rect, state: &State, event: &CalendarEvent, scroll: u16) {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::accent()))
@@ -277,7 +286,21 @@ fn detail(frame: &mut Frame, area: Rect, event: &CalendarEvent, scroll: u16) {
     {
         lines.push(field("Organizer", Span::raw(organizer.label().to_owned())));
     }
-    if let Some((label, style)) = answer_tag(meeting.response) {
+    if colleague::find(state, &event.id).is_some() {
+        if let Some((label, style)) = answer_tag(meeting.response) {
+            lines.push(field("Answer", Span::styled(label, style)));
+        }
+        if meeting.uid.is_some() {
+            let (label, style) = colleague::my_response(state, event)
+                .and_then(answer_tag)
+                .unwrap_or(("not in your calendar", theme::muted()));
+            let mut line = field("You", Span::styled(label, style));
+            if colleague::invitation(state, &event.id).is_ok() {
+                line.push_span(Span::styled("  x answers", theme::muted()));
+            }
+            lines.push(line);
+        }
+    } else if let Some((label, style)) = answer_tag(meeting.response) {
         let hint = if meeting.answerable() && !event.cancelled {
             "  x answers"
         } else {

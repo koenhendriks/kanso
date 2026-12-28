@@ -99,6 +99,7 @@ pub enum Command {
     Slack,
     Outlook,
     JoinMeeting,
+    Colleague,
     Summary,
     Sentry,
     Mail,
@@ -120,7 +121,7 @@ pub enum Command {
 }
 
 impl Command {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::Dashboard,
         Self::Board,
         Self::MergeRequests,
@@ -128,6 +129,7 @@ impl Command {
         Self::Slack,
         Self::Outlook,
         Self::JoinMeeting,
+        Self::Colleague,
         Self::Summary,
         Self::Sentry,
         Self::Mail,
@@ -160,6 +162,7 @@ impl Command {
             Self::Sentry => "Go to Sentry",
             Self::Mail => "Go to Mail",
             Self::JoinMeeting => "Join the meeting under way or next",
+            Self::Colleague => "Look at a colleague's calendar",
             Self::Summary => "Write today's summary again",
             Self::Refresh => "Refresh from Jira and GitLab",
             Self::Scope => "Board: mine + unassigned, mine or all",
@@ -208,6 +211,7 @@ impl Command {
             | Self::Mail
             | Self::Settings => "",
             Self::JoinMeeting => "J",
+            Self::Colleague => "p",
             Self::Summary => "S",
             Self::Refresh => "r",
             Self::Scope => "m",
@@ -728,7 +732,8 @@ fn candidates(state: &State) -> Vec<Entry> {
             Some(view) => format!("alt+{}", state.view_number(view)?),
             None => command.key().to_owned(),
         };
-        if command == Command::JoinMeeting && !state.shows(View::Outlook)
+        if matches!(command, Command::JoinMeeting | Command::Colleague)
+            && !state.shows(View::Outlook)
             || command == Command::Summary && state.summary.on().is_none()
         {
             return None;
@@ -1148,10 +1153,10 @@ pub(super) fn meeting_actions(state: &State, id: &str) -> Vec<(Do, &'static str,
     let Some(event) = super::outlook_view::find(state, id) else {
         return list;
     };
-    if super::outlook_view::unanswerable(event).is_none() {
-        for (rsvp, series) in super::outlook_view::rsvp_choices(event) {
+    if let Ok(mine) = super::colleague::invitation(state, id) {
+        for (rsvp, series) in super::outlook_view::rsvp_choices(mine) {
             // What it is answered already is no choice, for this one.
-            if !series && rsvp.response() == event.meeting.response {
+            if !series && rsvp.response() == mine.meeting.response {
                 continue;
             }
             let (label, key) = match (rsvp, series) {
@@ -1169,8 +1174,10 @@ pub(super) fn meeting_actions(state: &State, id: &str) -> Vec<(Do, &'static str,
     if event.online_join_url.is_some() {
         list.push((Do::Join, "Join the online meeting", "J"));
     }
-    list.push((Do::Browser, "Open in Outlook", "o"));
-    list.push((Do::CopyLink, "Copy link", "y"));
+    if super::colleague::web_url(state, event).is_some() {
+        list.push((Do::Browser, "Open in Outlook", "o"));
+        list.push((Do::CopyLink, "Copy link", "y"));
+    }
     list
 }
 
@@ -1965,6 +1972,11 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
         Command::Mail => go(state, View::Mail),
         Command::Settings => go(state, View::Settings),
         Command::JoinMeeting => super::outlook_view::join_upcoming(state),
+        Command::Colleague => {
+            let mut cmds = go(state, View::Outlook);
+            cmds.extend(super::colleague::open(state));
+            cmds
+        }
         Command::Summary => {
             state.view = View::Dashboard;
             let mut cmds = update::shown(state);

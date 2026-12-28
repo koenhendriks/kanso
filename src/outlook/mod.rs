@@ -17,7 +17,7 @@ use secrecy::{ExposeSecret, SecretString};
 pub use ics::{Window, shift_days};
 
 use crate::config::{CalendarSource, MailConfig, OutlookConfig};
-use crate::domain::outlook::{CalendarEvent, ItemRef, Rsvp};
+use crate::domain::outlook::{CalendarEvent, Colleague, ItemRef, Rsvp, Sharing};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutlookError {
@@ -127,6 +127,34 @@ impl OutlookClient {
         };
         let text = feed.text().await?;
         Ok(ics::events_in_window(&text, window, display_tz))
+    }
+
+    /// The people in the organization `query` names.
+    pub async fn colleagues(&self, query: &str) -> Result<Vec<Colleague>, OutlookError> {
+        self.exchange()?
+            .colleagues(query)
+            .await
+            .map_err(OutlookError::Exchange)
+    }
+
+    pub async fn colleague_events(
+        &self,
+        email: &str,
+        window: Window,
+        display_tz: &TimeZone,
+    ) -> Result<(Vec<CalendarEvent>, Sharing), OutlookError> {
+        self.exchange()?
+            .colleague_events(email, window, display_tz)
+            .await
+            .map_err(OutlookError::Exchange)
+    }
+
+    fn exchange(&self) -> Result<&ews::Ews, OutlookError> {
+        self.ews.as_ref().ok_or_else(|| {
+            OutlookError::Exchange(
+                "a colleague's calendar needs the calendar over Exchange: kanso mail login".into(),
+            )
+        })
     }
 
     /// Answers an invitation read over Exchange; the organizer gets a mail.
