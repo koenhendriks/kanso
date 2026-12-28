@@ -5660,6 +5660,18 @@ mod tests {
         update(&mut state, alt('1'));
         assert_eq!(claude_for(&state).0, PromptKind::Review);
 
+        // A whole item of the daily summary.
+        state.summary = crate::demo::state(jiff::Timestamp::now()).summary;
+        update(&mut state, press(KeyCode::Tab));
+        assert_eq!(
+            claude_for(&state),
+            (
+                PromptKind::SummaryItem,
+                "Review the invoice export".to_owned()
+            )
+        );
+        update(&mut state, press(KeyCode::Tab));
+
         // The Claude view's New chat: a chat about nothing.
         update(&mut state, alt('4'));
         assert_eq!(claude_for(&state), (PromptKind::Chat, "chat".to_owned()));
@@ -7622,7 +7634,7 @@ mod tests {
             SettingsRow::Prompt(PromptKind::Chat),
             "the prompts before them"
         );
-        for _ in 0..7 {
+        for _ in 0..8 {
             update(&mut state, key('k'));
         }
         let cmds = update(&mut state, press(KeyCode::Enter));

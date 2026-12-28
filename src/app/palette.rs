@@ -87,6 +87,11 @@ pub enum Target {
     Meeting {
         id: String,
     },
+    /// A focus item of the daily summary, by its title: its place would be
+    /// another item's once the summary is written again.
+    SummaryItem {
+        title: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,6 +259,7 @@ pub enum Kind {
     Sentry,
     Mail,
     Meeting,
+    Summary,
     Setting,
     Ignored,
 }
@@ -274,6 +280,7 @@ impl Kind {
             Self::Sentry => "Sentry issues",
             Self::Mail => "Mail",
             Self::Meeting => "Meetings",
+            Self::Summary => "Today's summary",
             Self::Setting => "Settings",
             Self::Ignored => "Ignored",
         }
@@ -820,6 +827,7 @@ fn candidates(state: &State) -> Vec<Entry> {
     all.extend(slack_entries(state));
     all.extend(sentry_entries(state));
     all.extend(mail_entries(state));
+    all.extend(summary_entries(state));
     all.extend(meeting_entries(state));
     for other in &state.other_sessions {
         all.push(Entry {
@@ -1037,6 +1045,26 @@ fn share_item(
     }
 }
 
+/// The daily summary's focus items, most important first.
+fn summary_entries(state: &State) -> Vec<Entry> {
+    let Some(summary) = state.summary.on().and_then(|on| on.shown.as_ref()) else {
+        return Vec::new();
+    };
+    summary
+        .focus
+        .iter()
+        .map(|item| Entry {
+            kind: Kind::Summary,
+            target: Target::SummaryItem {
+                title: item.title.clone(),
+            },
+            title: item.title.clone(),
+            text: item.why.clone(),
+            detail: item.refs.join(", "),
+        })
+        .collect()
+}
+
 /// The inbox's conversations, newest first, found by sender and subject.
 fn mail_entries(state: &State) -> Vec<Entry> {
     super::mail_view::rows_unfiltered(state)
@@ -1194,6 +1222,10 @@ fn own_actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'stati
         ],
         Target::Command { .. } => vec![(Do::Run, "Run", "⏎")],
         Target::Meeting { id } => meeting_actions(state, id),
+        Target::SummaryItem { .. } => vec![
+            (Do::Claude, "Start Claude on the whole item", "c"),
+            (Do::EditPrompt, "Start Claude with the prompt to edit", "C"),
+        ],
         Target::Mail { .. } => vec![
             (Do::Open, "Open in the Mail view", "⏎"),
             (Do::Claude, "Start Claude", "c"),
@@ -1649,7 +1681,14 @@ fn in_view(state: &State) -> Vec<Target> {
                 _ => {}
             }
         }
-        Focus::Dashboard | Focus::Board | Focus::Filter(_) => {}
+        Focus::Dashboard => {
+            targets.extend(
+                super::summary::whole(state).map(|item| Target::SummaryItem {
+                    title: item.title.clone(),
+                }),
+            );
+        }
+        Focus::Board | Focus::Filter(_) => {}
     }
     // The merge request and the ticket of what is selected, in every view.
     let mr = state.mr_in_view().map(|mr| mr.id.clone());
@@ -1737,6 +1776,7 @@ fn ticket_of(state: &State, target: &Target) -> Option<IssueKey> {
         | Target::Repo { .. }
         | Target::Create { .. }
         | Target::Mail { .. }
+        | Target::SummaryItem { .. }
         | Target::Meeting { .. }
         | Target::Slack { .. } => None,
     }
@@ -1798,6 +1838,7 @@ fn mr_of(state: &State, target: &Target) -> Option<MrId> {
         | Target::Repo { .. }
         | Target::Create { .. }
         | Target::Mail { .. }
+        | Target::SummaryItem { .. }
         | Target::Meeting { .. }
         | Target::Slack { .. } => None,
     }
@@ -1942,6 +1983,7 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         Target::Slack { id } => super::slack_view::from_palette(state, id, what),
         Target::Sentry { short_id } => super::sentry_view::from_palette(state, short_id, what),
         Target::Mail { id } => super::mail_view::from_palette(state, id, what),
+        Target::SummaryItem { title } => super::summary::from_palette(state, title, what),
         Target::Meeting { id } => super::outlook_view::from_palette(state, id, what),
         // Opens its form above, without closing the palette.
         Target::Create { .. } => vec![],
@@ -2381,6 +2423,22 @@ mod tests {
             unique.dedup();
             assert_eq!(keys.len(), unique.len(), "{target:?}: {keys:?}");
         }
+    }
+
+    #[test]
+    fn a_whole_summary_item_in_view_starts_claude_from_the_palette() {
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.view = View::Dashboard;
+        super::super::summary::focus(&mut state);
+        let first = results(&state, "").remove(0);
+        assert_eq!(first.kind, Kind::InView);
+        assert_eq!(first.title, "Review the invoice export");
+        let cmds = run(&mut state, &first.target, Do::EditPrompt);
+        assert!(cmds.iter().any(|cmd| matches!(
+            cmd,
+            Cmd::LoadPrompt(task)
+                if task.kind == crate::claude::prompt::PromptKind::SummaryItem
+        )));
     }
 
     #[test]

@@ -799,7 +799,7 @@ mod tests {
         state.view = View::Dashboard;
         state.dashboard.pane = DashboardPane::Summary {
             item: 1,
-            reference: 1,
+            reference: Some(1),
         };
         let mut terminal = Terminal::new(TestBackend::new(80, 40)).unwrap();
         terminal
@@ -820,6 +820,31 @@ mod tests {
         );
         assert!(!reversed.contains("SHOP-142"), "{reversed:?}");
         assert_snapshot!("daily_summary_picking", terminal.backend().to_string());
+
+        state.dashboard.pane = DashboardPane::Summary {
+            item: 1,
+            reference: None,
+        };
+        terminal
+            .draw(|frame| {
+                summary::render(frame, frame.area(), &state, now);
+            })
+            .unwrap();
+        let screen = terminal.backend().to_string();
+        assert!(screen.contains("→ pick one"), "{screen}");
+        let reversed: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(
+            reversed.contains("Fix the failing pipeline"),
+            "a whole item is marked on its title: {reversed:?}"
+        );
+        assert!(!reversed.contains("SHOP-150"), "{reversed:?}");
     }
 
     #[test]

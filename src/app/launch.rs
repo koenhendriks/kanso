@@ -376,7 +376,7 @@ fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cm
 /// The configured repo that checks out GitLab `project`: the one whose
 /// `origin` it is, or, when origins were not read, the one named like the
 /// project's last part.
-fn repo_of_project(state: &State, project: &str) -> Option<String> {
+pub(super) fn repo_of_project(state: &State, project: &str) -> Option<String> {
     if let Some(name) = state.repo_projects.get(project) {
         return Some(name.clone());
     }

@@ -503,8 +503,8 @@ pub fn cursor(state: &State, entries: &[Entry]) -> Option<usize> {
         .or(Some(view.row.min(entries.len() - 1)))
 }
 
-/// The list's selected entry, or the summary's reference when the summary
-/// has the keys, so every action on the Dashboard acts on that.
+/// The list's selected entry, or what the summary has selected when it
+/// has the keys (`None` for an item about several things), so every action on the Dashboard acts on that.
 pub fn selected(state: &State) -> Option<Entry> {
     match super::summary::picked(state) {
         Some(super::summary::Pick::Item(subject)) => {
@@ -516,6 +516,7 @@ pub fn selected(state: &State) -> Option<Entry> {
         }
         // A mail is not an entry: `summary::key` opens it.
         Some(super::summary::Pick::Mail(_)) => return None,
+        None if super::summary::cursor(state).is_some() => return None,
         None => {}
     }
     let entries = entries(state);

@@ -35,10 +35,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp
         return rest;
     }
     let marks = Marks {
-        openable: crate::app::summary::picks(state)
-            .into_iter()
-            .map(|(item, reference, _)| (item, reference))
-            .collect(),
+        openable: crate::app::summary::openable(state),
         selected: crate::app::summary::cursor(state),
     };
     let beside = area.width >= BESIDE_FROM && !state.dashboard_panel_open();
@@ -61,8 +58,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp
     // The pick stays marked while what it opened is beside the list.
     let focused = marks.selected.is_some() && state.focus() == crate::app::state::Focus::Dashboard;
     let hint = if focused {
+        let across = match marks.selected {
+            Some((_, Some(_))) => format!("{} whole item", key(state, Action::Left, "←")),
+            _ => format!("{} pick one", key(state, Action::Right, "→")),
+        };
         format!(
-            " {} open · {} claude · {} back ",
+            " {} open · {} claude · {across} · {} back ",
             key(state, Action::Open, "⏎"),
             key(state, Action::Claude, "c"),
             key(state, Action::FocusSummary, "tab")
@@ -91,7 +92,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp
         .title_bottom(Line::styled(hint, theme::muted()));
     let inner = block.inner(rect).inner(ratatui::layout::Margin::new(1, 0));
     frame.render_widget(block, rect);
-    // The selected reference in sight, with a row of what follows it.
+    // What is selected in sight, with a row of what follows it.
     let scroll = at
         .map(|at| (at + 2).saturating_sub(usize::from(inner.height)))
         .unwrap_or(0);
@@ -102,12 +103,12 @@ pub fn render(frame: &mut Frame, area: Rect, state: &State, now: jiff::Timestamp
     rest
 }
 
-/// Which references open something, and the selected one, each as
-/// `(item, reference)`.
+/// Which references open something, as `(item, reference)`, and what is
+/// selected, without a reference for an item as a whole.
 #[derive(Default)]
 struct Marks {
     openable: Vec<(usize, usize)>,
-    selected: Option<(usize, usize)>,
+    selected: Option<(usize, Option<usize>)>,
 }
 
 /// The key that does `action`, moved under `[keys]` or not.
@@ -190,7 +191,8 @@ fn folded(on: &SummaryOn, spinner: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The box's rows at `width`, wrapped, and the row of the selected reference.
+/// The box's rows at `width`, wrapped, and the row to keep in sight: the
+/// selected reference's, or the last of an item selected as a whole.
 fn lines(
     on: &SummaryOn,
     marks: &Marks,
@@ -247,7 +249,9 @@ fn body(
     let kinds = summary.focus.iter().any(|item| item.kind.is_some());
     let hang = " ".repeat(HANG + if kinds { KIND } else { 0 });
     for (index, item) in summary.focus.iter().enumerate() {
-        let mut rows = wrap(&item.title, width, &hang, &hang, Style::new());
+        let whole = marks.selected == Some((index, None));
+        let style = if whole { selected() } else { Style::new() };
+        let mut rows = wrap(&item.title, width, &hang, &hang, style);
         if let Some(first) = rows.first_mut() {
             let mut spans = vec![badge(item.priority), Span::raw(" ")];
             if kinds {
@@ -268,10 +272,8 @@ fn body(
                 .enumerate()
                 .map(|(at, reference)| {
                     let mark = (index, at);
-                    let style = if marks.selected == Some(mark) {
-                        Style::new()
-                            .fg(theme::accent())
-                            .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                    let style = if marks.selected == Some((index, Some(at))) {
+                        selected()
                     } else if marks.openable.contains(&mark) {
                         Style::new().fg(theme::accent())
                     } else {
@@ -281,10 +283,16 @@ fn body(
                 })
                 .collect();
             let (rows, row) = wrap_spans(refs, width, &hang);
-            if marks.selected.is_some_and(|(i, _)| i == index) {
+            if marks
+                .selected
+                .is_some_and(|(i, at)| i == index && at.is_some())
+            {
                 selected_row = Some(out.len() + row.unwrap_or(0));
             }
             out.extend(rows);
+        }
+        if whole {
+            selected_row = Some(out.len() - 1);
         }
     }
     if !summary.meetings.is_empty() {
@@ -328,6 +336,12 @@ fn body(
         ));
     }
     selected_row
+}
+
+fn selected() -> Style {
+    Style::new()
+        .fg(theme::accent())
+        .add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
 /// `parts` joined by ` · ` and wrapped to `width` after `hang`, a part kept

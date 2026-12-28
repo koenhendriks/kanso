@@ -1419,10 +1419,13 @@ pub struct DashboardView {
 pub enum DashboardPane {
     #[default]
     List,
-    /// A reference in the daily summary (`Tab`): the `reference`th of its
-    /// `item`th focus item, which stay put until the summary is written
-    /// again.
-    Summary { item: usize, reference: usize },
+    /// The daily summary (`Tab`): its `item`th focus item as a whole, or
+    /// the `reference`th of that item's references. They stay put until
+    /// the summary is written again.
+    Summary {
+        item: usize,
+        reference: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

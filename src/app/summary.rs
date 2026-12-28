@@ -237,143 +237,320 @@ fn mail_of(state: &State, focus: &Focus, reference: &str) -> Option<String> {
     best.map(|(_, id)| id.to_owned())
 }
 
-/// The summary's references that open something, in reading order:
-/// `(item, reference, pick)`. None while it is folded.
-pub fn picks(state: &State) -> Vec<(usize, usize, Pick)> {
-    let Some(summary) = state
+/// The summary's focus items, none while it is folded.
+fn items(state: &State) -> &[Focus] {
+    state
         .summary
         .on()
         .filter(|on| !on.folded)
         .and_then(|on| on.shown.as_ref())
-    else {
-        return Vec::new();
-    };
-    summary
-        .focus
+        .map_or(&[], |summary| &summary.focus)
+}
+
+/// An item's references that open something: `(reference, pick)`.
+fn picks_in(state: &State, focus: &Focus) -> Vec<(usize, Pick)> {
+    focus
+        .refs
+        .iter()
+        .enumerate()
+        .filter_map(|(at, text)| pick_of(state, focus, text).map(|pick| (at, pick)))
+        .collect()
+}
+
+/// The summary's references that open something, in reading order, each as
+/// `(item, reference)`.
+pub fn openable(state: &State) -> Vec<(usize, usize)> {
+    items(state)
         .iter()
         .enumerate()
         .flat_map(|(item, focus)| {
-            focus
-                .refs
-                .iter()
-                .enumerate()
-                .filter_map(move |(at, text)| pick_of(state, focus, text).map(|p| (item, at, p)))
+            picks_in(state, focus)
+                .into_iter()
+                .map(move |(at, _)| (item, at))
         })
         .collect()
 }
 
-/// The pick at `(item, reference)`, else the next one, else the last.
-fn nearest(picks: &[(usize, usize, Pick)], item: usize, reference: usize) -> Option<usize> {
-    if picks.is_empty() {
-        return None;
-    }
-    let at = picks
-        .iter()
-        .position(|(i, r, _)| (*i, *r) >= (item, reference));
-    Some(at.unwrap_or(picks.len() - 1))
-}
-
-/// The selected reference, `(item, reference)`, while the summary has the keys.
-pub fn cursor(state: &State) -> Option<(usize, usize)> {
+/// What is selected while the summary has the keys: `(item, reference)`,
+/// without a reference for the item as a whole. A reference that no longer
+/// opens anything gives way to the item's next one, else its last, else
+/// the item.
+pub fn cursor(state: &State) -> Option<(usize, Option<usize>)> {
     let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
         return None;
     };
-    let picks = picks(state);
-    nearest(&picks, item, reference).map(|at| (picks[at].0, picks[at].1))
+    let items = items(state);
+    let item = item.min(items.len().checked_sub(1)?);
+    let reference = reference.and_then(|wanted| {
+        let picks = picks_in(state, &items[item]);
+        picks
+            .iter()
+            .find(|(at, _)| *at >= wanted)
+            .or(picks.last())
+            .map(|(at, _)| *at)
+    });
+    Some((item, reference))
 }
 
-/// What the selected reference opens, while the summary has the keys.
+/// What the selected reference opens, while the summary has the keys. An
+/// item as a whole stands for its reference only when it has just one: with
+/// several, a key like assign or approve would act on one not pointed at.
 pub fn picked(state: &State) -> Option<Pick> {
-    let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
-        return None;
-    };
-    let mut picks = picks(state);
-    nearest(&picks, item, reference).map(|at| picks.swap_remove(at).2)
+    let (item, reference) = cursor(state)?;
+    let mut picks = picks_in(state, &items(state)[item]);
+    match reference {
+        Some(reference) => picks
+            .into_iter()
+            .find(|(at, _)| *at == reference)
+            .map(|(_, pick)| pick),
+        None if picks.len() == 1 => picks.pop().map(|(_, pick)| pick),
+        None => None,
+    }
 }
 
-/// `Tab`: the keys to the summary's references, or back to the list.
+/// The focus item selected as a whole.
+pub fn whole(state: &State) -> Option<&Focus> {
+    match cursor(state)? {
+        (item, None) => items(state).get(item),
+        (_, Some(_)) => None,
+    }
+}
+
+/// The focus item with this title, folded or not, for the palette.
+pub fn titled<'a>(state: &'a State, title: &str) -> Option<&'a Focus> {
+    let summary = state.summary.on()?.shown.as_ref()?;
+    summary.focus.iter().find(|item| item.title == title)
+}
+
+/// What an item is about: what its references open, then the tickets and
+/// merge requests only its text names (it lists at most three references).
+fn about(state: &State, focus: &Focus) -> Vec<Pick> {
+    use crate::domain::slack::{Reference, references};
+
+    let mut about: Vec<Pick> = Vec::new();
+    let named = references(&format!("{}\n{}", focus.title, focus.why))
+        .into_iter()
+        .filter_map(|reference| match reference {
+            Reference::Ticket(key) => {
+                let key = crate::domain::IssueKey(key);
+                state.issue(&key).is_some().then_some(Subject::Ticket(key))
+            }
+            Reference::MergeRequest { project, iid } => {
+                subject_of(state, &format!("{project}!{iid}"))
+            }
+        })
+        .map(Pick::Item);
+    for pick in picks_in(state, focus)
+        .into_iter()
+        .map(|(_, pick)| pick)
+        .chain(named)
+    {
+        if !about.contains(&pick) {
+            about.push(pick);
+        }
+    }
+    about
+}
+
+fn describe(state: &State, pick: &Pick) -> Option<String> {
+    match pick {
+        Pick::Item(Subject::Mr(id)) => {
+            let mr = state.gitlab.get(id)?;
+            let mut line = format!(
+                "- Merge request {}{}, \"{}\" by {}, branch {}: {}",
+                mr.project,
+                mr.reference(),
+                mr.title.trim(),
+                mr.author.name,
+                mr.source_branch,
+                mr.web_url
+            );
+            let repo = super::launch::repo_of_project(state, &mr.project)
+                .and_then(|name| state.repos.iter().find(|r| r.name == name));
+            if let Some(repo) = repo {
+                let _ = write!(line, " (repository in {})", repo.path().display());
+            }
+            Some(line)
+        }
+        Pick::Item(Subject::Ticket(key)) => Some(match state.issue(key) {
+            Some(issue) => format!(
+                "- Ticket {key}, \"{}\" ({}): {}",
+                issue.summary, issue.status.name, issue.url
+            ),
+            None => format!("- Ticket {key}"),
+        }),
+        Pick::Mail(id) => {
+            let rows = super::mail_view::rows_unfiltered(state);
+            let mail = rows.iter().find(|c| c.id == *id)?;
+            let latest = mail.latest();
+            Some(format!(
+                "- Mail \"{}\" from {}: read it with kanso mail thread {} --json",
+                latest.subject,
+                latest.from.full(),
+                latest.uid
+            ))
+        }
+    }
+}
+
+/// Claude on a focus item as a whole: in the work of the first merge
+/// request or ticket it is about, else in the mail folder for a mail, with
+/// everything it is about in the prompt.
+pub fn task(state: &State, focus: &Focus) -> crate::claude::task::Task {
+    use super::claude_task;
+
+    let about = about(state, focus);
+    let base = about
+        .iter()
+        .find_map(|pick| match pick {
+            Pick::Item(Subject::Mr(id)) => state
+                .gitlab
+                .get(id)
+                .map(|mr| claude_task::merge_request(state, mr, None)),
+            Pick::Item(Subject::Ticket(key)) => claude_task::ticket(state, key).ok(),
+            Pick::Mail(_) => None,
+        })
+        .or_else(|| {
+            about.iter().find_map(|pick| match pick {
+                Pick::Mail(id) => super::mail_view::task_of(state, id).ok(),
+                Pick::Item(_) => None,
+            })
+        })
+        .unwrap_or_else(claude_task::new_chat);
+    let mut lines: Vec<String> = about
+        .iter()
+        .filter_map(|pick| describe(state, pick))
+        .collect();
+    // People, channels, times, and what Kanso does not know.
+    lines.extend(
+        focus
+            .refs
+            .iter()
+            .filter(|reference| pick_of(state, focus, reference).is_none())
+            .map(|reference| format!("- {reference}")),
+    );
+    if lines.is_empty() {
+        lines.push("- nothing more than the above".to_owned());
+    }
+    let kind = focus.kind.unwrap_or(crate::domain::summary::Kind::Other);
+    let vars = [
+        ("item", focus.title.clone()),
+        ("why", focus.why.clone()),
+        ("items", lines.join("\n")),
+        ("kind", kind.label().to_owned()),
+        ("priority", focus.priority.label().to_lowercase()),
+    ];
+    crate::claude::task::Task {
+        label: focus.title.trim().to_owned(),
+        kind: crate::claude::prompt::PromptKind::SummaryItem,
+        vars: vars
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+        ..base
+    }
+}
+
+pub fn from_palette(state: &mut State, title: &str, what: super::palette::Do) -> Vec<Cmd> {
+    let Some(task) = titled(state, title).map(|item| task(state, item)) else {
+        state.notice = Some(Notice::info("The summary no longer has that item"));
+        return vec![];
+    };
+    if what == super::palette::Do::EditPrompt {
+        return vec![Cmd::LoadPrompt(Box::new(task))];
+    }
+    super::launch::begin(state, task, crate::claude::Intent::Claude { resume: false })
+}
+
+/// `Tab`: the keys to the summary, on its first item, or back to the list.
 pub fn focus(state: &mut State) -> Vec<Cmd> {
     if matches!(state.dashboard.pane, DashboardPane::Summary { .. }) {
         state.dashboard.pane = DashboardPane::List;
         return vec![];
     }
-    match picks(state).first() {
-        Some((item, reference, _)) => {
-            state.dashboard.pane = DashboardPane::Summary {
-                item: *item,
-                reference: *reference,
-            };
-        }
-        None => {
-            let why = match state.summary.on() {
-                None => "The daily summary is off: turn it on in Settings",
-                Some(on) if on.folded => "The summary is folded: z unfolds it",
-                Some(_) => "Nothing in the summary to open",
-            };
-            state.notice = Some(Notice::info(why));
-        }
+    if !items(state).is_empty() {
+        state.dashboard.pane = DashboardPane::Summary {
+            item: 0,
+            reference: None,
+        };
+        return vec![];
     }
+    let why = match state.summary.on() {
+        None => "The daily summary is off: turn it on in Settings",
+        Some(on) if on.folded => "The summary is folded: z unfolds it",
+        Some(_) => "Nothing in the summary to select",
+    };
+    state.notice = Some(Notice::info(why));
     vec![]
 }
 
-/// Moving between the summary's references (up and down between its focus
-/// items, left and right along one's references), and `esc` back to the list,
-/// while it has the keys; `None` for the rest, which act on the selected
-/// reference as they do on the list's entry (`dashboard::selected`).
+/// Moving in the summary (up and down between its focus items, right into
+/// an item's references and left back to the item as a whole), and `esc`
+/// back to the list, while it has the keys; `None` for the rest, which act
+/// on what is selected as they do on the list's entry
+/// (`dashboard::selected`).
 pub fn key(state: &mut State, action: Action) -> Option<Vec<Cmd>> {
-    let DashboardPane::Summary { item, reference } = state.dashboard.pane else {
+    if !matches!(state.dashboard.pane, DashboardPane::Summary { .. }) {
         return None;
-    };
-    let picks = picks(state);
-    let Some(at) = nearest(&picks, item, reference) else {
+    }
+    let Some((item, reference)) = cursor(state) else {
         state.dashboard.pane = DashboardPane::List;
         return None;
     };
-    let last = picks.len() - 1;
-    let item = picks[at].0;
-    // Each focus item is a row and its references the columns: up and down
-    // go to the nearest item with something to open, in the same column
-    // as far as it has one.
-    let column = picks[..at].iter().filter(|(i, _, _)| *i == item).count();
-    let in_item = |item: usize| {
-        let row: Vec<usize> = (0..picks.len()).filter(|&p| picks[p].0 == item).collect();
-        row[column.min(row.len() - 1)]
+    // Each focus item is a row: the item as a whole is column 0, the
+    // references that open something the columns after it.
+    let columns = |item: usize| -> Vec<Option<usize>> {
+        let picks = picks_in(state, &items(state)[item]);
+        std::iter::once(None)
+            .chain(picks.into_iter().map(|(at, _)| Some(at)))
+            .collect()
     };
-    let to = match action {
-        Action::Down | Action::HalfPageDown => picks[at..]
-            .iter()
-            .find(|(i, _, _)| *i > item)
-            .map_or(at, |(i, _, _)| in_item(*i)),
-        Action::Up | Action::HalfPageUp => picks[..at]
-            .iter()
-            .rev()
-            .find(|(i, _, _)| *i < item)
-            .map_or(at, |(i, _, _)| in_item(*i)),
-        Action::Right if at < last && picks[at + 1].0 == item => at + 1,
-        Action::Left if at > 0 && picks[at - 1].0 == item => at - 1,
-        Action::Right | Action::Left => at,
-        Action::Top => in_item(picks[0].0),
-        Action::Bottom => in_item(picks[last].0),
+    let here = columns(item);
+    let column = here.iter().position(|c| *c == reference).unwrap_or(0);
+    let last = items(state).len() - 1;
+    let (item, column) = match action {
+        Action::Down | Action::HalfPageDown => ((item + 1).min(last), column),
+        Action::Up | Action::HalfPageUp => (item.saturating_sub(1), column),
+        Action::Right => (item, column + 1),
+        Action::Left => (item, column.saturating_sub(1)),
+        Action::Top => (0, column),
+        Action::Bottom => (last, column),
         Action::Back => {
             state.dashboard.pane = DashboardPane::List;
             return Some(vec![]);
         }
-        Action::Open => match &picks[at].2 {
-            Pick::Mail(id) => {
-                return Some(super::mail_view::from_palette(
+        Action::Open => {
+            // An item as a whole opens its first reference.
+            let Some(first) = reference.or(here.get(1).copied().flatten()) else {
+                state.notice = Some(Notice::info("This item has nothing to open"));
+                return Some(vec![]);
+            };
+            state.dashboard.pane = DashboardPane::Summary {
+                item,
+                reference: Some(first),
+            };
+            return match picked(state) {
+                Some(Pick::Mail(id)) => Some(super::mail_view::from_palette(
                     state,
-                    id,
+                    &id,
                     super::palette::Do::Open,
-                ));
-            }
-            Pick::Item(_) => return None,
-        },
+                )),
+                _ => None,
+            };
+        }
+        Action::Ignore | Action::Sessions | Action::OpenInBrowser | Action::CopyLink
+            if reference.is_none() && here.len() > 2 =>
+        {
+            state.notice = Some(Notice::info(
+                "This item is about several things: pick one with → first",
+            ));
+            return Some(vec![]);
+        }
         _ => return None,
     };
-    state.dashboard.pane = DashboardPane::Summary {
-        item: picks[to].0,
-        reference: picks[to].1,
-    };
+    let columns = columns(item);
+    let reference = columns[column.min(columns.len() - 1)];
+    state.dashboard.pane = DashboardPane::Summary { item, reference };
     Some(vec![])
 }
 
@@ -983,6 +1160,7 @@ mod tests {
         let mut state = crate::demo::state(jiff::Timestamp::now());
         state.view = View::Dashboard;
         update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Right));
         update(&mut state, press(KeyCode::Char('G')));
         assert_eq!(picked(&state), Some(Pick::Mail("c-invoice".into())));
         assert!(
@@ -1055,6 +1233,7 @@ mod tests {
         let listed = super::super::dashboard::selected(&state).map(|e| e.subject);
 
         update(&mut state, press(KeyCode::Tab));
+        update(&mut state, press(KeyCode::Right));
         assert_eq!(
             super::super::dashboard::selected(&state).map(|e| e.subject),
             Some(Subject::Mr(MrId::new("shop/storefront", 482)))
@@ -1084,16 +1263,20 @@ mod tests {
         );
         update(&mut state, press(KeyCode::Down));
         assert_eq!(
-            picked(&state),
-            Some(Subject::Ticket("SHOP-131".into())),
-            "the channel and the time open nothing, so their item is passed over"
+            cursor(&state),
+            Some((2, None)),
+            "the channel and the time open nothing: the item as a whole"
         );
-        update(&mut state, press(KeyCode::Up));
+        assert_eq!(picked(&state), None, "nor does the list's entry stand in");
+        update(&mut state, press(KeyCode::Down));
         assert_eq!(
             picked(&state),
-            Some(Subject::Mr(MrId::new("shop/storefront", 476)))
+            Some(Subject::Ticket("SHOP-131".into())),
+            "an item about one thing stands for it"
         );
         update(&mut state, press(KeyCode::Char('g')));
+        assert_eq!(picked(&state), None, "one about several does not");
+        update(&mut state, press(KeyCode::Right));
         assert_eq!(
             picked(&state),
             Some(Subject::Mr(MrId::new("shop/storefront", 482)))
@@ -1121,10 +1304,68 @@ mod tests {
         );
         update(&mut state, press(KeyCode::Esc));
         assert_eq!(state.focus(), Focus::Dashboard);
+        assert_eq!(cursor(&state), Some((0, Some(0))), "on what was opened");
         update(&mut state, press(KeyCode::Char('l')));
         update(&mut state, press(KeyCode::Enter));
         assert_eq!(state.view, View::Board, "a ticket opens in its detail");
         assert_eq!(state.selected_key(), Some(&"SHOP-142".into()));
+    }
+
+    #[test]
+    fn claude_on_a_whole_item_gets_everything_it_is_about() {
+        use crate::app::state::View;
+        use crate::claude::prompt::PromptKind;
+        use crate::claude::task::Subject as Work;
+
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.view = View::Dashboard;
+        let Summary::On(on) = &mut state.summary else {
+            panic!("off");
+        };
+        let item = &mut on.shown.as_mut().unwrap().focus[0];
+        item.refs = vec!["storefront!482".into(), "#storefront".into()];
+        item.why = "First this, then shop/storefront!476 and SHOP-131; UTF-8 is no ticket".into();
+        focus(&mut state);
+
+        let task = super::super::claude_task::current(&state).expect("a task");
+        assert_eq!(task.kind, PromptKind::SummaryItem);
+        assert_eq!(task.label, "Review the invoice export");
+        assert!(!task.resumable());
+        assert!(
+            matches!(&task.subject, Work::MergeRequest { mr, .. } if mr.iid == 482),
+            "in the worktree of the first"
+        );
+        let text = crate::claude::prompt::render(task.kind.default_text(), &task.vars);
+        for part in [
+            "shop/storefront!482",
+            "Merge request shop/storefront!476",
+            "Ticket SHOP-131",
+            "- #storefront",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("Ticket UTF-8"), "{text}");
+        assert!(!text.contains('{'), "every variable has a value: {text}");
+    }
+
+    #[test]
+    fn a_whole_item_about_a_mail_or_nothing_known_still_starts_claude() {
+        use crate::claude::task::Subject as Work;
+
+        let state = crate::demo::state(jiff::Timestamp::now());
+        let items = items(&state);
+        let mail = task(&state, &items[4]);
+        assert_eq!(mail.key, crate::domain::IssueKey::mail());
+        assert!(
+            mail.vars
+                .iter()
+                .any(|(n, v)| n == "items" && v.contains("kanso mail thread")),
+            "{:?}",
+            mail.vars
+        );
+        let slack = task(&state, &items[2]);
+        assert_eq!(slack.subject, Work::Unlinked);
+        assert!(slack.key.is_chat());
     }
 
     #[test]
