@@ -217,13 +217,51 @@ pub fn program() -> std::io::Result<std::path::PathBuf> {
     )
 }
 
-/// Whether a terminal shows Kanso's session.
-pub fn shown() -> bool {
+/// The terminal window Kanso is in, as the user sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// No terminal shows Kanso: it runs behind its tray icon.
+    Hidden,
+    /// A terminal shows it, but another window may have the keyboard.
+    Shown,
+    /// Its window has the keyboard.
+    Active,
+}
+
+/// Outside Kanso's own session (`--here`) nothing tells whether the window
+/// is the active one, so it counts as `Shown`.
+pub fn window() -> Window {
+    if !inside() {
+        return Window::Shown;
+    }
     tmux()
-        .args(["list-clients", "-t", SESSION])
+        .args(["list-clients", "-t", SESSION, "-F", "#{client_flags}"])
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+        .ok()
+        .filter(|out| out.status.success())
+        .map_or(Window::Hidden, |out| {
+            window_from(&String::from_utf8_lossy(&out.stdout))
+        })
+}
+
+/// Whether a terminal shows Kanso's session.
+pub fn shown() -> bool {
+    window() != Window::Hidden
+}
+
+/// One line of comma-separated flags per terminal attached to the session.
+fn window_from(clients: &str) -> Window {
+    if clients.trim().is_empty() {
+        Window::Hidden
+    } else if clients
+        .lines()
+        .any(|flags| flags.split(',').any(|flag| flag == "focused"))
+    {
+        Window::Active
+    } else {
+        Window::Shown
+    }
 }
 
 /// Brings Kanso to the front: the window that shows it, else a new
@@ -443,6 +481,16 @@ mod tests {
             "a Claude session"
         );
         assert!(!is_kanso_server(""));
+    }
+
+    #[test]
+    fn the_window_is_active_when_a_terminal_showing_it_has_focus() {
+        assert_eq!(window_from(""), Window::Hidden);
+        assert_eq!(window_from("attached,UTF-8\n"), Window::Shown);
+        assert_eq!(
+            window_from("attached,UTF-8\nattached,focused,UTF-8\n"),
+            Window::Active
+        );
     }
 
     #[test]

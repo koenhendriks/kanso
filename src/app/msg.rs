@@ -13,12 +13,11 @@ use crate::jira::JiraSnapshot;
 #[derive(Debug)]
 pub enum Msg {
     Key(KeyEvent),
-    /// Notifications just shown on the desktop, for the Notifications view.
+    /// New notifications, for the Notifications view. The desktop shows them
+    /// too, unless Kanso's window was the active one.
     Sent {
         sent: Vec<crate::domain::notify::Sent>,
-        /// Whether a terminal showed Kanso then, rather than it running
-        /// behind its tray icon.
-        on_screen: bool,
+        window: crate::singleton::Window,
     },
     /// A desktop notification was opened or put away: it is read.
     NotificationRead(String),

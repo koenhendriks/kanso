@@ -37,6 +37,7 @@ use crate::domain::mr::MrRole;
 use crate::domain::mr::ReviewThread;
 use crate::domain::notify;
 use crate::domain::{Issue, IssueKey, MergeRequest, MrId, MrState};
+use crate::singleton::Window;
 
 const BOARD_PAGE: usize = 5;
 const DETAIL_PAGE: u16 = 10;
@@ -66,7 +67,7 @@ pub fn update(state: &mut State, msg: Msg) -> Vec<Cmd> {
             msg,
             Msg::Navigate(_)
                 | Msg::Sent {
-                    on_screen: true,
+                    window: Window::Shown | Window::Active,
                     ..
                 }
         );
@@ -354,8 +355,11 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.modal = None;
             history::go(state, by)
         }
-        Msg::Sent { sent, .. } => {
+        Msg::Sent { sent, window } => {
             state.dirty = true;
+            if window == Window::Active {
+                notifications_view::tell(state, &sent);
+            }
             notifications_view::sent(state, sent);
             vec![]
         }

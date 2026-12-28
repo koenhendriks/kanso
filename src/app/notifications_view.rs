@@ -244,7 +244,27 @@ fn read_where(state: &mut State, matches: impl Fn(&Sent) -> bool) -> Vec<Cmd> {
     vec![Cmd::KeepSent(changed)]
 }
 
-/// Newly shown notifications, put on top.
+/// Says in the status bar what the desktop does not show while Kanso is the
+/// active window, leaving out what is in view already.
+pub fn tell(state: &mut State, sent: &[Sent]) {
+    if state.view == View::Notifications || state.notice.as_ref().is_some_and(|n| n.error) {
+        return;
+    }
+    let shown = InView::of(state);
+    let mut news = sent
+        .iter()
+        .filter(|sent| !shown.as_ref().is_some_and(|shown| shown.shows(&sent.opens)));
+    let Some(first) = news.next() else {
+        return;
+    };
+    let text = match news.count() {
+        0 => first.title.clone(),
+        more => format!("{} (and {more} more)", first.title),
+    };
+    state.notice = Some(Notice::info(text));
+}
+
+/// New notifications, put on top.
 pub fn sent(state: &mut State, sent: Vec<Sent>) {
     let view = &mut state.notifications;
     for entry in sent.into_iter().rev() {
@@ -357,6 +377,7 @@ mod tests {
     use crate::app::state::{Focus, MrPane};
     use crate::app::update::update;
     use crate::domain::MrId;
+    use crate::singleton::Window;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn press(code: KeyCode) -> Msg {
@@ -366,7 +387,7 @@ mod tests {
     fn arrived(new: &Sent) -> Msg {
         Msg::Sent {
             sent: vec![new.clone()],
-            on_screen: true,
+            window: Window::Shown,
         }
     }
 
@@ -538,13 +559,51 @@ mod tests {
             &mut state,
             Msg::Sent {
                 sent: vec![about(Opens::Meeting("e3".into()))],
-                on_screen: false,
+                window: Window::Hidden,
             },
         );
         assert!(!state.notifications.sent[0].read);
         let cmds = update(&mut state, press(KeyCode::Char('j')));
         assert!(state.notifications.sent[0].read);
         assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::KeepSent(_))));
+    }
+
+    #[test]
+    fn the_active_window_says_only_what_is_not_in_view() {
+        let arrive = |state: &mut State, sent: Vec<Sent>, window| {
+            state.notice = None;
+            update(state, Msg::Sent { sent, window });
+            state.notice.as_ref().map(|notice| notice.text.clone())
+        };
+        let meeting = || about(Opens::Meeting("e3".into()));
+        let mr = |iid| about(Opens::Mr(MrId::new("shop/storefront", iid)));
+
+        let mut state = demo();
+        state.view = View::Outlook;
+        assert_eq!(arrive(&mut state, vec![meeting()], Window::Active), None);
+        assert_eq!(
+            arrive(&mut state, vec![meeting(), mr(482)], Window::Active).as_deref(),
+            Some("News")
+        );
+        assert_eq!(
+            arrive(&mut state, vec![mr(482), mr(476)], Window::Active).as_deref(),
+            Some("News (and 1 more)")
+        );
+        assert_eq!(
+            arrive(&mut state, vec![mr(482)], Window::Shown),
+            None,
+            "the desktop shows it"
+        );
+
+        state.notice = Some(Notice::error("Jira refused it"));
+        update(
+            &mut state,
+            Msg::Sent {
+                sent: vec![mr(482)],
+                window: Window::Active,
+            },
+        );
+        assert_eq!(state.notice.unwrap().text, "Jira refused it");
     }
 
     #[test]

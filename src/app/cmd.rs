@@ -26,6 +26,7 @@ use crate::domain::{IssueKey, MergeRequest, MrId};
 use crate::gitlab::{self, GitlabClient, GitlabSnapshot};
 use crate::jira::JiraSnapshot;
 use crate::jira::{self, JiraClient};
+use crate::singleton::Window;
 use crate::store::{LanePrefs, Store};
 use crate::term::embed::Embedded;
 
@@ -892,20 +893,25 @@ impl Executor {
                             }
                         });
                     }
-                    if !shown.is_empty() {
-                        let at = jiff::Timestamp::now();
-                        let sent: Vec<Sent> = shown.iter().map(|n| Sent::new(n, at)).collect();
-                        if let Some(store) = &store
-                            && let Err(err) = store.log_sent(sent.clone()).await
-                        {
-                            tracing::warn!(%err, "could not keep the notifications shown");
-                        }
-                        let on_screen = tokio::task::spawn_blocking(|| {
-                            !crate::singleton::inside() || crate::singleton::shown()
-                        })
+                    if shown.is_empty() {
+                        return;
+                    }
+                    let window = tokio::task::spawn_blocking(crate::singleton::window)
                         .await
-                        .unwrap_or(true);
-                        let _ = tx.send(Msg::Sent { sent, on_screen });
+                        .unwrap_or(Window::Shown);
+                    let at = jiff::Timestamp::now();
+                    let sent: Vec<Sent> = shown.iter().map(|n| Sent::new(n, at)).collect();
+                    if let Some(store) = &store
+                        && let Err(err) = store.log_sent(sent.clone()).await
+                    {
+                        tracing::warn!(%err, "could not keep the notifications shown");
+                    }
+                    let _ = tx.send(Msg::Sent { sent, window });
+                    if window == Window::Active {
+                        for notification in &shown {
+                            tracing::info!(id = %notification.id, "not shown on the desktop: Kanso is the active window");
+                        }
+                        return;
                     }
                     // A thread of its own, not `spawn_blocking`: it waits until the
                     // notification is closed, and quitting would wait for it too.
