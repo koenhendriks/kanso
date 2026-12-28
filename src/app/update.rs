@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 use super::chat;
 use super::claude_view;
@@ -740,6 +740,22 @@ fn forward_mouse_to_claude(state: &mut State, mouse: MouseEvent) -> Vec<Cmd> {
     let ClaudePane::Shown { screen, .. } = &state.claude_view.pane else {
         return vec![];
     };
+    // With the mouse captured the terminal no longer opens links itself.
+    // The whole click stays here, so Claude never sees half of one.
+    if mouse.modifiers.contains(KeyModifiers::CONTROL) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                return vec![Cmd::OpenTermLink {
+                    column: mouse.column - x,
+                    row: mouse.row - y,
+                }];
+            }
+            MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Drag(MouseButton::Left) => {
+                return vec![];
+            }
+            _ => {}
+        }
+    }
     let (mode, encoding) = {
         let parser = screen.lock();
         let screen = parser.screen();

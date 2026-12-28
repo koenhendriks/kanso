@@ -1194,6 +1194,40 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_click_opens_the_link_and_a_plain_click_is_claudes() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let mut state = state(Timestamp::now());
+        state.claude_view.pane = shown("job");
+        state.claude_view.session_rect = Some((30, 1, 80, 24));
+        let ClaudePane::Shown { screen, .. } = &state.claude_view.pane else {
+            unreachable!()
+        };
+        screen.lock().process(b"\x1b[?1003h\x1b[?1006h");
+        let mut mouse = |kind, modifiers| {
+            let event = MouseEvent {
+                kind,
+                column: 35,
+                row: 4,
+                modifiers,
+            };
+            update(&mut state, Msg::Mouse(event))
+        };
+        let (down, up) = (
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        );
+        assert!(matches!(
+            mouse(down, KeyModifiers::CONTROL).as_slice(),
+            [Cmd::OpenTermLink { column: 5, row: 3 }]
+        ));
+        assert!(mouse(up, KeyModifiers::CONTROL).is_empty());
+        assert!(matches!(
+            mouse(down, KeyModifiers::NONE).as_slice(),
+            [Cmd::TermInput(bytes)] if bytes == b"\x1b[<0;6;4M"
+        ));
+    }
+
+    #[test]
     fn left_at_the_start_of_claudes_input_goes_to_the_list() {
         let mut state = state(Timestamp::now());
         state.claude_view.pane = shown("job");

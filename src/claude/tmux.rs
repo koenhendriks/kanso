@@ -135,6 +135,25 @@ pub fn attach_command(config: &Path, name: &str) -> (String, Vec<String>) {
     ("tmux".to_owned(), kanso_args(config, &rest))
 }
 
+/// Row `row` (0 is the top) of what session `name` shows, with its colours
+/// and hyperlinks as escape codes. One row at a time: tmux writes a link's
+/// address only where it changes, so a row cut from a larger capture can
+/// miss the one it starts in.
+pub async fn capture_row(config: &Path, name: &str, row: u16) -> Result<String, String> {
+    let rest = [
+        "capture-pane".to_owned(),
+        "-e".to_owned(),
+        "-p".to_owned(),
+        "-t".to_owned(),
+        name.to_owned(),
+        "-S".to_owned(),
+        row.to_string(),
+        "-E".to_owned(),
+        row.to_string(),
+    ];
+    tmux_untrimmed(&kanso_args(config, &rest)).await
+}
+
 /// Ends session `name` on Kanso's server, and the Claude running in it.
 pub async fn stop(config: &Path, name: &str) -> Result<(), String> {
     let rest = ["kill-session".to_owned(), "-t".to_owned(), name.to_owned()];
@@ -176,6 +195,10 @@ async fn kanso_sessions() -> Option<HashSet<String>> {
 /// Only the subcommand is logged: the rest can hold Claude's prompt and
 /// environment values.
 async fn tmux(args: &[String]) -> Result<String, String> {
+    tmux_untrimmed(args).await.map(|out| out.trim().to_owned())
+}
+
+async fn tmux_untrimmed(args: &[String]) -> Result<String, String> {
     let subcommand = args.first().map_or("", String::as_str);
     let mut command = Command::new("tmux");
     // Without -L this is the user's own tmux, which `TMUX` does not name
@@ -195,7 +218,7 @@ async fn tmux(args: &[String]) -> Result<String, String> {
     // seconds and fails whenever the tmux server is gone.
     let result = match output {
         Ok(output) if output.status.success() => {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         }
         Ok(output) => Err(format!(
             "tmux {subcommand} failed: {}",

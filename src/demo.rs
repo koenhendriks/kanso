@@ -559,6 +559,7 @@ pub fn answer(state: &mut State, cmd: Cmd) -> Option<Msg> {
         | Cmd::StartChat(_)
         | Cmd::LoadPrompt(_)
         | Cmd::OpenUrl(_)
+        | Cmd::OpenTermLink { .. }
         | Cmd::AddRepo(_)
         | Cmd::RemoveRepo(_)
         | Cmd::UpdateRepo { .. }

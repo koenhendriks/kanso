@@ -11,6 +11,7 @@ use std::num::NonZeroU16;
 
 use ratatui::buffer::{Buffer, CellDiffOption};
 use ratatui::style::{Modifier, Style};
+use unicode_width::UnicodeWidthChar;
 
 pub fn apply(buffer: &mut Buffer) {
     let area = buffer.area;
@@ -122,11 +123,8 @@ fn label(row: &[(u16, String, Style)], url: usize) -> Option<std::ops::Range<usi
 /// is not on screen, as a mail's links are. Only web and mail addresses of
 /// printable characters, since the address goes to the terminal as is.
 pub fn link_cells(buffer: &mut Buffer, y: u16, xs: std::ops::Range<u16>, url: &str) {
-    let safe =
-        (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
-            && url.chars().all(|c| c.is_ascii_graphic());
     let area = buffer.area;
-    if !safe || y < area.top() || y >= area.bottom() {
+    if !safe(url) || y < area.top() || y >= area.bottom() {
         return;
     }
     let cells: Vec<(u16, String, Style)> = xs
@@ -137,6 +135,65 @@ pub fn link_cells(buffer: &mut Buffer, y: u16, xs: std::ops::Range<u16>, url: &s
         })
         .collect();
     write(buffer, y, &cells, url);
+}
+
+fn safe(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
+        && url.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// The address at `column` of a row as `tmux capture-pane -e` prints it:
+/// that of the hyperlink there, else a bare address in the text.
+pub fn at(row: &str, column: u16) -> Option<String> {
+    let mut cells: Vec<(u16, String, Style)> = Vec::new();
+    let mut targets: Vec<Option<String>> = Vec::new();
+    let mut target: Option<String> = None;
+    let mut chars = row.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            let width = c.width().unwrap_or(0);
+            for i in 0..width {
+                let symbol = if i == 0 { c.to_string() } else { String::new() };
+                cells.push((0, symbol, Style::new()));
+                targets.push(target.clone());
+            }
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                chars.by_ref().find(|c| ('@'..='~').contains(c));
+            }
+            Some(']') => {
+                let mut osc = String::new();
+                while let Some(c) = chars.next() {
+                    if c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' {
+                        chars.next_if_eq(&'\\');
+                        break;
+                    }
+                    osc.push(c);
+                }
+                if let Some((_, url)) = osc.strip_prefix("8;").and_then(|s| s.split_once(';')) {
+                    target = (!url.is_empty()).then(|| url.to_owned());
+                }
+            }
+            // A character set: `ESC ( 0`.
+            Some('(' | ')') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    let column = usize::from(column);
+    if let Some(url) = targets.get(column)?.clone() {
+        return safe(&url).then_some(url);
+    }
+    find(&cells)
+        .into_iter()
+        .find(|link| link.cells.contains(&column))
+        .map(|link| link.url)
 }
 
 fn write(buffer: &mut Buffer, y: u16, cells: &[(u16, String, Style)], url: &str) {
@@ -221,6 +278,22 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_captured_row_gives_the_address_under_a_column() {
+        let row = "  \x1b[1m本\x1b[0m \x1b]8;id=a1;https://x.test/7#n\x1b\\\x1b[34m!7\x1b]8;;\x1b\\\x1b[39m, \
+                   https://y.test/a. \x1b]8;;file:///etc/hosts\x1b\\hosts\x1b]8;;\x1b\\";
+        let at = |column| at(row, column);
+        assert_eq!(at(4), None);
+        assert_eq!(at(5).as_deref(), Some("https://x.test/7#n"));
+        assert_eq!(at(6).as_deref(), Some("https://x.test/7#n"));
+        assert_eq!(at(7), None);
+        assert_eq!(at(9).as_deref(), Some("https://y.test/a"));
+        assert_eq!(at(24).as_deref(), Some("https://y.test/a"));
+        assert_eq!(at(25), None, "the full stop");
+        assert_eq!(at(27), None, "only web and mail addresses open");
+        assert_eq!(at(200), None);
     }
 
     #[test]

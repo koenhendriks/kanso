@@ -82,6 +82,11 @@ pub enum Cmd {
     Detach,
     /// Keys typed into the session shown.
     TermInput(Vec<u8>),
+    /// Opens the link at this cell of the session shown, counted from 0.
+    OpenTermLink {
+        column: u16,
+        row: u16,
+    },
     /// Switches the user's tmux to a window or pane where a session
     /// started before the Claude view runs.
     FocusTmux(String),
@@ -1092,6 +1097,29 @@ impl Executor {
                 if let Some(embedded) = &mut self.embedded {
                     embedded.write(&bytes);
                 }
+            }
+            Cmd::OpenTermLink { column, row } => {
+                let Some(embedded) = &self.embedded else {
+                    return;
+                };
+                let session = embedded.session_id.clone();
+                let (tx, config) = (self.tx.clone(), self.tmux_config.clone());
+                tokio::spawn(async move {
+                    let line = match tmux::capture_row(&config, &session, row).await {
+                        Ok(line) => line,
+                        Err(err) => {
+                            let _ = tx.send(Msg::Error(err));
+                            return;
+                        }
+                    };
+                    let Some(url) = crate::ui::links::at(&line, column) else {
+                        tracing::debug!(%session, column, row, "no link where Claude was Ctrl-clicked");
+                        return;
+                    };
+                    if let Err(err) = open::that_detached(&url) {
+                        let _ = tx.send(Msg::Error(format!("could not open the browser: {err}")));
+                    }
+                });
             }
             Cmd::OpenUrl(url) => {
                 if let Err(err) = open::that_detached(&url) {
