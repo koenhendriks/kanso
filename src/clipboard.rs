@@ -64,7 +64,7 @@ pub fn copy_link(title: &str, url: &str) -> Result<&'static str, String> {
     match serve_in_background(title, url) {
         Ok(()) => Ok("rich text"),
         Err(err) => {
-            tracing::debug!(%err, "no rich text clipboard; copying the address");
+            tracing::warn!(%err, "no rich text clipboard; copying the address");
             copy(url)
         }
     }
@@ -78,7 +78,7 @@ fn serve_in_background(title: &str, url: &str) -> Result<(), String> {
     use std::io::BufRead;
     use std::os::unix::process::CommandExt;
 
-    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let exe = crate::singleton::program().map_err(|err| err.to_string())?;
     let mut child = Command::new(exe)
         .args(["serve-link", "--title", title, "--url", url])
         .stdin(Stdio::null())

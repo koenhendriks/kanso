@@ -206,15 +206,16 @@ pub fn detach() {
 
 /// This program's file. After `cargo install` or an upgrade replaced it,
 /// Linux names the running one `<path> (deleted)`; the new file is at the
-/// path, which is what a restart wants.
+/// path, which is what starting Kanso again wants.
 pub fn program() -> std::io::Result<std::path::PathBuf> {
-    let exe = std::env::current_exe()?;
-    Ok(
-        match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
-            Some(path) => path.into(),
-            None => exe,
-        },
-    )
+    std::env::current_exe().map(installed)
+}
+
+fn installed(exe: std::path::PathBuf) -> std::path::PathBuf {
+    match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(path) => path.into(),
+        None => exe,
+    }
 }
 
 /// The terminal window Kanso is in, as the user sees it.
@@ -468,6 +469,16 @@ fn pane_dead() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replaced_binary_is_started_from_its_path() {
+        for exe in ["/usr/bin/kanso", "/usr/bin/kanso (deleted)"] {
+            assert_eq!(
+                installed(exe.into()),
+                std::path::Path::new("/usr/bin/kanso")
+            );
+        }
+    }
 
     #[test]
     fn only_kansos_own_server_counts_as_inside() {
