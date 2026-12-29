@@ -380,7 +380,7 @@ Acceptance criteria come from a configured custom field when set, otherwise from
 ```
 claude \
   --session-id <uuid>              # new session: Kanso generates and stores the uuid
-  --name PROJ-123                  # readable in `claude --resume` pickers
+  --name "PROJ-123 <summary>"      # readable in `claude --resume` pickers
   --append-system-prompt-file ~/.cache/kanso/sessions/PROJ-123/context.md \
   <extra_args from config> \
   "<initial_prompt rendered from template>"
@@ -453,7 +453,7 @@ No terminal juggling: Kanso stays on screen and Claude opens next to it.
 
 ```
 tmux new-window -P -F '#{window_id}' -n PROJ-123 -c <worktree> -e KANSO_TICKET=PROJ-123 \
-     claude --session-id ... --name PROJ-123 --append-system-prompt-file ... "<prompt>"
+     claude --session-id ... --name "PROJ-123 <summary>" --append-system-prompt-file ... "<prompt>"
 # tmux-split: tmux split-window -h -P -F '#{pane_id}' -c <worktree> ...
 ```
 

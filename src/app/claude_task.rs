@@ -107,7 +107,9 @@ pub fn ticket(state: &State, key: &IssueKey) -> Result<Task, String> {
         .ok_or_else(|| format!("{key} is still loading"))?;
     Ok(Task {
         key: key.clone(),
-        label: key.0.clone(),
+        label: format!("{key} {}", issue.summary.trim())
+            .trim_end()
+            .to_owned(),
         kind: PromptKind::Ticket,
         vars: ticket_vars(Some(issue))
             .into_iter()

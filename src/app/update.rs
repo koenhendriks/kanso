@@ -5587,12 +5587,13 @@ mod tests {
         use crate::domain::mr::{FailedJob, MrDetail, ReviewThread};
 
         let mut state = kan_board();
+        let kan_1 = format!("KAN-1 {}", state.issues[&IssueKey::from("KAN-1")].summary);
         let mine = mr(4, "KAN-1-export", "Export");
         let mut theirs = mr(9, "KAN-2-fix", "Fix");
         theirs.authored_by_me = false;
         theirs.review_requested = true;
         update(&mut state, gitlab_snapshot(vec![mine, theirs]));
-        assert_eq!(claude_for(&state), (PromptKind::Ticket, "KAN-1".to_owned()));
+        assert_eq!(claude_for(&state), (PromptKind::Ticket, kan_1.clone()));
 
         update(&mut state, alt('3'));
         assert_eq!(
@@ -5683,7 +5684,7 @@ mod tests {
         update(&mut state, slack_history("C1"));
         let task = super::super::claude_task::current(&state).unwrap();
         assert_eq!(task.kind, PromptKind::SlackThread);
-        assert_eq!(task.label, "slack KAN-1");
+        assert_eq!(task.label, format!("slack {kan_1}"));
         assert_eq!(var(&task, "channel"), "#otter-dev");
         assert!(var(&task, "thread").contains("Is KAN-1 done?"));
 
@@ -5765,7 +5766,7 @@ mod tests {
             (PromptKind::Review, "Fix !9".to_owned())
         );
         update(&mut state, key('j'));
-        assert_eq!(claude_for(&state), (PromptKind::Ticket, "KAN-1".to_owned()));
+        assert_eq!(claude_for(&state), (PromptKind::Ticket, kan_1.clone()));
     }
 
     #[test]

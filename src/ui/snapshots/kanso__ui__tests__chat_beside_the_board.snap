@@ -4,7 +4,7 @@ expression: "render(&state, 120, 24)"
 ---
 " kanso   1 2 Board   3 4 5 9  │ Board · All · 4 issues                                                               Me "
 "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
-"To Do 2                     Doing 1                  ›╭ Chat · KAN-1 ────────────────────────────────────── ⣾ replying ╮"
+"To Do 2                     Doing 1                  ›╭ Chat · KAN-1 Allow exporting invoices as CSV so fin ⣾ replying ╮"
 "┏ KAN-1 ━━━━━━━━━━━━━ Bug ┓ ╭ KAN-3 ────────── Story ╮│You                                                             │"
 "┃Allow exporting invoices ┃ │Summary of KAN-3        ││  Where are invoices exported?                                  │"
 "┃as CSV so finance can    ┃ │                        ││  ⚙ Grep export_invoices                                        │"

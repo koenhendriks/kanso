@@ -414,10 +414,12 @@ fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<
     let mut spans = vec![
         marker(selected),
         Span::styled(format!("{dot} "), dot_style),
-        Span::styled(label, title_style(selected)),
+        Span::styled(label.clone(), title_style(selected)),
         Span::raw(format!("  {}", session.doing())),
     ];
-    if let Some(title) = claude_view::item_title(state, &session.key) {
+    if let Some(title) = claude_view::item_title(state, &session.key)
+        && !label.contains(title.trim())
+    {
         spans.push(Span::styled(format!("  {title}"), theme::muted()));
     }
     if let Some(model) = state.session_models.get(&session.session_id) {
