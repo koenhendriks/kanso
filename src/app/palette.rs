@@ -795,11 +795,7 @@ fn candidates(state: &State) -> Vec<Entry> {
         } else {
             "ended"
         };
-        let title = if session.label.is_empty() {
-            session.key.0.clone()
-        } else {
-            session.label.clone()
-        };
+        let title = session.name().to_owned();
         // A renamed chat, or one about a merge request, is still found by
         // its ticket's key.
         let mut about: Vec<String> = Vec::new();

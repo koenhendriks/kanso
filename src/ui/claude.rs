@@ -142,7 +142,7 @@ fn render_sidebar(frame: &mut Frame, area: Rect, state: &State, focused: bool) {
                 let title = Line::from(vec![
                     marker,
                     Span::styled(format!("{dot} "), dot_style),
-                    Span::styled(label(session), title_style(selected)),
+                    Span::styled(session.name().to_owned(), title_style(selected)),
                 ]);
                 let doing = match state.session_models.get(&session.session_id) {
                     Some(model) => format!("    {} · {}", model.short(), session.doing()),
@@ -251,14 +251,6 @@ fn activity(state: &State, session: &ClaudeSession) -> (&'static str, Style) {
         (true, Some(Activity::Waiting { .. })) => ("○", Style::new().fg(current.green)),
         (true, _) => ("●", Style::new().fg(theme::accent())),
         (false, _) => ("·", theme::muted()),
-    }
-}
-
-fn label(session: &ClaudeSession) -> String {
-    if session.label.is_empty() {
-        session.key.0.clone()
-    } else {
-        session.label.clone()
     }
 }
 
@@ -406,11 +398,7 @@ fn session_line(state: &State, session: &ClaudeSession, selected: bool) -> Line<
         (true, _) => ("●", Style::new().fg(theme::accent()), "working"),
         (false, _) => ("·", theme::muted(), "ended"),
     };
-    let label = if session.label.is_empty() {
-        session.key.0.clone()
-    } else {
-        session.label.clone()
-    };
+    let label = session.name().to_owned();
     let mut spans = vec![
         marker(selected),
         Span::styled(format!("{dot} "), dot_style),

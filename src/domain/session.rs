@@ -44,6 +44,16 @@ impl ClaudeSession {
             .is_some_and(|target| !target.starts_with(['@', '%']))
     }
 
+    /// As Claude Code has it, renames included; sessions recorded before
+    /// Kanso kept it go by their item.
+    pub fn name(&self) -> &str {
+        if self.label.is_empty() {
+            &self.key.0
+        } else {
+            &self.label
+        }
+    }
+
     /// What the session is doing, as the Claude view lists it.
     pub fn doing(&self) -> &'static str {
         match self.kind {

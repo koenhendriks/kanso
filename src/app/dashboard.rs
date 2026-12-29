@@ -186,7 +186,13 @@ impl Item {
             Subject::Ticket(key) => key.0.clone(),
             Subject::Mr(id) => id.0.clone(),
         };
-        format!("{}:{subject}", self.reason.name())
+        match &self.reason {
+            // An item can have several sessions, and all chats share a key.
+            Reason::ClaudeDone { session, .. } => {
+                format!("{}:{subject}:{session}", self.reason.name())
+            }
+            reason => format!("{}:{subject}", reason.name()),
+        }
     }
 }
 
@@ -264,7 +270,8 @@ fn claude_done(state: &State) -> Vec<Item> {
             _ => None,
         })
         .collect();
-    done.sort_by_key(|item| std::cmp::Reverse(item.at));
+    // The sessions come from a map, in any order.
+    done.sort_by_key(|item| (std::cmp::Reverse(item.at), item.id()));
     done
 }
 
@@ -410,20 +417,30 @@ impl Entry {
             Subject::Ticket(key) => key.0.as_str(),
             Subject::Mr(id) => id.0.as_str(),
         };
-        format!("{:?}:{subject}", self.section)
+        match self.done_session() {
+            Some(session) => format!("{:?}:{subject}:{session}", self.section),
+            None => format!("{:?}:{subject}", self.section),
+        }
+    }
+
+    /// The finished Claude session it is about: each has an entry of its own.
+    pub fn done_session(&self) -> Option<&str> {
+        self.reasons.iter().find_map(|reason| match reason {
+            Reason::ClaudeDone { session, .. } => Some(session.as_str()),
+            _ => None,
+        })
     }
 }
 
 /// `items` with the reasons of one subject in a section put together,
-/// where its first reason puts it.
+/// where its first reason puts it. Finished Claude sessions stay apart.
 pub fn entries(state: &State) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     for item in items(state) {
         let section = item.reason.section();
-        match entries
-            .iter_mut()
-            .find(|e| e.section == section && e.subject == item.subject)
-        {
+        match entries.iter_mut().find(|e| {
+            section != Section::Claude && e.section == section && e.subject == item.subject
+        }) {
             Some(entry) => entry.reasons.push(item.reason),
             None => entries.push(Entry {
                 section,
@@ -472,6 +489,12 @@ fn searchable(state: &State, entry: &Entry) -> String {
             None => id.0.clone(),
         },
     };
+    if let Some(session) = entry.done_session().and_then(|id| state.sessions.get(id)) {
+        text.push(' ');
+        text.push_str(session.name());
+        text.push(' ');
+        text.push_str(&super::claude_view::item_title(state, &session.key).unwrap_or_default());
+    }
     for reason in &entry.reasons {
         text.push(' ');
         text.push_str(&reason.text());
@@ -620,12 +643,8 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
 /// `⏎`: a merge request in its panel beside the list, a ticket in its
 /// detail on the board, and a finished Claude session in the Claude view.
 fn open(state: &mut State, entry: &Entry) -> Vec<Cmd> {
-    let done = entry.reasons.iter().find_map(|reason| match reason {
-        Reason::ClaudeDone { session, .. } => Some(session.clone()),
-        _ => None,
-    });
-    if let Some(session) = done {
-        return super::claude_view::open(state, &session);
+    if let Some(session) = entry.done_session() {
+        return super::claude_view::open(state, session);
     }
     match (entry.section, &entry.subject) {
         (_, Subject::Mr(id)) => super::update::open_mr_beside(state, id),
@@ -661,15 +680,26 @@ pub fn notify(state: &mut State) -> Vec<Cmd> {
 
 fn notification(state: &State, item: &Item) -> Option<Notification> {
     let kind = item.reason.event()?;
-    let (name, about) = match &item.subject {
-        Subject::Ticket(key) => (
+    let session = match &item.reason {
+        Reason::ClaudeDone { session, .. } => state.sessions.get(session),
+        _ => None,
+    };
+    let (name, about) = match (&item.subject, session) {
+        (_, Some(session)) => {
+            let name = session.name().to_owned();
+            let about = super::claude_view::item_title(state, &session.key)
+                .filter(|title| !name.contains(title.trim()))
+                .unwrap_or_default();
+            (name, about)
+        }
+        (Subject::Ticket(key), None) => (
             key.0.clone(),
             state
                 .issue(key)
                 .map(|i| i.summary.clone())
                 .unwrap_or_default(),
         ),
-        Subject::Mr(id) => {
+        (Subject::Mr(id), None) => {
             let mr = state.gitlab.get(id)?;
             let project = mr.project.rsplit('/').next().unwrap_or(&mr.project);
             (
@@ -679,7 +709,7 @@ fn notification(state: &State, item: &Item) -> Option<Notification> {
         }
     };
     let title = match &item.reason {
-        Reason::ClaudeDone { .. } => format!("Claude is done with {name}"),
+        Reason::ClaudeDone { .. } => format!("Claude is done: {name}"),
         Reason::AwaitingReply { .. } => format!("Threads wait for your reply: {name}"),
         Reason::Conflicts => format!("Conflicts: {name}"),
         Reason::ReadyToMerge => format!("Ready to merge: {name}"),

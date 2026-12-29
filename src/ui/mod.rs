@@ -1339,6 +1339,42 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_names_finished_claude_sessions() {
+        use crate::claude::transcript::Activity;
+
+        let mut state = with_merge_requests(state());
+        let mr = state.gitlab.mrs.keys().min().unwrap().0.clone();
+        for (id, key, label) in [
+            ("a", "chat", "Fix link copying"),
+            ("b", "chat", "chat"),
+            ("c", "KAN-1", "KAN-1"),
+            ("d", "KAN-3", "Try the other approach"),
+            ("e", mr.as_str(), "feedback api"),
+            ("f", "shop/storefront!8", "Round VAT per invoice !8"),
+        ] {
+            state.sessions.insert(crate::domain::ClaudeSession {
+                key: key.into(),
+                repo: "api".into(),
+                cwd: "/code/api".into(),
+                branch: None,
+                session_id: id.into(),
+                tmux_target: Some(id.into()),
+                created_at: Timestamp::UNIX_EPOCH,
+                last_used_at: Timestamp::UNIX_EPOCH,
+                kind: None,
+                label: label.into(),
+                finished_at: None,
+            });
+            state.tmux_live.insert(id.into());
+            state
+                .claude
+                .insert(id.into(), Activity::Waiting { since: None });
+        }
+        state.view = View::Dashboard;
+        assert_snapshot!(render(&state, 130, 24));
+    }
+
+    #[test]
     fn dashboard_lists_what_needs_me_by_section() {
         use crate::domain::link::tests::mr;
         use crate::domain::{GitlabUser, PipelineStatus};

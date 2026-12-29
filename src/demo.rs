@@ -1532,8 +1532,8 @@ fn sent(now: Timestamp) -> Vec<crate::domain::notify::Sent> {
             "demo:claude",
             3.minutes(),
             EventKind::ClaudeDone,
-            "Claude is done with storefront!476",
-            "Round VAT per invoice on credit notes by Robin Vos",
+            "Claude is done: job phpunit storefront!476",
+            "Round VAT per invoice on credit notes",
             Opens::Claude {
                 session: "8a7b4c3d-demo-job".into(),
                 ticket: crate::domain::IssueKey(mr(476).0),

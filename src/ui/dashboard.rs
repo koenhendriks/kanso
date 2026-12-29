@@ -6,8 +6,9 @@ use ratatui::widgets::Paragraph;
 
 use super::{sections, theme, thread};
 use crate::app::dashboard::{self, Entry, Reason, Section, Subject};
-use crate::app::outlook_view;
 use crate::app::state::{MrPane, State};
+use crate::app::{claude_view, outlook_view};
+use crate::domain::ClaudeSession;
 use crate::domain::outlook::Upcoming;
 
 /// Width of the ticket key or merge request reference column.
@@ -228,7 +229,9 @@ fn rows(state: &State, entry: &Entry, selected: bool, width: usize) -> Vec<Line<
     } else {
         theme::bold()
     };
+    let session = entry.done_session().and_then(|id| state.sessions.get(id));
     let (label, title, place) = match &entry.subject {
+        _ if let Some(session) = session => session_columns(state, session),
         Subject::Ticket(key) => (
             key.0.clone(),
             state
@@ -281,6 +284,39 @@ fn rows(state: &State, entry: &Entry, selected: bool, width: usize) -> Vec<Line<
         ])
     }));
     lines
+}
+
+/// The item a finished session is about, the session's name without
+/// repeating that item, and what the name leaves out.
+fn session_columns(state: &State, session: &ClaudeSession) -> (String, String, Option<String>) {
+    let key = session.key.0.as_str();
+    let (project, label) = match key.rfind('!') {
+        Some(at) => (Some(&key[..at]), &key[at..]),
+        None => (None, key),
+    };
+    let name = session.name().trim();
+    let name = if name == key {
+        ""
+    } else if project.is_some() {
+        name.strip_suffix(&format!(" {label}")).unwrap_or(name)
+    } else if session.key.is_chat() {
+        name
+    } else {
+        name.strip_prefix(&format!("{key} ")).unwrap_or(name)
+    };
+    let title = claude_view::item_title(state, &session.key).unwrap_or_default();
+    if name.is_empty() {
+        return (label.to_owned(), title, project.map(str::to_owned));
+    }
+    let rest: Vec<&str> = [title.trim(), project.unwrap_or_default()]
+        .into_iter()
+        .filter(|part| !part.is_empty() && !name.contains(part))
+        .collect();
+    (
+        label.to_owned(),
+        name.to_owned(),
+        (!rest.is_empty()).then(|| rest.join("  ")),
+    )
 }
 
 fn message(frame: &mut Frame, area: Rect, text: &str) {

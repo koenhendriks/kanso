@@ -2938,11 +2938,69 @@ mod tests {
         // When the turn ends it moves to "Claude is done".
         claude_waiting(&mut state, "KAN-1", 200);
         let ids = dashboard_ids(&state);
-        assert!(ids.contains(&"claude_done:KAN-1".to_owned()), "{ids:?}");
+        assert!(
+            ids.contains(&"claude_done:KAN-1:session-KAN-1".to_owned()),
+            "{ids:?}"
+        );
         assert!(
             !ids.iter().any(|id| id.starts_with("claude_working:")),
             "{ids:?}"
         );
+    }
+
+    #[test]
+    fn finished_chats_are_listed_apart_by_the_name_they_have_now() {
+        use crate::claude::transcript::Activity;
+
+        let mut state = dashboard_state();
+        with_claude_in_tmux(&mut state, "chat");
+        let mut other = state.sessions.get("session-chat").unwrap().clone();
+        other.session_id = "session-other".into();
+        state.sessions.insert(other);
+        let done = |since| Activity::Waiting {
+            since: Some(Timestamp::from_second(since).unwrap()),
+        };
+        update(
+            &mut state,
+            Msg::ClaudeActivity(HashMap::from([
+                ("session-chat".to_owned(), Activity::Working),
+                ("session-other".to_owned(), done(100)),
+            ])),
+        );
+        update(
+            &mut state,
+            Msg::ClaudeTitles(HashMap::from([(
+                "session-chat".to_owned(),
+                "Fix link copying".to_owned(),
+            )])),
+        );
+        let cmds = update(
+            &mut state,
+            Msg::ClaudeActivity(HashMap::from([
+                ("session-chat".to_owned(), done(200)),
+                ("session-other".to_owned(), done(100)),
+            ])),
+        );
+        let told: Vec<String> = cmds
+            .iter()
+            .filter_map(|cmd| match cmd {
+                Cmd::Notify(list) => Some(list.iter().map(|n| n.title.clone())),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(told, ["Claude is done: Fix link copying"]);
+
+        let entries = crate::app::dashboard::entries(&state);
+        let sessions: Vec<&str> = entries.iter().filter_map(|e| e.done_session()).collect();
+        assert_eq!(sessions, ["session-chat", "session-other"]);
+
+        state.view = View::Dashboard;
+        update(&mut state, key('/'));
+        for c in "copying".chars() {
+            update(&mut state, key(c));
+        }
+        assert_eq!(crate::app::dashboard::entries(&state).len(), 1);
     }
 
     #[test]
@@ -2955,7 +3013,7 @@ mod tests {
         assert_eq!(
             dashboard_ids(&state),
             [
-                "claude_done:KAN-3",
+                "claude_done:KAN-3:session-KAN-3",
                 "pipeline_failed:group/api!2",
                 "open_threads:group/api!1",
                 "ready_to_merge:group/api!3",
