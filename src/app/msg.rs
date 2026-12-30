@@ -117,7 +117,7 @@ pub enum Msg {
         result: Result<(Vec<MergeRequest>, bool), String>,
     },
     Launch(LaunchEvent),
-    /// The same for a launch the user stayed where they were for (`Ctrl-c`).
+    /// The same for a launch the user stayed where they were for (`Alt-c`).
     LaunchStaying {
         label: String,
         event: LaunchEvent,

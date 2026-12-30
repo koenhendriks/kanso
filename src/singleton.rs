@@ -25,17 +25,13 @@ const OUTER_TMUX: &str = "KANSO_OUTER_TMUX";
 /// from Enter; the kitty (`csi-u`) form is the one crossterm parses. Mouse
 /// reporting starts off and is turned on (`set_mouse`) only while a Claude
 /// session has the keys, so elsewhere the terminal keeps its own selection
-/// and link clicking. tmux passes Ctrl-Shift-c on as Ctrl-c whatever
-/// `extended-keys` says, so its `csi-u` form (`ESC [ 99 ; 6 u`) is sent by
-/// hand, for the small letter and the capital terminals report.
+/// and link clicking.
 const CONFIG: &str = "\
 set -g status off
 set -g prefix None
 set -g prefix2 None
 unbind-key -a
 unbind-key -a -T root
-bind-key -n C-S-c send-keys -H 1b 5b 39 39 3b 36 75
-bind-key -n C-S-C send-keys -H 1b 5b 39 39 3b 36 75
 set -g escape-time 0
 set -g mouse off
 set -g focus-events on

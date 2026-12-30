@@ -250,6 +250,11 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
         (Some(_), KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right) => {
             return choose_in_submenu(state);
         }
+        (None, KeyCode::Char('c' | 'C')) if key.modifiers.contains(KeyModifiers::ALT) => {
+            state.modal = None;
+            let edit = super::keymap::capital(key) == KeyCode::Char('C');
+            return launch::start_staying(state, edit);
+        }
         (None, KeyCode::Char('j') | KeyCode::Down) => {
             menu.cursor = (menu.cursor + 1).min(menu.items.len().saturating_sub(1));
         }

@@ -55,7 +55,7 @@ Check new logging with `kanso --debug` and `tail -f "$(kanso log)"`; `KANSO_LOG=
 
 ## Claude on every screen
 
-`c` starts Claude for whatever is focused, `C` does the same with the prompt opened for editing. `Ctrl-c` and `Ctrl-Shift-c` do the same without opening the Claude view: `Task::stay` carries that through the modals, and the launch then answers with `Msg::LaunchStaying` (`launch::staying_event`), which only sets notices. `app/claude_task.rs::current` maps each view, pane and panel row to a `claude::task::Task`; it is the single place that decides what Claude is asked.
+`c` starts Claude for whatever is focused, `C` does the same with the prompt opened for editing. `Alt-c` and `Alt-Shift-c` do the same without opening the Claude view: `Task::stay` carries that through the modals, and the launch then answers with `Msg::LaunchStaying` (`launch::staying_event`), which only sets notices. `app/claude_task.rs::current` maps each view, pane and panel row to a `claude::task::Task`; it is the single place that decides what Claude is asked.
 
 Every feature that adds something to look at (a view, a pane, a panel section, a new kind of item) also defines what `c` does there:
 

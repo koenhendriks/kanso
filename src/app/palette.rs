@@ -10,7 +10,7 @@ use nucleo_matcher::{Config, Matcher, Utf32Str};
 use serde::{Deserialize, Serialize};
 
 use super::cmd::Cmd;
-use super::keymap::Action;
+use super::keymap::{Action, Chord};
 use super::state::{
     DetailState, ListFilter, MenuAction, Modal, MrPane, Notice, SettingsRow, State, TextField, View,
 };
@@ -959,17 +959,22 @@ fn candidates(state: &State) -> Vec<Entry> {
 /// does the same in the views.
 pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
     let mut list = own_actions(state, target);
-    // Without a key: `Ctrl-c` closes the palette, as it does every modal.
-    for (after, what, label) in [
-        (Do::Claude, Do::ClaudeStay, "Start Claude and stay here"),
+    for (after, what, label, key) in [
+        (
+            Do::Claude,
+            Do::ClaudeStay,
+            "Start Claude and stay here",
+            "alt-c",
+        ),
         (
             Do::EditPrompt,
             Do::EditPromptStay,
             "Start Claude with the prompt to edit and stay here",
+            "alt-C",
         ),
     ] {
         if let Some(at) = list.iter().position(|(what, ..)| *what == after) {
-            list.insert(at + 1, (what, label, ""));
+            list.insert(at + 1, (what, label, key));
         }
     }
     // Ignore stays last, after what the related ticket and MR offer.
@@ -1450,8 +1455,8 @@ pub fn key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             let picked = match key.code {
                 KeyCode::Enter => list.get(at).map(|(what, ..)| *what),
                 // The views' own key for an action picks it here too.
-                KeyCode::Char(c) if !ctrl => {
-                    let typed = c.to_string();
+                KeyCode::Char(_) if !ctrl => {
+                    let typed = Chord::of(key).label(true);
                     list.iter()
                         .find(|(_, _, key)| *key == typed)
                         .map(|(what, ..)| *what)
@@ -2510,7 +2515,18 @@ mod tests {
                 "{:?}",
                 entry.target
             );
-            run(&mut state, &entry.target, Do::ClaudeStay);
+            state.modal = Some(Modal::Palette(Box::new(Palette {
+                stage: Stage::Actions {
+                    entry: Box::new(entry.clone()),
+                    cursor: 0,
+                },
+                ..Palette::default()
+            })));
+            key(
+                &mut state,
+                KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT),
+            );
+            assert!(!matches!(state.modal, Some(Modal::Palette(_))));
             assert_eq!(state.view, View::Board, "{:?}", entry.target);
         }
         assert!(tried > 0);

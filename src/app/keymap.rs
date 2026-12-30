@@ -26,9 +26,9 @@ pub enum Action {
     Claude,
     /// `C`: Claude, with the prompt opened for editing first.
     ClaudeEdit,
-    /// `Ctrl-c`: Claude, without leaving this view for the Claude view.
+    /// `Alt-c`: Claude, without leaving this view for the Claude view.
     ClaudeStay,
-    /// `Ctrl-Shift-c`: the same, with the prompt opened for editing first.
+    /// `Alt-Shift-c`: the same, with the prompt opened for editing first.
     ClaudeEditStay,
     Worktree,
     OpenInBrowser,
@@ -233,7 +233,7 @@ pub struct Chord {
 }
 
 impl Chord {
-    fn of(key: KeyEvent) -> Self {
+    pub fn of(key: KeyEvent) -> Self {
         let mut modifiers = key.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT);
         if !matches!(key.code, KeyCode::Char(_)) {
             modifiers |= key.modifiers & KeyModifiers::SHIFT;
@@ -327,9 +327,9 @@ impl Chord {
     }
 }
 
-/// With Ctrl held, terminals send Shift and a letter as the capital or as
+/// With Ctrl or Alt held, terminals send Shift and a letter as the capital or as
 /// the small letter with Shift beside it; this is the capital for both.
-fn capital(key: KeyEvent) -> KeyCode {
+pub(super) fn capital(key: KeyEvent) -> KeyCode {
     match key.code {
         KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::SHIFT) => {
             KeyCode::Char(c.to_ascii_uppercase())
@@ -442,7 +442,9 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
         return Some(SwitchView(number as usize));
     }
     if key.modifiers.contains(KeyModifiers::ALT) {
-        match key.code {
+        match capital(key) {
+            KeyCode::Char('c') => return Some(ClaudeStay),
+            KeyCode::Char('C') => return Some(ClaudeEditStay),
             KeyCode::Left => return Some(GoBack),
             KeyCode::Right => return Some(GoForward),
             _ => {}
@@ -451,11 +453,8 @@ pub fn action(view: View, mode: Mode, key: KeyEvent) -> Option<Action> {
 
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     if ctrl {
-        if capital(key) == KeyCode::Char('C') {
-            return Some(ClaudeEditStay);
-        }
         return match key.code {
-            KeyCode::Char('c') => Some(ClaudeStay),
+            KeyCode::Char('c') => Some(Quit),
             KeyCode::Char('z') => Some(Suspend),
             KeyCode::Char('d') => Some(HalfPageDown),
             KeyCode::Char('u') => Some(HalfPageUp),
@@ -873,12 +872,12 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_c_arrives_as_either_letter() {
-        let both = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+    fn alt_shift_c_arrives_as_either_letter() {
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
         let on_board = |keymap: &Keymap, key| keymap.action(View::Board, Mode::Board, key);
         let plain = Keymap::default();
         assert_eq!(
-            on_board(&plain, press(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            on_board(&plain, press(KeyCode::Char('c'), KeyModifiers::ALT)),
             Some(Action::ClaudeStay)
         );
         for key in [
@@ -886,14 +885,13 @@ mod tests {
             press(KeyCode::Char('C'), both),
         ] {
             assert_eq!(on_board(&plain, key), Some(Action::ClaudeEditStay));
-            for written in ["ctrl-shift-c", "ctrl-C"] {
+            for written in ["alt-shift-c", "alt-C"] {
                 let moved = keymap(&[("refresh", written)]).unwrap();
                 assert_eq!(on_board(&moved, key), Some(Action::Refresh), "{written}");
             }
         }
-        let quits = keymap(&[("quit", "ctrl-c")]).unwrap();
         assert_eq!(
-            on_board(&quits, press(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            on_board(&plain, press(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             Some(Action::Quit)
         );
     }

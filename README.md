@@ -226,7 +226,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `c` | start Claude Code for what is focused: the ticket, a merge request, a review thread or a failed job (resume or start a new session if one exists); it opens in the Claude view |
 | `s` | the Claude view on the ticket's (or its merge requests') or the merge request's latest session, opened when it runs |
 | `C` | the same, with the prompt, the directory, the model and the effort opened for editing first (`Ctrl-s` starts, `Ctrl-d` clears, `Tab` moves on, `←`/`→` pick a model or effort, `Esc` cancels) |
-| `Ctrl-c` / `Ctrl-Shift-c` | as `c` / `C`, but you stay on the view you are on while Claude starts; the status bar says when it runs, and `s` or the Claude view shows it. Many terminals copy with `Ctrl-Shift-c` and keep it to themselves, see [Claude Code sessions](#claude-code-sessions) |
+| `Alt-c` / `Alt-Shift-c` | as `c` / `C`, but you stay on the view you are on while Claude starts; the status bar says when it runs, and `s` or the Claude view shows it. See [Claude Code sessions](#claude-code-sessions) |
 | `a` | chat with Claude about the ticket or merge request, inside Kanso (see [Chat](#chat)) |
 | `w` | create or reuse the ticket's worktree without starting Claude |
 | `o` | open the ticket in the browser |
@@ -241,7 +241,7 @@ For a font without box-drawing characters and arrows, `ascii = true` under `[ui]
 | `Ctrl+K` | the [command palette](#command-palette): search everything, act on it, create Jira tickets |
 | `?` | every key of the screen you are on |
 | `Ctrl-z` | leave Kanso running in the background; `kanso`, in any terminal, brings it back (with `--here`, it suspends like a shell job and `fg` brings it back) |
-| `q` | quit; with the tray icon, close the terminal and leave Kanso running behind it |
+| `q`, `Ctrl-c` | quit; with the tray icon, close the terminal and leave Kanso running behind it |
 
 A mouse's back and forward buttons cannot reach a terminal program, so let the desktop run `kanso back` and `kanso forward` (they tell the running Kanso, whatever has its keys) while the Kanso window, titled `kanso`, has focus. On Hyprland (Omarchy), in `~/.config/hypr/bindings.lua`:
 
@@ -326,13 +326,7 @@ Merge request work runs on the merge request's branch, with the merge request, i
 
 `C` does the same but first opens the prompt, filled in, so you can add to it or change it for this one session; `Ctrl-d` empties it to write your own. Above it is the directory Claude starts in, filled with where the item's last session ran. Left as it is (or empty), Kanso picks it as `c` does. Changed (`Tab` to get there, `Tab` again completes a path), Claude starts in that directory as a new session, without a worktree. Between them, `Tab` on to Model and Effort and `←`/`→` pick one for this session (`--model`, `--effort`): both start at default, which leaves Claude's own (and any `--model` in `extra_args`) as it is. The models offered are `models` under `[claude]` (`fable`, `opus`, `sonnet` and `haiku` by default; Claude's aliases or full model names), the efforts are `low` to `max`.
 
-`Ctrl-c` and `Ctrl-Shift-c` do what `c` and `C` do without going to the Claude view: Kanso still asks what it has to (resume or new, which repo), then prepares the worktree and starts Claude in the background while you go on where you are, so you can start several one after the other. In a Claude session `Ctrl-c` is Claude's, and in a popup or text field it closes or clears it. In the palette they are "Start Claude and stay here" and the same with the prompt to edit. To have `Ctrl-c` quit instead, set `quit = "ctrl-c"` under `[keys]`.
-
-Most terminals use `Ctrl-Shift-c` to copy, so Kanso never sees it. Either give the action another key (`claude_edit_stay = "alt-c"` under `[keys]`), or free it in the terminal. Ghostty can keep copying while text is selected and pass the key on otherwise, with this in its config:
-
-```
-keybind = performable:ctrl+shift+c=copy_to_clipboard
-```
+`Alt-c` and `Alt-Shift-c` do what `c` and `C` do without going to the Claude view: Kanso still asks what it has to (resume or new, which repo), then prepares the worktree and starts Claude in the background while you go on where you are, so you can start several one after the other. They work in the ticket's menu, a Slack message's menu and the palette's actions too; in an open Claude session they go to Claude.
 
 ### Chat
 

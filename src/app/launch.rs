@@ -21,7 +21,7 @@ use crate::domain::repo::candidates;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
 use crate::ui;
 
-/// `Ctrl-c` and `Ctrl-Shift-c` (`edit`): Claude on what is focused, with
+/// `Alt-c` and `Alt-Shift-c` (`edit`): Claude on what is focused, with
 /// the view in front staying there.
 pub fn start_staying(state: &mut State, edit: bool) -> Vec<Cmd> {
     let task = claude_task::current(state);
@@ -1153,21 +1153,21 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_starts_claude_and_stays_on_the_view() {
+    fn alt_c_starts_claude_and_stays_on_the_view() {
         use crate::app::msg::Msg;
         use crate::app::update::update;
 
-        let ctrl_c = || Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        let alt_c = || Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::ALT));
         let mut state = state(&["api"]);
         state.view = View::Board;
-        let cmds = update(&mut state, ctrl_c());
+        let cmds = update(&mut state, alt_c());
         let [Cmd::Launch { task, .. }] = cmds.as_slice() else {
             panic!("launches: {cmds:?}");
         };
         assert!(task.stay);
         assert_eq!(state.modal, None, "the board stays usable");
         let label = task.label.clone();
-        assert!(update(&mut state, ctrl_c()).is_empty(), "already starting");
+        assert!(update(&mut state, alt_c()).is_empty(), "already starting");
 
         // A modal opened while it prepares is left alone.
         state.modal = Some(Modal::Help);
@@ -1201,9 +1201,12 @@ mod tests {
         assert_eq!(state.modal, Some(Modal::Help));
         assert!(state.tmux_live.contains("uuid"));
 
-        // With a session there, it asks as `c` does, and still stays.
+        // With a session there, it asks as `c` does, and still stays; also
+        // from the ticket's menu.
         state.modal = None;
-        update(&mut state, ctrl_c());
+        update(&mut state, Msg::Key(KeyEvent::from(KeyCode::Enter)));
+        assert!(matches!(state.modal, Some(Modal::Actions(_))));
+        update(&mut state, alt_c());
         assert!(matches!(&state.modal, Some(Modal::ResumeOrNew { task }) if task.stay));
         let cmds = modal_key(&mut state, ModalAction::Resume);
         assert!(matches!(cmds.as_slice(), [Cmd::Launch { task, .. }] if task.stay));
@@ -1219,7 +1222,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_shift_c_edits_the_prompt_and_stays() {
+    fn alt_shift_c_edits_the_prompt_and_stays() {
         let mut state = state(&["api"]);
         state.view = View::Board;
         let cmds = start_staying(&mut state, true);

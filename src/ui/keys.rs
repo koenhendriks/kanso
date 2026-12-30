@@ -518,11 +518,12 @@ pub const EVERYWHERE: &[Key] = &[
     ("alt+number", "the view with that number in the tabs"),
     ("[/]", "previous / next view"),
     ("alt-left/right", "back / forward to where you were"),
+    ("alt-c/C", "claude, as c/C, staying on this view"),
     ("g/G", "first / last"),
     ("ctrl-d/u", "half a page down / up"),
     ("ctrl-k", "search everything, act on it"),
     ("ctrl-z", "leave Kanso running; kanso brings it back"),
-    ("ctrl-c/C", "claude, as c/C, staying on this view"),
+    ("ctrl-c", "quit"),
     ("?", "this help"),
 ];
 
@@ -614,13 +615,13 @@ pub fn shown(focus: Focus, list: &[Key], keymap: &Keymap) -> Vec<(String, &'stat
 fn label(key: &str, context: Option<(View, Mode)>, keymap: &Keymap) -> String {
     let ascii = super::glyphs::ascii();
     // In `ctrl-d/u` the ctrl holds for the `u` too.
-    let ctrl = key.starts_with("ctrl-");
+    let held = ["ctrl-", "alt-"].into_iter().find(|m| key.starts_with(m));
     key.split('/')
         .enumerate()
         .map(|(index, part)| {
-            let event = match (index, ctrl) {
-                (0, _) | (_, false) => hint_key(part),
-                (_, true) => hint_key(&format!("ctrl-{part}")),
+            let event = match (index, held) {
+                (0, _) | (_, None) => hint_key(part),
+                (_, Some(held)) => hint_key(&format!("{held}{part}")),
             };
             let moved = context
                 .zip(event)
@@ -643,9 +644,10 @@ fn hint_key(text: &str) -> Option<KeyEvent> {
         "⏎" => (KeyCode::Enter, KeyModifiers::NONE),
         "shift-⏎" => (KeyCode::Enter, KeyModifiers::SHIFT),
         "esc" => (KeyCode::Esc, KeyModifiers::NONE),
-        _ => match text.strip_prefix("ctrl-") {
-            Some(rest) => (single(rest)?, KeyModifiers::CONTROL),
-            None => (single(text)?, KeyModifiers::NONE),
+        _ => match text.split_once('-') {
+            Some(("ctrl", rest)) => (single(rest)?, KeyModifiers::CONTROL),
+            Some(("alt", rest)) => (single(rest)?, KeyModifiers::ALT),
+            _ => (single(text)?, KeyModifiers::NONE),
         },
     };
     Some(KeyEvent::new(code, modifiers))
