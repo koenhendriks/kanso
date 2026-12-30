@@ -2,6 +2,34 @@
 
 What changed in each release (`tools/changelog.sh`): its notes in `docs/releases`, or the commits between the release tags.
 
+## 0.13.0 (2026-12-30)
+
+### Highlights
+
+#### Start Claude and stay where you are
+
+`c` and `C` take you to the Claude view. `Alt-c` and `Alt-Shift-c` start Claude on the same thing, but leave you on the view you are on.
+
+- The worktree is prepared and Claude started in the background, so you can go on working, or start several one after the other. The status bar says when each one runs, or why it could not start.
+- Kanso still asks what it has to: resume or start a new session, and which repo. `Alt-Shift-c` opens the prompt for editing first, as `C` does.
+- They also work in a ticket's menu, a Slack message's menu and the palette, where they are "Start Claude and stay here" and the same with the prompt to edit.
+- To move them to other keys, set `claude_stay` and `claude_edit_stay` under `[keys]`.
+
+#### Larger text fields edit like a text editor
+
+This goes for the prompt of `C`, prompt files, comments, replies, ticket descriptions and Slack messages.
+
+- `Shift` with the arrows, `Home` or `End` selects. Typing, pasting or deleting then replaces or removes the selection.
+- `Ctrl` with `←`/`→` moves by word, and with `Shift` selects by word. `Ctrl-Backspace` and `Ctrl-Delete` delete a word.
+- `Ctrl-Home` and `Ctrl-End` go to the start and end of the text.
+
+### Other changes
+
+- Claude is done on the Dashboard has a row and a notification for each finished session, by the name it has in Claude Code (also after `/rename`). Several finished chats used to share one row that opened only the first.
+- A ticket's Claude session is named by the ticket's key and title.
+- `y` copies links as rich text again after Kanso was updated while it was running.
+- The `kanso-mail` skill tells Claude to read one message at a time, and how to recognise that Exchange refused a sign-in because several commands ran at once.
+
 ## 0.12.0 (2026-12-28)
 
 ### Highlights
