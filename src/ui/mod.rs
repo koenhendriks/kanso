@@ -1814,6 +1814,7 @@ mod tests {
                 cwd: None,
                 model: None,
                 effort: None,
+                stay: false,
             }),
             editor: TextArea::new(
                 "We're working on KAN-1: Allow exporting invoices as CSV. Propose a plan first.\n\nAlso run the tests.",
@@ -1888,6 +1889,7 @@ mod tests {
                 cwd: None,
                 model: None,
                 effort: None,
+                stay: false,
             }),
             options: vec![1, 0],
             cursor: 2,

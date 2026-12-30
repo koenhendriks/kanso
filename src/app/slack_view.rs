@@ -1125,7 +1125,8 @@ pub fn menu_key(state: &mut State, key: KeyEvent) -> Vec<Cmd> {
             None
         }
         Some(Action::Open) => menu.items.get(menu.cursor).map(|(_, _, action)| *action),
-        Some(Action::Back | Action::Quit) => {
+        // Ctrl-c closes it, as it does every menu.
+        Some(Action::Back | Action::Quit | Action::ClaudeStay) => {
             state.modal = None;
             return vec![];
         }

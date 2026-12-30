@@ -117,6 +117,11 @@ pub enum Msg {
         result: Result<(Vec<MergeRequest>, bool), String>,
     },
     Launch(LaunchEvent),
+    /// The same for a launch the user stayed where they were for (`Ctrl-c`).
+    LaunchStaying {
+        label: String,
+        event: LaunchEvent,
+    },
     Chat {
         key: IssueKey,
         event: crate::claude::chat::ChatEvent,

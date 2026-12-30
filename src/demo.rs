@@ -115,14 +115,14 @@ impl Demo {
         tmux::start(&self.tmux_config, spec, &spec.session_id, self.size).await
     }
 
-    async fn started(&self, spec: LaunchSpec) -> Msg {
-        Msg::Launch(match self.start(&spec).await {
+    async fn started(&self, spec: LaunchSpec) -> LaunchEvent {
+        match self.start(&spec).await {
             Ok(()) => LaunchEvent::Started {
                 key: spec.key,
                 session_id: spec.session_id,
             },
             Err(err) => LaunchEvent::Failed(err),
-        })
+        }
     }
 
     /// What the real executor would eventually send back for `cmd`.
@@ -135,8 +135,13 @@ impl Demo {
                     }
                     _ => None,
                 };
+                let label = task.label.clone();
+                let answer = |event| match task.stay {
+                    true => Msg::LaunchStaying { label, event },
+                    false => Msg::Launch(event),
+                };
                 if let Some(session) = previous.filter(|s| state.session_running(s)) {
-                    return Some(Msg::Launch(LaunchEvent::Running {
+                    return Some(answer(LaunchEvent::Running {
                         session_id: session.session_id,
                     }));
                 }
@@ -154,14 +159,20 @@ impl Demo {
                     label: task.label.clone(),
                     finished_at: None,
                 };
-                Some(Msg::Launch(LaunchEvent::Ready {
+                Some(answer(LaunchEvent::Ready {
                     spec: Box::new(fake_spec(&session)),
                     session: Box::new(session),
                     warnings: vec![],
                 }))
             }
-            Cmd::StartClaude(spec) => Some(self.started(*spec).await),
-            Cmd::ResumeClaude(session) => Some(self.started(fake_spec(&session)).await),
+            Cmd::StartClaude(spec) => Some(Msg::Launch(self.started(*spec).await)),
+            Cmd::StartClaudeStaying { label, spec } => Some(Msg::LaunchStaying {
+                label,
+                event: self.started(*spec).await,
+            }),
+            Cmd::ResumeClaude(session) => {
+                Some(Msg::Launch(self.started(fake_spec(&session)).await))
+            }
             Cmd::Attach(session_id) => {
                 self.embedded = None;
                 let event = match Embedded::attach(

@@ -16,6 +16,7 @@ use super::state::{
 };
 use super::{chat, claude_task, claude_view, ignore, launch, menu, settings, thread, update};
 use crate::claude::Intent;
+use crate::claude::task::Task;
 use crate::config::settings::FIELDS;
 use crate::domain::ignored::Target as Ignorable;
 use crate::domain::mr::MrRole;
@@ -364,6 +365,9 @@ pub enum Do {
     Browser,
     Claude,
     EditPrompt,
+    /// Start Claude without leaving for the Claude view.
+    ClaudeStay,
+    EditPromptStay,
     Sessions,
     Chat,
     Worktree,
@@ -955,6 +959,19 @@ fn candidates(state: &State) -> Vec<Entry> {
 /// does the same in the views.
 pub fn actions(state: &State, target: &Target) -> Vec<(Do, &'static str, &'static str)> {
     let mut list = own_actions(state, target);
+    // Without a key: `Ctrl-c` closes the palette, as it does every modal.
+    for (after, what, label) in [
+        (Do::Claude, Do::ClaudeStay, "Start Claude and stay here"),
+        (
+            Do::EditPrompt,
+            Do::EditPromptStay,
+            "Start Claude with the prompt to edit and stay here",
+        ),
+    ] {
+        if let Some(at) = list.iter().position(|(what, ..)| *what == after) {
+            list.insert(at + 1, (what, label, ""));
+        }
+    }
     // Ignore stays last, after what the related ticket and MR offer.
     let ignore = list
         .last()
@@ -1893,6 +1910,15 @@ pub fn run(state: &mut State, target: &Target, what: Do) -> Vec<Cmd> {
         });
         return cmds;
     }
+    if matches!(what, Do::ClaudeStay | Do::EditPromptStay) {
+        let task = claude_on(state, target);
+        cmds.extend(launch::begin_staying(
+            state,
+            task,
+            what == Do::EditPromptStay,
+        ));
+        return cmds;
+    }
     if what == Do::GoToSentry {
         match sentry_of(state, target) {
             Some(short_id) => {
@@ -2057,6 +2083,31 @@ fn command_run(state: &mut State, command: Command) -> Vec<Cmd> {
             }
             cmds
         }
+    }
+}
+
+/// What Claude would do for `target`, without showing it first.
+fn claude_on(state: &State, target: &Target) -> Result<Task, String> {
+    let mr = |id: &MrId| {
+        state
+            .gitlab
+            .get(id)
+            .ok_or_else(|| format!("{id} is no longer listed"))
+    };
+    match target {
+        Target::Ticket { key } => claude_task::ticket(state, key),
+        Target::Mr { id } => Ok(claude_task::merge_request(state, mr(id)?, None)),
+        Target::Thread { mr: id, index } | Target::Job { mr: id, index } => {
+            let mr = mr(id)?;
+            let item = state.gitlab.items(mr).get(*index).copied();
+            Ok(claude_task::merge_request(state, mr, item))
+        }
+        Target::SummaryItem { title } => super::summary::titled(state, title)
+            .map(|item| super::summary::task(state, item))
+            .ok_or_else(|| "The summary no longer has that item".to_owned()),
+        Target::Mail { id } => super::mail_view::task_of(state, id),
+        Target::Sentry { short_id } => super::sentry_view::task_of(state, short_id),
+        _ => Err("Claude works on tickets and merge requests".to_owned()),
     }
 }
 
@@ -2435,6 +2486,34 @@ mod tests {
             Cmd::LoadPrompt(task)
                 if task.kind == crate::claude::prompt::PromptKind::SummaryItem
         )));
+    }
+
+    #[test]
+    fn claude_starts_from_the_palette_without_leaving_the_view() {
+        let mut state = crate::demo::state(jiff::Timestamp::now());
+        state.view = View::Board;
+        let mut tried = 0;
+        for entry in ["#", "!", "?", ""]
+            .iter()
+            .flat_map(|query| results(&state, query))
+            .collect::<Vec<_>>()
+        {
+            let offered = actions(&state, &entry.target);
+            let has = |what: Do| offered.iter().any(|(w, ..)| *w == what);
+            assert_eq!(has(Do::Claude), has(Do::ClaudeStay), "{:?}", entry.target);
+            if !has(Do::ClaudeStay) {
+                continue;
+            }
+            tried += 1;
+            assert!(
+                claude_on(&state, &entry.target).is_ok(),
+                "{:?}",
+                entry.target
+            );
+            run(&mut state, &entry.target, Do::ClaudeStay);
+            assert_eq!(state.view, View::Board, "{:?}", entry.target);
+        }
+        assert!(tried > 0);
     }
 
     #[test]

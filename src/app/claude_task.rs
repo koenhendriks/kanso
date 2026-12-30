@@ -127,6 +127,7 @@ pub fn ticket(state: &State, key: &IssueKey) -> Result<Task, String> {
         cwd: None,
         model: None,
         effort: None,
+        stay: false,
     })
 }
 
@@ -212,6 +213,7 @@ pub(super) fn merge_request(state: &State, mr: &MergeRequest, item: Option<Revie
         cwd: None,
         model: None,
         effort: None,
+        stay: false,
     }
 }
 
@@ -227,6 +229,7 @@ pub fn new_chat() -> Task {
         cwd: None,
         model: None,
         effort: None,
+        stay: false,
     }
 }
 

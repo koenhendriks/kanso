@@ -522,7 +522,7 @@ pub const EVERYWHERE: &[Key] = &[
     ("ctrl-d/u", "half a page down / up"),
     ("ctrl-k", "search everything, act on it"),
     ("ctrl-z", "leave Kanso running; kanso brings it back"),
-    ("ctrl-c", "quit"),
+    ("ctrl-c/C", "claude, as c/C, staying on this view"),
     ("?", "this help"),
 ];
 

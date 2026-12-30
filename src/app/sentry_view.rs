@@ -473,12 +473,28 @@ pub fn from_palette(state: &mut State, short_id: &str, what: super::palette::Do)
 /// `c`: Claude on the selected issue, in the ticket's or merge request's
 /// work that mentions it, else in the repo named like its project.
 pub fn task(state: &State) -> Result<Task, String> {
+    check_on(state)?;
+    about(state, selected(state).ok_or("No Sentry issue selected")?)
+}
+
+pub fn task_of(state: &State, short_id: &str) -> Result<Task, String> {
+    check_on(state)?;
+    let issue = state
+        .sentry
+        .issue(short_id)
+        .ok_or_else(|| format!("{short_id} is no longer listed"))?;
+    about(state, issue)
+}
+
+fn check_on(state: &State) -> Result<(), String> {
     match &state.sentry {
-        Sentry::On(_) => {}
-        Sentry::Off => return Err("Sentry is turned off".to_owned()),
-        Sentry::Broken(error) => return Err(error.clone()),
+        Sentry::On(_) => Ok(()),
+        Sentry::Off => Err("Sentry is turned off".to_owned()),
+        Sentry::Broken(error) => Err(error.clone()),
     }
-    let issue = selected(state).ok_or("No Sentry issue selected")?;
+}
+
+fn about(state: &State, issue: &SentryIssue) -> Result<Task, String> {
     let ticket = state.sentry_tickets(issue).first().map(|t| t.key.clone());
     let mr = state.sentry_mrs(issue).first().copied();
     let mut base = match (ticket, mr) {

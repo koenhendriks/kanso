@@ -619,6 +619,10 @@ fn handle(state: &mut State, msg: Msg) -> Vec<Cmd> {
             state.dirty = true;
             launch::event(state, event)
         }
+        Msg::LaunchStaying { label, event } => {
+            state.dirty = true;
+            launch::staying_event(state, &label, event)
+        }
         Msg::Chat { key, event } => {
             state.dirty = true;
             chat::event(state, key, event);
@@ -903,6 +907,8 @@ pub(super) fn act(state: &mut State, action: Action) -> Vec<Cmd> {
     match action {
         Action::Claude => return launch::start(state, Intent::Claude { resume: false }, false),
         Action::ClaudeEdit => return launch::start(state, Intent::Claude { resume: false }, true),
+        Action::ClaudeStay => return launch::start_staying(state, false),
+        Action::ClaudeEditStay => return launch::start_staying(state, true),
         Action::Chat => return chat::open(state),
         Action::Verdict => return review::open(state),
         Action::Help => {

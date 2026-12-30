@@ -746,7 +746,14 @@ pub fn act(state: &mut State, action: Action) -> Vec<Cmd> {
             let edit = action == Action::ClaudeEdit;
             return super::launch::start(state, Intent::Claude { resume: false }, edit);
         }
-        Action::Open | Action::Claude | Action::ClaudeEdit => {
+        Action::ClaudeStay | Action::ClaudeEditStay if new_chat => {
+            return super::launch::start_staying(state, action == Action::ClaudeEditStay);
+        }
+        Action::Open
+        | Action::Claude
+        | Action::ClaudeEdit
+        | Action::ClaudeStay
+        | Action::ClaudeEditStay => {
             if let Some(session) = session {
                 return open(state, &session.session_id);
             }

@@ -73,6 +73,11 @@ pub enum Cmd {
     Suspend,
     /// Starts Claude detached on Kanso's tmux server.
     StartClaude(Box<LaunchSpec>),
+    /// The same, answered with `Msg::LaunchStaying`.
+    StartClaudeStaying {
+        label: String,
+        spec: Box<LaunchSpec>,
+    },
     /// Continues an ended session there, in the folder it worked in,
     /// without preparing a worktree or context again.
     ResumeClaude(Box<ClaudeSession>),
@@ -964,6 +969,14 @@ impl Executor {
                 }
             }
             Cmd::StartClaude(spec) => self.start_claude(*spec),
+            Cmd::StartClaudeStaying { label, spec } => {
+                let (tx, config, size) =
+                    (self.tx.clone(), self.tmux_config.clone(), self.term_size);
+                tokio::spawn(async move {
+                    let event = launch_in_tmux(&config, &spec, size).await;
+                    let _ = tx.send(Msg::LaunchStaying { label, event });
+                });
+            }
             Cmd::ResumeClaude(session) => {
                 if !session.cwd.is_dir() {
                     let _ = self.tx.send(Msg::Launch(LaunchEvent::Failed(format!(
@@ -2528,12 +2541,21 @@ impl Executor {
 
     fn launch(&mut self, task: Task, repo: &str, intent: Intent, previous: Option<ClaudeSession>) {
         let tx = self.tx.clone();
+        let staying = task.stay.then(|| task.label.clone());
+        let answer = move |event| match &staying {
+            Some(label) => Msg::LaunchStaying {
+                label: label.clone(),
+                event,
+            },
+            None => Msg::Launch(event),
+        };
         let Some(repo) = self.config.repos.iter().find(|r| r.name == repo).cloned() else {
-            let _ = tx.send(Msg::Launch(LaunchEvent::Failed(format!(
+            let _ = tx.send(answer(LaunchEvent::Failed(format!(
                 "repo {repo:?} is no longer in the config"
             ))));
             return;
         };
+        let stays = task.stay;
         let request = claude::Request {
             task,
             repo,
@@ -2546,18 +2568,16 @@ impl Executor {
             gitlab: self.gitlab.clone(),
             jira: self.jira.clone(),
         };
-        if let Some(task) = self.launch_task.take() {
-            task.abort();
-        }
-        self.launch_task = Some(tokio::spawn(async move {
+        let preparing = async move {
             let key = request.task.key.clone();
             let log_tx = tx.clone();
+            let log_answer = answer.clone();
             // The progress lines (git commands and their output) go to the
             // log too, where they outlive the launch window.
             let log_key = key.clone();
             let log = move |line: String| {
                 tracing::debug!(key = %log_key, %line, "launch");
-                let _ = log_tx.send(Msg::Launch(LaunchEvent::Log(line)));
+                let _ = log_tx.send(log_answer(LaunchEvent::Log(line)));
             };
             let event = match claude::prepare(request, &log).await {
                 Ok(Prepared::Claude {
@@ -2596,8 +2616,17 @@ impl Executor {
                     LaunchEvent::Failed(err)
                 }
             };
-            let _ = tx.send(Msg::Launch(event));
-        }));
+            let _ = tx.send(answer(event));
+        };
+        // No window to cancel it from, and the next launch leaves it be.
+        if stays {
+            tokio::spawn(preparing);
+            return;
+        }
+        if let Some(task) = self.launch_task.take() {
+            task.abort();
+        }
+        self.launch_task = Some(tokio::spawn(preparing));
     }
 }
 

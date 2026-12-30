@@ -2599,6 +2599,8 @@ pub struct State {
     pub sessions: Sessions,
     /// tmux window and pane ids that currently exist.
     pub tmux_live: HashSet<String>,
+    /// The labels of what Claude is starting for with the view staying.
+    pub starting: HashSet<String>,
     pub modal: Option<Modal>,
     pub notice: Option<Notice>,
     /// Per ticket: the status the transitions were fetched for, and them.
@@ -2744,6 +2746,7 @@ impl State {
             repo_projects: HashMap::new(),
             sessions: Sessions::default(),
             tmux_live: HashSet::new(),
+            starting: HashSet::new(),
             modal: None,
             notice: None,
             transitions: HashMap::new(),

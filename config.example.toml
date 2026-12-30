@@ -189,8 +189,8 @@ start_minimized = true
 # home, end, pageup, pagedown, up, down, left, right or f1 to f12. Actions:
 # quit, left, right, up, down, top, bottom, half_page_down, half_page_up,
 # open, back, menu, move_menu, step_left, step_right, filter, preview, scope,
-# team, unassigned, backlog, by_person, refresh, claude, claude_edit, chat,
-# sessions, finish, link_chat, palette, worktree, browser, open_mr, ignore,
+# team, unassigned, backlog, by_person, refresh, claude, claude_edit,
+# claude_stay, claude_edit_stay, chat, sessions, finish, link_chat, palette, worktree, browser, open_mr, ignore,
 # verdict, share, share_edit, help, suspend,
 # group_by_project, ticket, description, threads, previous_view, next_view,
 # go_back, go_forward,

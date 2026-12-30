@@ -16,9 +16,31 @@ use super::textarea::TextArea;
 use crate::claude::Intent;
 use crate::claude::task::{EFFORTS, Subject, Task};
 use crate::config::{RepoConfig, RepoMatch};
+use crate::domain::IssueKey;
 use crate::domain::repo::candidates;
 use crate::paths::{check_repo_dir, complete_dir, repo_name};
 use crate::ui;
+
+/// `Ctrl-c` and `Ctrl-Shift-c` (`edit`): Claude on what is focused, with
+/// the view in front staying there.
+pub fn start_staying(state: &mut State, edit: bool) -> Vec<Cmd> {
+    let task = claude_task::current(state);
+    begin_staying(state, task, edit)
+}
+
+pub(super) fn begin_staying(state: &mut State, task: Result<Task, String>, edit: bool) -> Vec<Cmd> {
+    let task = match task {
+        Ok(task) => Task { stay: true, ..task },
+        Err(message) => {
+            state.notice = Some(Notice::info(message));
+            return vec![];
+        }
+    };
+    if edit {
+        return vec![Cmd::LoadPrompt(Box::new(task))];
+    }
+    begin(state, task, Intent::Claude { resume: false })
+}
 
 /// `c`, `C` (`edit`: the prompt opens for editing first) and `w`.
 pub fn start(state: &mut State, intent: Intent, edit: bool) -> Vec<Cmd> {
@@ -342,6 +364,15 @@ pub(super) fn choose_repo(state: &mut State, task: Task, intent: Intent) -> Vec<
 }
 
 fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cmd> {
+    // Nothing covers the view while it starts, so the key can be pressed
+    // again before there is a session to offer resuming.
+    if task.stay && !state.starting.insert(task.label.clone()) {
+        state.notice = Some(Notice::info(format!(
+            "Claude is already starting for {}",
+            task.label
+        )));
+        return vec![];
+    }
     let verb = match intent {
         Intent::Claude { resume: true } => Some("Resuming Claude for"),
         Intent::Claude { resume: false } => Some("Starting Claude for"),
@@ -350,7 +381,9 @@ fn launch(state: &mut State, task: Task, repo: String, intent: Intent) -> Vec<Cm
         // its title shows the progress.
         Intent::Chat => None,
     };
-    if let Some(verb) = verb {
+    if let Some(verb) = verb.filter(|_| task.stay) {
+        state.notice = Some(Notice::info(format!("{verb} {} in {repo}", task.label)));
+    } else if let Some(verb) = verb {
         state.modal = Some(Modal::Launch(LaunchProgress {
             title: format!("{verb} {} in {repo}", task.label),
             lines: vec![],
@@ -652,6 +685,82 @@ pub fn modal_key(state: &mut State, action: ModalAction) -> Vec<Cmd> {
     }
 }
 
+/// A launch the user stayed where they were for: it says how it goes in
+/// notices, and leaves the view and any modal opened meanwhile alone.
+pub fn staying_event(state: &mut State, label: &str, event: LaunchEvent) -> Vec<Cmd> {
+    match event {
+        LaunchEvent::Log(_) => vec![],
+        LaunchEvent::Failed(error) => {
+            state.starting.remove(label);
+            state.notice = Some(Notice::error(format!(
+                "Could not start Claude for {label}: {error}"
+            )));
+            vec![]
+        }
+        LaunchEvent::Ready {
+            spec,
+            session,
+            warnings,
+        } => {
+            state.sessions.insert((*session).clone());
+            if !warnings.is_empty() {
+                state.notice = Some(Notice::error(warnings.join("; ")));
+            }
+            vec![
+                Cmd::SaveSession(session),
+                Cmd::StartClaudeStaying {
+                    label: label.to_owned(),
+                    spec,
+                },
+            ]
+        }
+        LaunchEvent::Running { .. } => {
+            state.starting.remove(label);
+            state.notice = Some(Notice::info(format!(
+                "Claude is already running for {label}"
+            )));
+            vec![]
+        }
+        LaunchEvent::Started { key, session_id } => {
+            state.starting.remove(label);
+            // What went wrong on the way stays readable.
+            if !state.notice.as_ref().is_some_and(|n| n.error) {
+                state.notice = Some(Notice::info(format!("Claude started for {label}")));
+            }
+            started(state, &key, session_id)
+        }
+        LaunchEvent::ChatReady { .. }
+        | LaunchEvent::WorktreeReady { .. }
+        | LaunchEvent::Focused { .. } => {
+            state.starting.remove(label);
+            tracing::debug!(%label, "a launch that stays in view ended as another kind");
+            vec![]
+        }
+    }
+}
+
+/// Claude runs on Kanso's tmux server as `session_id`.
+fn started(state: &mut State, key: &IssueKey, session_id: String) -> Vec<Cmd> {
+    state.tmux_live.insert(session_id.clone());
+    let mut cmds = match state.sessions.get_mut(&session_id) {
+        Some(session) => {
+            session.tmux_target = Some(session_id.clone());
+            session.last_used_at = jiff::Timestamp::now();
+            vec![Cmd::SaveSession(Box::new(session.clone()))]
+        }
+        None => {
+            tracing::debug!(%key, session = %session_id, "started in tmux, not a session Kanso keeps (a claude attach)");
+            vec![]
+        }
+    };
+    // The view says it is starting, unless the user went elsewhere
+    // meanwhile; now there is something to show.
+    if state.claude_view.pane.session_id() == Some(&session_id) {
+        cmds.push(Cmd::Attach(session_id));
+    }
+    cmds
+}
+
 pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
     match event {
         LaunchEvent::Log(line) => {
@@ -732,24 +841,7 @@ pub fn event(state: &mut State, event: LaunchEvent) -> Vec<Cmd> {
         }
         LaunchEvent::Started { key, session_id } => {
             state.modal = None;
-            state.tmux_live.insert(session_id.clone());
-            let mut cmds = match state.sessions.get_mut(&session_id) {
-                Some(session) => {
-                    session.tmux_target = Some(session_id.clone());
-                    session.last_used_at = jiff::Timestamp::now();
-                    vec![Cmd::SaveSession(Box::new(session.clone()))]
-                }
-                None => {
-                    tracing::debug!(%key, session = %session_id, "started in tmux, not a session Kanso keeps (a claude attach)");
-                    vec![]
-                }
-            };
-            // The view says it is starting, unless the user went elsewhere
-            // meanwhile; now there is something to show.
-            if state.claude_view.pane.session_id() == Some(&session_id) {
-                cmds.push(Cmd::Attach(session_id));
-            }
-            cmds
+            started(state, &key, session_id)
         }
     }
 }
@@ -1058,6 +1150,92 @@ mod tests {
             launched_repo(&cmds),
             Some(("web", Intent::Claude { resume: false }, false))
         );
+    }
+
+    #[test]
+    fn ctrl_c_starts_claude_and_stays_on_the_view() {
+        use crate::app::msg::Msg;
+        use crate::app::update::update;
+
+        let ctrl_c = || Msg::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        let mut state = state(&["api"]);
+        state.view = View::Board;
+        let cmds = update(&mut state, ctrl_c());
+        let [Cmd::Launch { task, .. }] = cmds.as_slice() else {
+            panic!("launches: {cmds:?}");
+        };
+        assert!(task.stay);
+        assert_eq!(state.modal, None, "the board stays usable");
+        let label = task.label.clone();
+        assert!(update(&mut state, ctrl_c()).is_empty(), "already starting");
+
+        // A modal opened while it prepares is left alone.
+        state.modal = Some(Modal::Help);
+        let mut answer = |event| {
+            let label = label.clone();
+            update(&mut state, Msg::LaunchStaying { label, event })
+        };
+        let cmds = answer(LaunchEvent::Ready {
+            spec: Box::new(LaunchSpec {
+                key: "KAN-1".into(),
+                session_id: "uuid".into(),
+                program: "claude".into(),
+                args: vec![],
+                cwd: "/code".into(),
+                env: vec![],
+            }),
+            session: Box::new(session()),
+            warnings: vec![],
+        });
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::SaveSession(_), Cmd::StartClaudeStaying { .. }]
+        ));
+        let cmds = answer(LaunchEvent::Started {
+            key: "KAN-1".into(),
+            session_id: "uuid".into(),
+        });
+        assert!(matches!(cmds.as_slice(), [Cmd::SaveSession(_)]), "{cmds:?}");
+        assert_eq!(state.view, View::Board);
+        assert_eq!(state.claude_view.pane, ClaudePane::List);
+        assert_eq!(state.modal, Some(Modal::Help));
+        assert!(state.tmux_live.contains("uuid"));
+
+        // With a session there, it asks as `c` does, and still stays.
+        state.modal = None;
+        update(&mut state, ctrl_c());
+        assert!(matches!(&state.modal, Some(Modal::ResumeOrNew { task }) if task.stay));
+        let cmds = modal_key(&mut state, ModalAction::Resume);
+        assert!(matches!(cmds.as_slice(), [Cmd::Launch { task, .. }] if task.stay));
+        update(
+            &mut state,
+            Msg::LaunchStaying {
+                label,
+                event: LaunchEvent::Failed("no git".into()),
+            },
+        );
+        assert!(state.notice.as_ref().is_some_and(|n| n.error));
+        assert!(state.starting.is_empty(), "it can be tried again");
+    }
+
+    #[test]
+    fn ctrl_shift_c_edits_the_prompt_and_stays() {
+        let mut state = state(&["api"]);
+        state.view = View::Board;
+        let cmds = start_staying(&mut state, true);
+        let [Cmd::LoadPrompt(task)] = cmds.as_slice() else {
+            panic!("loads the prompt: {cmds:?}");
+        };
+        prompt_loaded(&mut state, task.clone(), "Plan it".into());
+        let cmds = prompt_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            cmds.as_slice(),
+            [Cmd::Launch { task, .. }] if task.stay && task.prompt.as_deref() == Some("Plan it")
+        ));
+        assert_eq!(state.modal, None);
     }
 
     #[test]

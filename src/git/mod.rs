@@ -185,7 +185,12 @@ async fn prepare_checkout(req: &Request, log: Log<'_>) -> Result<Workspace, GitE
     Ok(workspace(true, warnings))
 }
 
+/// Several launches can prepare at once, and two fetches in one repo fail on
+/// each other's ref locks.
+static FETCHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn fetch(repo: &Path, log: Log<'_>, warnings: &mut Vec<String>) {
+    let _one_at_a_time = FETCHING.lock().await;
     log("$ git fetch origin --prune".into());
     match tokio::time::timeout(FETCH_TIMEOUT, git(repo, &["fetch", "origin", "--prune"])).await {
         Ok(Ok(_)) => {}

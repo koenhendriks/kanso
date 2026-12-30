@@ -571,6 +571,7 @@ fn base(state: &State) -> Result<(&super::state::MailOn, Task), String> {
         cwd: on.workspace.clone(),
         model: None,
         effort: None,
+        stay: false,
     };
     Ok((on, base))
 }

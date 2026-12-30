@@ -84,7 +84,7 @@ pub async fn prepare(req: Request, log: git::Log<'_>) -> Result<Prepared, String
             .await
             .is_some_and(|live| live.contains(target))
     {
-        if session.in_kanso_tmux() {
+        if session.in_kanso_tmux() || req.task.stay {
             return Ok(Prepared::Running {
                 session_id: session.session_id.clone(),
             });

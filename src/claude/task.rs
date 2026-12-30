@@ -22,6 +22,9 @@ pub struct Task {
     /// `--model` and `--effort` as picked in `C`; `None` leaves Claude's own.
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Started with `Ctrl-c` or `Ctrl-Shift-c`: Claude starts without the
+    /// Claude view opening on it.
+    pub stay: bool,
 }
 
 /// What `--effort` accepts, lowest first.
